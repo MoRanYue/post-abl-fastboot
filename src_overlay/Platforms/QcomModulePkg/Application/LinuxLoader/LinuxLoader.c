@@ -1,0 +1,434 @@
+/*
+ * Copyright (c) 2009, Google Inc.
+ * All rights reserved.
+ *
+ * Copyright (c) 2009-2021, The Linux Foundation. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *     * Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *     * Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *     * Neither the name of The Linux Foundation nor
+ *       the names of its contributors may be used to endorse or promote
+ *       products derived from this software without specific prior written
+ *       permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NON-INFRINGEMENT ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+ * OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
+ * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ *
+ */
+
+#include "AutoGen.h"
+#include "BootLinux.h"
+#include "BootStats.h"
+#include "KeyPad.h"
+#include "LinuxLoaderLib.h"
+#include <Protocol/DiskIo.h>
+#include <Protocol/EFIDisplayUtils.h>
+#include <Protocol/BlockIo.h>
+#include <Protocol/SimpleFileSystem.h>
+#include <Library/DevicePathLib.h>
+#include <Library/FastbootMenu.h>
+#include <Library/UefiLib.h>
+#include <FastbootLib/FastbootMain.h>
+#include <Library/DeviceInfo.h>
+#include <Library/DrawUI.h>
+#include <Library/MemoryAllocationLib.h>
+#include <Library/PartitionTableUpdate.h>
+#include <Library/ShutdownServices.h>
+#include <Library/StackCanary.h>
+#include "Library/ThreadStack.h"
+#include <Library/HypervisorMvCalls.h>
+#include <Library/UpdateCmdLine.h>
+
+#define MAX_APP_STR_LEN 64
+#define MAX_NUM_FS 10
+#define DEFAULT_STACK_CHK_GUARD 0xc0c0c0c0
+
+STATIC BOOLEAN BootReasonAlarm = FALSE;
+STATIC BOOLEAN BootIntoFastboot = FALSE;
+STATIC BOOLEAN BootIntoRecovery = FALSE;
+
+// This function is used to Deactivate MDTP by entering recovery UI
+STATIC EFI_STATUS MdtpDisable (VOID)
+{
+  BOOLEAN MdtpActive = FALSE;
+  EFI_STATUS Status = EFI_SUCCESS;
+  QCOM_MDTP_PROTOCOL *MdtpProtocol;
+
+  if (FixedPcdGetBool (EnableMdtpSupport)) {
+    Status = IsMdtpActive (&MdtpActive);
+
+    if (EFI_ERROR (Status))
+      return Status;
+
+    if (MdtpActive) {
+      Status = gBS->LocateProtocol (&gQcomMdtpProtocolGuid, NULL,
+                                    (VOID **)&MdtpProtocol);
+      if (EFI_ERROR (Status)) {
+        DEBUG ((EFI_D_ERROR, "Failed to locate MDTP protocol, Status=%r\n",
+                Status));
+        return Status;
+      }
+      /* Perform Local Deactivation of MDTP */
+      Status = MdtpProtocol->MdtpDeactivate (MdtpProtocol, FALSE);
+    }
+  }
+
+  return Status;
+}
+
+STATIC UINT8
+GetRebootReason (UINT32 *ResetReason)
+{
+  EFI_RESETREASON_PROTOCOL *RstReasonIf;
+  EFI_STATUS Status;
+
+  Status = gBS->LocateProtocol (&gEfiResetReasonProtocolGuid, NULL,
+                                (VOID **)&RstReasonIf);
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Error locating the reset reason protocol\n"));
+    return Status;
+  }
+
+  RstReasonIf->GetResetReason (RstReasonIf, ResetReason, NULL, NULL);
+  if (RstReasonIf->Revision >= EFI_RESETREASON_PROTOCOL_REVISION)
+    RstReasonIf->ClearResetReason (RstReasonIf);
+  return Status;
+}
+
+BOOLEAN IsABRetryCountUpdateRequired (VOID)
+{
+  BOOLEAN BatteryStatus;
+
+  /* Check power off charging */
+  TargetPauseForBatteryCharge (&BatteryStatus);
+
+  /* Do not decrement bootable retry count in below states:
+     * fastboot, fastbootd, charger, recovery
+     */
+  if ((BatteryStatus &&
+       IsChargingScreenEnable ()) ||
+       BootIntoFastboot ||
+       BootIntoRecovery) {
+    return FALSE;
+  }
+  return TRUE;
+}
+
+#if TARGET_BOARD_TYPE_AUTO
+STATIC UINT8
+WaitForDisplayCompletion (VOID)
+{
+  EFI_STATUS Status;
+  EfiQcomDisplayUtilsProtocol *pDisplayUtilsProtocol = NULL;
+  CHAR8 *sLockName = "DispInit";
+
+  Status = gBS->LocateProtocol (&gQcomDisplayUtilsProtocolGuid,
+                                NULL,
+                                (VOID **)&pDisplayUtilsProtocol);
+  if ((EFI_ERROR (Status)) ||
+      (pDisplayUtilsProtocol == NULL)) {
+    DEBUG ((EFI_D_ERROR, "Failed to locate DisplayUtils protocol, Status=%r\n",
+                Status));
+    return Status;
+  } else {
+    Status = pDisplayUtilsProtocol->DisplayUtilsSetProperty (
+                                     EFI_DISPLAY_UTILS_WAIT_FOR_EVENT,
+                                     sLockName, strlen (sLockName));
+  }
+
+  return Status;
+}
+#else
+STATIC UINT8
+WaitForDisplayCompletion (VOID)
+{
+  return EFI_SUCCESS;
+}
+#endif
+
+STATIC EFI_STATUS
+BootFromEsp (IN EFI_HANDLE ParentImageHandle)
+{
+  EFI_STATUS Status;
+  UINTN HandleCount = 0;
+  EFI_HANDLE *Handles = NULL;
+  UINTN Index;
+  CONST CHAR16 *EspPath = L"\\EFI\\BOOT\\BOOTAA64.EFI";
+
+  gST->ConOut->ClearScreen (gST->ConOut);
+  Print (L"Pakala UEFI: Connecting block & filesystem devices...\r\n");
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL,
+                                    &HandleCount, &Handles);
+  if (!EFI_ERROR (Status) && Handles != NULL) {
+    for (Index = 0; Index < HandleCount; Index++) {
+      gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
+    }
+    gBS->FreePool (Handles);
+    Handles = NULL;
+  }
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid,
+                                    NULL, &HandleCount, &Handles);
+  if (EFI_ERROR (Status) || Handles == NULL || HandleCount == 0) {
+    Print (L"Pakala UEFI: No SimpleFileSystem partitions found.\r\n");
+    Print (L"Returning to UEFI Boot Manager / Shell...\r\n");
+    gBS->Stall (1500000);
+    return EFI_NOT_FOUND;
+  }
+
+  /* Two passes: removable media (USB/SD) first, then internal storage (UFS) */
+  for (UINTN Pass = 0; Pass < 2; Pass++) {
+    for (Index = 0; Index < HandleCount; Index++) {
+      EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+      EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
+      EFI_FILE_PROTOCOL *Root = NULL;
+      EFI_FILE_PROTOCOL *File = NULL;
+      EFI_DEVICE_PATH_PROTOCOL *FilePath = NULL;
+      EFI_HANDLE ChildHandle = NULL;
+      BOOLEAN IsRemovable = FALSE;
+
+      if (!EFI_ERROR (gBS->HandleProtocol (Handles[Index],
+                                           &gEfiBlockIoProtocolGuid,
+                                           (VOID **)&BlkIo)) &&
+          BlkIo != NULL && BlkIo->Media != NULL) {
+        IsRemovable = BlkIo->Media->RemovableMedia;
+      }
+      if ((Pass == 0 && !IsRemovable) || (Pass == 1 && IsRemovable)) {
+        continue;
+      }
+
+      Status = gBS->HandleProtocol (Handles[Index],
+                                    &gEfiSimpleFileSystemProtocolGuid,
+                                    (VOID **)&Fs);
+      if (EFI_ERROR (Status) || Fs == NULL) {
+        continue;
+      }
+      Status = Fs->OpenVolume (Fs, &Root);
+      if (EFI_ERROR (Status) || Root == NULL) {
+        continue;
+      }
+      Status = Root->Open (Root, &File, (CHAR16 *)EspPath, EFI_FILE_MODE_READ, 0);
+      if (!EFI_ERROR (Status) && File != NULL) {
+        File->Close (File);
+        Root->Close (Root);
+
+        Print (L"Found %s (pass %u, handle %u). Booting...\r\n",
+               EspPath, (UINT32)Pass, (UINT32)Index);
+        FilePath = FileDevicePath (Handles[Index], EspPath);
+        if (FilePath != NULL) {
+          Status = gBS->LoadImage (FALSE, ParentImageHandle, FilePath, NULL, 0,
+                                   &ChildHandle);
+          gBS->FreePool (FilePath);
+          if (!EFI_ERROR (Status) && ChildHandle != NULL) {
+            Status = gBS->StartImage (ChildHandle, NULL, NULL);
+          } else {
+            Print (L"LoadImage failed: %r\r\n", Status);
+          }
+        }
+        gBS->FreePool (Handles);
+        return Status;
+      }
+      Root->Close (Root);
+    }
+  }
+
+  gBS->FreePool (Handles);
+  Print (L"No %s found on any FAT32 ESP/USB volume.\r\n", EspPath);
+  Print (L"Dropping to UEFI Boot Manager / Shell...\r\n");
+  gBS->Stall (1500000);
+  return EFI_NOT_FOUND;
+}
+
+/**
+  Linux Loader Application EntryPoint
+
+  @param[in] ImageHandle    The firmware allocated handle for the EFI image.
+  @param[in] SystemTable    A pointer to the EFI System Table.
+
+  @retval EFI_SUCCESS       The entry point is executed successfully.
+  @retval other             Some error occurs when executing this entry point.
+
+ **/
+
+STATIC VOID
+ConnectAllBlockDevices (VOID)
+{
+  EFI_STATUS Status;
+  UINTN HandleCount = 0;
+  EFI_HANDLE *Handles = NULL;
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL,
+                                    &HandleCount, &Handles);
+  if (!EFI_ERROR (Status) && Handles != NULL) {
+    for (UINTN Index = 0; Index < HandleCount; Index++) {
+      gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
+    }
+    gBS->FreePool (Handles);
+  }
+}
+
+EFI_STATUS EFIAPI  __attribute__ ( (no_sanitize ("safe-stack")))
+LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+{
+  EFI_STATUS Status;
+
+  UINT32 BootReason = FASTBOOT_MODE;
+  UINT32 KeyPressed = SCAN_NULL;
+  /* MultiSlot Boot */
+  BOOLEAN MultiSlotBoot = FALSE;
+
+  DEBUG ((EFI_D_WARN, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
+
+  Status = InitThreadUnsafeStack ();
+
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Unable to Allocate memory for Unsafe Stack: %r\n",
+            Status));
+    goto fastboot;
+  }
+
+  StackGuardChkSetup ();
+
+  BootStatsSetTimeStamp (BS_BL_START);
+
+  ConnectAllBlockDevices ();
+
+  // Initialize verified boot & Read Device Info (non-fatal)
+  Status = DeviceInfoInit ();
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Initialize the device info failed (non-fatal): %r\n", Status));
+  }
+
+  Status = EnumeratePartitions ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "LinuxLoader: Could not enumerate partitions (non-fatal): %r\n",
+            Status));
+  } else {
+    UpdatePartitionEntries ();
+    MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
+    if (MultiSlotBoot) {
+      DEBUG ((EFI_D_VERBOSE, "Multi Slot boot is supported\n"));
+      FindPtnActiveSlot ();
+    }
+  }
+
+  if (IsPrimaryBootEspEnabled ()) {
+    Status = GetKeyPress (&KeyPressed);
+    if (Status == EFI_SUCCESS && KeyPressed == SCAN_DOWN) {
+      BootIntoFastboot = TRUE;
+    } else {
+      BootIntoFastboot = FALSE;
+    }
+  } else {
+    BootIntoFastboot = TRUE;
+  }
+
+  // Check for reboot mode (non-fatal; keep FASTBOOT_MODE on error)
+  Status = GetRebootReason (&BootReason);
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Failed to get Reboot reason (non-fatal): %r\n", Status));
+    BootReason = FASTBOOT_MODE;
+  }
+
+  switch (BootReason) {
+  case FASTBOOT_MODE:
+    BootIntoFastboot = TRUE;
+    break;
+  case RECOVERY_MODE:
+    BootIntoRecovery = TRUE;
+    break;
+  case ALARM_BOOT:
+    BootReasonAlarm = TRUE;
+    break;
+  case DM_VERITY_ENFORCING:
+    Status = EnableEnforcingMode (TRUE);
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "EnableEnforcingMode(TRUE) failed: %r\n", Status));
+    }
+    break;
+  case DM_VERITY_LOGGING:
+    Status = MdtpDisable ();
+    if (EFI_ERROR (Status) && Status != EFI_NOT_FOUND) {
+      DEBUG ((EFI_D_ERROR, "MdtpDisable Returned error: %r\n", Status));
+    }
+    Status = EnableEnforcingMode (FALSE);
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "EnableEnforcingMode(FALSE) failed: %r\n", Status));
+    }
+    break;
+  case DM_VERITY_KEYSCLEAR:
+    Status = ResetDeviceState ();
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "VB Reset Device State error: %r\n", Status));
+    }
+    break;
+  default:
+    if (BootReason != NORMAL_MODE) {
+      DEBUG ((EFI_D_ERROR,
+             "Boot reason: 0x%x not handled, defaulting to Fastboot\n",
+             BootReason));
+    }
+    break;
+  }
+
+  Status = RecoveryInit (&BootIntoRecovery);
+  if (Status != EFI_SUCCESS)
+    DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
+
+  /* Populate board data required for fastboot, dtb selection and cmd line (non-fatal) */
+  Status = BoardInit ();
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Error finding board information (non-fatal): %r\n", Status));
+  }
+
+  DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u\n", KeyPressed, BootReason));
+  DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
+                                          BootIntoFastboot, BootIntoRecovery));
+
+  if (!BootIntoFastboot && IsPrimaryBootEspEnabled () && !BootIntoRecovery) {
+    Status = BootFromEsp (ImageHandle);
+    DEBUG ((EFI_D_ERROR, "Primary BootFromEsp returned: %r, entering Fastboot...\n", Status));
+  }
+
+fastboot:
+  while (TRUE) {
+    ClearBootToEspRequest ();
+    Status = WaitForDisplayCompletion ();
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "Failed to wait for display completion: %r\n",
+                  Status));
+    }
+
+    DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
+    Status = FastbootInitialize ();
+    if (IsBootToEspRequested ()) {
+      ClearBootToEspRequest ();
+      Status = BootFromEsp (ImageHandle);
+      DEBUG ((EFI_D_ERROR, "BootFromEsp returned: %r, returning to Fastboot...\n", Status));
+      gBS->Stall (2000000);
+      continue;
+    }
+
+    DEBUG ((EFI_D_ERROR, "FastbootInitialize returned: %r, restarting Fastboot...\n", Status));
+    gBS->Stall (1000000);
+  }
+
+  /* Unreachable */
+  __stack_chk_guard = DEFAULT_STACK_CHK_GUARD;
+  return EFI_SUCCESS;
+}

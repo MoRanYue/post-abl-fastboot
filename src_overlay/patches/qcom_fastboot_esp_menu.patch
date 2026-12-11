@@ -1,0 +1,1160 @@
+diff --git a/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c b/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
+old mode 100644
+new mode 100755
+index be884abd..85e3c93f
+--- a/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
++++ b/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
+@@ -37,6 +37,11 @@
+ #include "LinuxLoaderLib.h"
+ #include <Protocol/DiskIo.h>
+ #include <Protocol/EFIDisplayUtils.h>
++#include <Protocol/BlockIo.h>
++#include <Protocol/SimpleFileSystem.h>
++#include <Library/DevicePathLib.h>
++#include <Library/FastbootMenu.h>
++#include <Library/UefiLib.h>
+ #include <FastbootLib/FastbootMain.h>
+ #include <Library/DeviceInfo.h>
+ #include <Library/DrawUI.h>
+@@ -155,6 +160,100 @@ WaitForDisplayCompletion (VOID)
+ }
+ #endif
+ 
++STATIC EFI_STATUS
++BootFromEsp (IN EFI_HANDLE ParentImageHandle)
++{
++  EFI_STATUS Status;
++  UINTN HandleCount = 0;
++  EFI_HANDLE *Handles = NULL;
++  UINTN Index;
++  CONST CHAR16 *EspPath = L"\\EFI\\BOOT\\BOOTAA64.EFI";
++
++  gST->ConOut->ClearScreen (gST->ConOut);
++  Print (L"Pakala UEFI: Connecting block & filesystem devices...\r\n");
++
++  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL,
++                                    &HandleCount, &Handles);
++  if (!EFI_ERROR (Status) && Handles != NULL) {
++    for (Index = 0; Index < HandleCount; Index++) {
++      gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
++    }
++    gBS->FreePool (Handles);
++    Handles = NULL;
++  }
++
++  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid,
++                                    NULL, &HandleCount, &Handles);
++  if (EFI_ERROR (Status) || Handles == NULL || HandleCount == 0) {
++    Print (L"Pakala UEFI: No SimpleFileSystem partitions found.\r\n");
++    Print (L"Returning to UEFI Boot Manager / Shell...\r\n");
++    gBS->Stall (1500000);
++    return EFI_NOT_FOUND;
++  }
++
++  /* Two passes: removable media (USB/SD) first, then internal storage (UFS) */
++  for (UINTN Pass = 0; Pass < 2; Pass++) {
++    for (Index = 0; Index < HandleCount; Index++) {
++      EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
++      EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
++      EFI_FILE_PROTOCOL *Root = NULL;
++      EFI_FILE_PROTOCOL *File = NULL;
++      EFI_DEVICE_PATH_PROTOCOL *FilePath = NULL;
++      EFI_HANDLE ChildHandle = NULL;
++      BOOLEAN IsRemovable = FALSE;
++
++      if (!EFI_ERROR (gBS->HandleProtocol (Handles[Index],
++                                           &gEfiBlockIoProtocolGuid,
++                                           (VOID **)&BlkIo)) &&
++          BlkIo != NULL && BlkIo->Media != NULL) {
++        IsRemovable = BlkIo->Media->RemovableMedia;
++      }
++      if ((Pass == 0 && !IsRemovable) || (Pass == 1 && IsRemovable)) {
++        continue;
++      }
++
++      Status = gBS->HandleProtocol (Handles[Index],
++                                    &gEfiSimpleFileSystemProtocolGuid,
++                                    (VOID **)&Fs);
++      if (EFI_ERROR (Status) || Fs == NULL) {
++        continue;
++      }
++      Status = Fs->OpenVolume (Fs, &Root);
++      if (EFI_ERROR (Status) || Root == NULL) {
++        continue;
++      }
++      Status = Root->Open (Root, &File, (CHAR16 *)EspPath, EFI_FILE_MODE_READ, 0);
++      if (!EFI_ERROR (Status) && File != NULL) {
++        File->Close (File);
++        Root->Close (Root);
++
++        Print (L"Found %s (pass %u, handle %u). Booting...\r\n",
++               EspPath, (UINT32)Pass, (UINT32)Index);
++        FilePath = FileDevicePath (Handles[Index], EspPath);
++        if (FilePath != NULL) {
++          Status = gBS->LoadImage (FALSE, ParentImageHandle, FilePath, NULL, 0,
++                                   &ChildHandle);
++          gBS->FreePool (FilePath);
++          if (!EFI_ERROR (Status) && ChildHandle != NULL) {
++            Status = gBS->StartImage (ChildHandle, NULL, NULL);
++          } else {
++            Print (L"LoadImage failed: %r\r\n", Status);
++          }
++        }
++        gBS->FreePool (Handles);
++        return Status;
++      }
++      Root->Close (Root);
++    }
++  }
++
++  gBS->FreePool (Handles);
++  Print (L"No %s found on any FAT32 ESP/USB volume.\r\n", EspPath);
++  Print (L"Dropping to UEFI Boot Manager / Shell...\r\n");
++  gBS->Stall (1500000);
++  return EFI_NOT_FOUND;
++}
++
+ /**
+   Linux Loader Application EntryPoint
+ 
+@@ -166,75 +265,84 @@ WaitForDisplayCompletion (VOID)
+ 
+  **/
+ 
++STATIC VOID
++ConnectAllBlockDevices (VOID)
++{
++  EFI_STATUS Status;
++  UINTN HandleCount = 0;
++  EFI_HANDLE *Handles = NULL;
++
++  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL,
++                                    &HandleCount, &Handles);
++  if (!EFI_ERROR (Status) && Handles != NULL) {
++    for (UINTN Index = 0; Index < HandleCount; Index++) {
++      gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
++    }
++    gBS->FreePool (Handles);
++  }
++}
++
+ EFI_STATUS EFIAPI  __attribute__ ( (no_sanitize ("safe-stack")))
+ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+ {
+   EFI_STATUS Status;
+ 
+-  UINT32 BootReason = NORMAL_MODE;
++  UINT32 BootReason = FASTBOOT_MODE;
+   UINT32 KeyPressed = SCAN_NULL;
+   /* MultiSlot Boot */
+-  BOOLEAN MultiSlotBoot;
++  BOOLEAN MultiSlotBoot = FALSE;
+ 
+-  DEBUG ((EFI_D_INFO, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
+-  DEBUG ((EFI_D_VERBOSE, "LinuxLoader Load Address to debug ABL: 0x%llx\n",
+-         (UINTN)LinuxLoaderEntry & (~ (0xFFF))));
+-  DEBUG ((EFI_D_VERBOSE, "LinuxLoaderEntry Address: 0x%llx\n",
+-         (UINTN)LinuxLoaderEntry));
++  DEBUG ((EFI_D_WARN, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
+ 
+   Status = InitThreadUnsafeStack ();
+ 
+   if (Status != EFI_SUCCESS) {
+     DEBUG ((EFI_D_ERROR, "Unable to Allocate memory for Unsafe Stack: %r\n",
+             Status));
+-    goto stack_guard_update_default;
++    goto fastboot;
+   }
+ 
+   StackGuardChkSetup ();
+ 
+   BootStatsSetTimeStamp (BS_BL_START);
+ 
+-  // Initialize verified boot & Read Device Info
++  ConnectAllBlockDevices ();
++
++  // Initialize verified boot & Read Device Info (non-fatal)
+   Status = DeviceInfoInit ();
+   if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "Initialize the device info failed: %r\n", Status));
+-    goto stack_guard_update_default;
++    DEBUG ((EFI_D_ERROR, "Initialize the device info failed (non-fatal): %r\n", Status));
+   }
+ 
+   Status = EnumeratePartitions ();
+-
+   if (EFI_ERROR (Status)) {
+-    DEBUG ((EFI_D_ERROR, "LinuxLoader: Could not enumerate partitions: %r\n",
++    DEBUG ((EFI_D_ERROR, "LinuxLoader: Could not enumerate partitions (non-fatal): %r\n",
+             Status));
+-    goto stack_guard_update_default;
++  } else {
++    UpdatePartitionEntries ();
++    MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
++    if (MultiSlotBoot) {
++      DEBUG ((EFI_D_VERBOSE, "Multi Slot boot is supported\n"));
++      FindPtnActiveSlot ();
++    }
+   }
+ 
+-  UpdatePartitionEntries ();
+-  /*Check for multislot boot support*/
+-  MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
+-  if (MultiSlotBoot) {
+-    DEBUG ((EFI_D_VERBOSE, "Multi Slot boot is supported\n"));
+-    FindPtnActiveSlot ();
++  if (IsPrimaryBootEspEnabled ()) {
++    Status = GetKeyPress (&KeyPressed);
++    if (Status == EFI_SUCCESS && KeyPressed == SCAN_DOWN) {
++      BootIntoFastboot = TRUE;
++    } else {
++      BootIntoFastboot = FALSE;
++    }
++  } else {
++    BootIntoFastboot = TRUE;
+   }
+ 
+-  //Status = GetKeyPress (&KeyPressed);
+-  //if (Status == EFI_SUCCESS) {
+-  //  if (KeyPressed == SCAN_DOWN)
+-      BootIntoFastboot = TRUE;
+-  //  if (KeyPressed == SCAN_UP)
+-  //    BootIntoRecovery = TRUE;
+-  //  if (KeyPressed == SCAN_ESC)
+-  //    RebootDevice (EMERGENCY_DLOAD);
+-  //} else if (Status == EFI_DEVICE_ERROR) {
+-  //  DEBUG ((EFI_D_ERROR, "Error reading key status: %r\n", Status));
+-  //  goto stack_guard_update_default;
+-  //}
+-
+-  // check for reboot mode
++  // Check for reboot mode (non-fatal; keep FASTBOOT_MODE on error)
+   Status = GetRebootReason (&BootReason);
+   if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "Failed to get Reboot reason: %r\n", Status));
+-    goto stack_guard_update_default;
++    DEBUG ((EFI_D_ERROR, "Failed to get Reboot reason (non-fatal): %r\n", Status));
++    BootReason = FASTBOOT_MODE;
+   }
+ 
+   switch (BootReason) {
+@@ -248,35 +356,31 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+     BootReasonAlarm = TRUE;
+     break;
+   case DM_VERITY_ENFORCING:
+-    // write to device info
+     Status = EnableEnforcingMode (TRUE);
+-    if (Status != EFI_SUCCESS)
+-      goto stack_guard_update_default;
++    if (Status != EFI_SUCCESS) {
++      DEBUG ((EFI_D_ERROR, "EnableEnforcingMode(TRUE) failed: %r\n", Status));
++    }
+     break;
+   case DM_VERITY_LOGGING:
+-    /* Disable MDTP if it's Enabled through Local Deactivation */
+     Status = MdtpDisable ();
+     if (EFI_ERROR (Status) && Status != EFI_NOT_FOUND) {
+       DEBUG ((EFI_D_ERROR, "MdtpDisable Returned error: %r\n", Status));
+-      goto stack_guard_update_default;
+     }
+-    // write to device info
+     Status = EnableEnforcingMode (FALSE);
+-    if (Status != EFI_SUCCESS)
+-      goto stack_guard_update_default;
+-
++    if (Status != EFI_SUCCESS) {
++      DEBUG ((EFI_D_ERROR, "EnableEnforcingMode(FALSE) failed: %r\n", Status));
++    }
+     break;
+   case DM_VERITY_KEYSCLEAR:
+     Status = ResetDeviceState ();
+     if (Status != EFI_SUCCESS) {
+       DEBUG ((EFI_D_ERROR, "VB Reset Device State error: %r\n", Status));
+-      goto stack_guard_update_default;
+     }
+     break;
+   default:
+     if (BootReason != NORMAL_MODE) {
+       DEBUG ((EFI_D_ERROR,
+-             "Boot reason: 0x%x not handled, defaulting to Normal Boot\n",
++             "Boot reason: 0x%x not handled, defaulting to Fastboot\n",
+              BootReason));
+     }
+     break;
+@@ -286,56 +390,45 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+   if (Status != EFI_SUCCESS)
+     DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
+ 
+-  /* Populate board data required for fastboot, dtb selection and cmd line */
++  /* Populate board data required for fastboot, dtb selection and cmd line (non-fatal) */
+   Status = BoardInit ();
+   if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "Error finding board information: %r\n", Status));
+-    return Status;
++    DEBUG ((EFI_D_ERROR, "Error finding board information (non-fatal): %r\n", Status));
+   }
+ 
+   DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u\n", KeyPressed, BootReason));
+   DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
+                                           BootIntoFastboot, BootIntoRecovery));
+-  if (!GetVmData ()) {
+-    DEBUG ((EFI_D_ERROR, "VM Hyp calls not present\n"));
+-  }
+ 
+-  if (!BootIntoFastboot) {
+-    BootInfo Info = {0};
+-    Info.MultiSlotBoot = MultiSlotBoot;
+-    Info.BootIntoRecovery = BootIntoRecovery;
+-    Info.BootReasonAlarm = BootReasonAlarm;
+-    Status = LoadImageAndAuth (&Info);
+-    if (Status != EFI_SUCCESS) {
+-      DEBUG ((EFI_D_ERROR, "LoadImageAndAuth failed: %r\n", Status));
+-      goto fastboot;
+-    }
++  if (!BootIntoFastboot && IsPrimaryBootEspEnabled () && !BootIntoRecovery) {
++    Status = BootFromEsp (ImageHandle);
++    DEBUG ((EFI_D_ERROR, "Primary BootFromEsp returned: %r, entering Fastboot...\n", Status));
++  }
+ 
++fastboot:
++  while (TRUE) {
++    ClearBootToEspRequest ();
+     Status = WaitForDisplayCompletion ();
+     if (Status != EFI_SUCCESS) {
+       DEBUG ((EFI_D_ERROR, "Failed to wait for display completion: %r\n",
+                   Status));
+     }
+-    BootLinux (&Info);
+-  }
+ 
+-fastboot:
+-  Status = WaitForDisplayCompletion ();
+-  if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "Failed to wait for display completion: %r\n",
+-                Status));
+-  }
++    DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
++    Status = FastbootInitialize ();
++    if (IsBootToEspRequested ()) {
++      ClearBootToEspRequest ();
++      Status = BootFromEsp (ImageHandle);
++      DEBUG ((EFI_D_ERROR, "BootFromEsp returned: %r, returning to Fastboot...\n", Status));
++      gBS->Stall (2000000);
++      continue;
++    }
+ 
+-  DEBUG ((EFI_D_INFO, "Launching fastboot\n"));
+-  Status = FastbootInitialize ();
+-  if (EFI_ERROR (Status)) {
+-    DEBUG ((EFI_D_ERROR, "Failed to Launch Fastboot App: %d\n", Status));
+-    goto stack_guard_update_default;
++    DEBUG ((EFI_D_ERROR, "FastbootInitialize returned: %r, restarting Fastboot...\n", Status));
++    gBS->Stall (1000000);
+   }
+ 
+-stack_guard_update_default:
+-  /*Update stack check guard with defualt value then return*/
++  /* Unreachable */
+   __stack_chk_guard = DEFAULT_STACK_CHK_GUARD;
+-
+-  return Status;
++  return EFI_SUCCESS;
+ }
+diff --git a/Platforms/QcomModulePkg/Include/Library/DrawUI.h b/Platforms/QcomModulePkg/Include/Library/DrawUI.h
+old mode 100644
+new mode 100755
+index 72260dd0..60f7ca66
+--- a/Platforms/QcomModulePkg/Include/Library/DrawUI.h
++++ b/Platforms/QcomModulePkg/Include/Library/DrawUI.h
+@@ -113,7 +113,10 @@ typedef enum {
+   CONTINUE,
+   FFBM,
+   QMMI,
++  ALTERNATE_SLOT,
+   NOACTION,
++  BOOT_ESP,
++  TOGGLE_PRIMARY_OS,
+   OPTION_ACTION_MAX,
+ } OPTION_ITEM_ACTION;
+ 
+diff --git a/Platforms/QcomModulePkg/Include/Library/FastbootMenu.h b/Platforms/QcomModulePkg/Include/Library/FastbootMenu.h
+old mode 100644
+new mode 100755
+index da55b460..b0819ad5
+--- a/Platforms/QcomModulePkg/Include/Library/FastbootMenu.h
++++ b/Platforms/QcomModulePkg/Include/Library/FastbootMenu.h
+@@ -1,29 +1,6 @@
+ /* Copyright (c) 2016-2017, The Linux Foundation. All rights reserved.
+  *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions are
+- * met:
+- * * Redistributions of source code must retain the above copyright
+- *  notice, this list of conditions and the following disclaimer.
+- *  * Redistributions in binary form must reproduce the above
+- * copyright notice, this list of conditions and the following
+- * disclaimer in the documentation and/or other materials provided
+- *  with the distribution.
+- *   * Neither the name of The Linux Foundation nor the names of its
+- * contributors may be used to endorse or promote products derived
+- * from this software without specific prior written permission.
+- *
+- * THIS SOFTWARE IS PROVIDED "AS IS" AND ANY EXPRESS OR IMPLIED
+- * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+- * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT
+- * ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS
+- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+- * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+- * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+- * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+- * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ * SPDX-License-Identifier: BSD-3-Clause
+ */
+ 
+ #ifndef _FASTBOOTMENU_H_
+@@ -32,4 +9,8 @@
+ VOID DisplayFastbootMenu (VOID);
+ EFI_STATUS
+ UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation);
++BOOLEAN IsBootToEspRequested (VOID);
++VOID RequestBootToEsp (VOID);
++VOID ClearBootToEspRequest (VOID);
++BOOLEAN IsPrimaryBootEspEnabled (VOID);
+ #endif
+diff --git a/Platforms/QcomModulePkg/Library/BootLib/DrawUI.c b/Platforms/QcomModulePkg/Library/BootLib/DrawUI.c
+old mode 100644
+new mode 100755
+index 21831e46..fba84105
+--- a/Platforms/QcomModulePkg/Library/BootLib/DrawUI.c
++++ b/Platforms/QcomModulePkg/Library/BootLib/DrawUI.c
+@@ -71,16 +71,15 @@ STATIC UINT32 GetResolutionWidth (VOID)
+     return Width;
+ 
+   if (GraphicsOutputProtocol == NULL) {
+-    ConsoleHandle = gST->ConsoleOutHandle;
+-    if (ConsoleHandle == NULL) {
+-      DEBUG (
+-          (EFI_D_ERROR,
+-           "Failed to get the handle for the active console input device.\n"));
+-      return 0;
+-    }
+-
+-    gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
++    gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL,
+                          (VOID **)&GraphicsOutputProtocol);
++    if (GraphicsOutputProtocol == NULL) {
++      ConsoleHandle = gST->ConsoleOutHandle;
++      if (ConsoleHandle != NULL) {
++        gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
++                             (VOID **)&GraphicsOutputProtocol);
++      }
++    }
+     if (GraphicsOutputProtocol == NULL) {
+       DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
+       return 0;
+@@ -103,16 +102,15 @@ STATIC UINT32 GetResolutionHeight (VOID)
+     return Height;
+ 
+   if (GraphicsOutputProtocol == NULL) {
+-    ConsoleHandle = gST->ConsoleOutHandle;
+-    if (ConsoleHandle == NULL) {
+-      DEBUG (
+-          (EFI_D_ERROR,
+-           "Failed to get the handle for the active console input device.\n"));
+-      return 0;
+-    }
+-
+-    gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
++    gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL,
+                          (VOID **)&GraphicsOutputProtocol);
++    if (GraphicsOutputProtocol == NULL) {
++      ConsoleHandle = gST->ConsoleOutHandle;
++      if (ConsoleHandle != NULL) {
++        gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
++                             (VOID **)&GraphicsOutputProtocol);
++      }
++    }
+     if (GraphicsOutputProtocol == NULL) {
+       DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
+       return 0;
+diff --git a/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c b/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c
+old mode 100644
+new mode 100755
+index a7ffcb97..59ff3885
+--- a/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c
++++ b/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c
+@@ -1,29 +1,6 @@
+ /* Copyright (c) 2016-2020, The Linux Foundation. All rights reserved.
+  *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions are
+- * met:
+- * * Redistributions of source code must retain the above copyright
+- *  notice, this list of conditions and the following disclaimer.
+- *  * Redistributions in binary form must reproduce the above
+- * copyright notice, this list of conditions and the following
+- * disclaimer in the documentation and/or other materials provided
+- *  with the distribution.
+- *   * Neither the name of The Linux Foundation nor the names of its
+- * contributors may be used to endorse or promote products derived
+- * from this software without specific prior written permission.
+- *
+- * THIS SOFTWARE IS PROVIDED "AS IS" AND ANY EXPRESS OR IMPLIED
+- * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+- * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT
+- * ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS
+- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+- * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+- * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+- * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+- * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ * SPDX-License-Identifier: BSD-3-Clause
+  */
+ #include "AutoGen.h"
+ #include <Library/BaseLib.h>
+@@ -34,7 +11,10 @@
+ #include <Library/FastbootMenu.h>
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/MenuKeysDetection.h>
++#include <Library/PartitionTableUpdate.h>
++#include <Library/PrintLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
+ #include <Library/UpdateDeviceTree.h>
+ #include <Library/BootLinux.h>
+ #include <Protocol/EFIVerifiedBoot.h>
+@@ -43,13 +23,27 @@
+ STATIC OPTION_MENU_INFO gMenuInfo;
+ 
+ STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
+-    {{"Start"},
++    {{"START"},
+      BIG_FACTOR,
+      BGR_GREEN,
+      BGR_BLACK,
+      OPTION_ITEM,
+      0,
+      RESTART},
++    {{"Boot to ESP"},
++     BIG_FACTOR,
++     BGR_CYAN,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
++     BOOT_ESP},
++    {{"Toggle Primary Boot OS"},
++     BIG_FACTOR,
++     BGR_YELLOW,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
++     TOGGLE_PRIMARY_OS},
+     {{"Restart bootloader"},
+      BIG_FACTOR,
+      BGR_RED,
+@@ -57,7 +51,7 @@ STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
+      OPTION_ITEM,
+      0,
+      FASTBOOT},
+-    {{"Recovery Mode"},
++    {{"Recovery mode"},
+      BIG_FACTOR,
+      BGR_RED,
+      BGR_BLACK,
+@@ -71,20 +65,13 @@ STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
+      OPTION_ITEM,
+      0,
+      POWEROFF},
+-    {{"Boot to FFBM"},
+-     BIG_FACTOR,
+-     BGR_YELLOW,
+-     BGR_BLACK,
+-     OPTION_ITEM,
+-     0,
+-     FFBM},
+-    {{"Boot to QMMI"},
++    {{"Boot to Alternate Slot"},
+      BIG_FACTOR,
+      BGR_YELLOW,
+      BGR_BLACK,
+      OPTION_ITEM,
+      0,
+-     QMMI},
++     ALTERNATE_SLOT},
+ };
+ 
+ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+@@ -152,15 +139,22 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+      COMMON,
+      0,
+      NOACTION},
++    {{"Current Slot - "},
++     COMMON_FACTOR,
++     BGR_WHITE,
++     BGR_BLACK,
++     COMMON,
++     0,
++     NOACTION},
++    {{"Primary Boot OS - "},
++     COMMON_FACTOR,
++     BGR_CYAN,
++     BGR_BLACK,
++     COMMON,
++     0,
++     NOACTION},
+ };
+ 
+-/**
+-  Update the fastboot option item
+-  @param[in] OptionItem  The new fastboot option item
+-  @param[out] pLocation  The pointer of the location
+-  @retval EFI_SUCCESS	 The entry point is executed successfully.
+-  @retval other		 Some error occurs when executing this entry point.
+- **/
+ EFI_STATUS
+ UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
+ {
+@@ -206,12 +200,6 @@ Exit:
+   return Status;
+ }
+ 
+-/**
+-  Draw the fastboot menu
+-  @param[out] OptionMenuInfo  Fastboot option info
+-  @retval     EFI_SUCCESS     The entry point is executed successfully.
+-  @retval     other           Some error occurs when executing this entry point.
+- **/
+ STATIC EFI_STATUS
+ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+ {
+@@ -223,10 +211,10 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+   CHAR8 StrTemp[MAX_RSP_SIZE] = "";
+   CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
+   CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
++  CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
+ 
+   ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
+ 
+-  /* Update fastboot option title */
+   OptionMenuInfo->Info.MsgInfo = mFastbootOptionTitle;
+   for (i = 0; i < ARRAY_SIZE (mFastbootOptionTitle); i++) {
+     OptionMenuInfo->Info.OptionItems[i] = i;
+@@ -237,69 +225,72 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+   if (Status != EFI_SUCCESS)
+     return Status;
+ 
+-  /* Update fastboot common message */
+   for (i = 0; i < ARRAY_SIZE (mFastbootCommonMsgInfo); i++) {
+     switch (i) {
+     case 0:
+     case 1:
+       break;
+     case 2:
+-      /* Get product name */
+-      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
+-        sizeof (mFastbootCommonMsgInfo[i].Msg), FixedPcdGetPtr(PcdABLProduct),
+-        AsciiStrLen (FixedPcdGetPtr(PcdABLProduct)));
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Product Name - %a",
++                   (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct));
+       break;
+     case 3:
+-      /* Get variant value */
++      ZeroMem (StrTemp, sizeof (StrTemp));
++      ZeroMem (StrTemp1, sizeof (StrTemp1));
+       BoardHwPlatformName (StrTemp, sizeof (StrTemp));
+       GetRootDeviceType (StrTemp1, sizeof (StrTemp1));
+-
+-      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
+-                     sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp,
+-                     sizeof (StrTemp));
+-      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
+-                     sizeof (mFastbootCommonMsgInfo[i].Msg), " ",
+-                     AsciiStrLen (" "));
+-      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
+-                     sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp1,
+-                     sizeof (StrTemp1));
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Variant - %a %a", StrTemp, StrTemp1);
+       break;
+     case 4:
+-      /* Get bootloader version */
++      ZeroMem (VersionTemp, sizeof (VersionTemp));
+       GetBootloaderVersion (VersionTemp, sizeof (VersionTemp));
+-      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
+-                     sizeof (mFastbootCommonMsgInfo[i].Msg), VersionTemp,
+-                     sizeof (VersionTemp));
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Bootloader Version - %a", VersionTemp);
+       break;
+     case 5:
+-      /* Get baseband version */
+       ZeroMem (VersionTemp, sizeof (VersionTemp));
+       GetRadioVersion (VersionTemp, sizeof (VersionTemp));
+-      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
+-                     sizeof (mFastbootCommonMsgInfo[i].Msg), VersionTemp,
+-                     sizeof (VersionTemp));
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Baseband Version - %a", VersionTemp);
+       break;
+     case 6:
+-      /* Get serial number */
+       ZeroMem (StrTemp, sizeof (StrTemp));
+       BoardSerialNum (StrTemp, MAX_RSP_SIZE);
+-      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
+-                     sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp,
+-                     sizeof (StrTemp));
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Serial Number - %a", StrTemp);
+       break;
+     case 7:
+-      /* Get secure boot value */
+-      AsciiStrnCatS (
+-          mFastbootCommonMsgInfo[i].Msg, sizeof (mFastbootCommonMsgInfo[i].Msg),
+-          IsSecureBootEnabled () ? "yes" : "no",
+-          IsSecureBootEnabled () ? AsciiStrLen ("yes") : AsciiStrLen ("no"));
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Secure Boot - %a",
++                   IsSecureBootEnabled () ? "yes" : "no");
+       break;
+     case 8:
+-      /* Get device status */
+-      AsciiStrnCatS (
+-          mFastbootCommonMsgInfo[i].Msg, sizeof (mFastbootCommonMsgInfo[i].Msg),
+-          IsUnlocked () ? "unlocked" : "locked",
+-          IsUnlocked () ? AsciiStrLen ("unlocked") : AsciiStrLen ("locked"));
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Device State - %a",
++                   IsUnlocked () ? "unlocked" : "locked");
++      break;
++    case 9:
++      UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
++                             SlotSuffix, sizeof (SlotSuffix));
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Current Slot - %a",
++                   SlotSuffix[0] != '\0' ? SlotSuffix : "non-AB");
++      break;
++    case 10:
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Primary Boot OS - %a",
++                   IsPrimaryBootEspEnabled () ? "UEFI ESP" : "Android");
+       break;
+     }
+ 
+@@ -316,7 +307,6 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+   return Status;
+ }
+ 
+-/* Draw the fastboot menu and start to detect the key's status */
+ VOID DisplayFastbootMenu (VOID)
+ {
+   EFI_STATUS Status;
+@@ -336,7 +326,5 @@ VOID DisplayFastbootMenu (VOID)
+ 
+     MenuKeysDetectionInit (OptionMenuInfo);
+     DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
+-  } else {
+-    DEBUG ((EFI_D_INFO, "Display menu is not enabled!\n"));
+   }
+ }
+diff --git a/Platforms/QcomModulePkg/Library/BootLib/MenuKeysDetection.c b/Platforms/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
+old mode 100644
+new mode 100755
+index ecc9d212..bd5fd829
+--- a/Platforms/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
++++ b/Platforms/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
+@@ -31,6 +31,8 @@
+ #include <Library/DeviceInfo.h>
+ #include <Library/DrawUI.h>
+ #include <Library/FastbootMenu.h>
++#include <Library/PartitionTableUpdate.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
+ #include <Library/KeyPad.h>
+ #include <Library/LinuxLoaderLib.h>
+ #include <Library/MenuKeysDetection.h>
+@@ -47,6 +49,78 @@
+ 
+ STATIC UINT64 StartTimer;
+ STATIC EFI_EVENT CallbackKeyDetection;
++STATIC BOOLEAN mBootToEspRequested = FALSE;
++
++BOOLEAN IsBootToEspRequested (VOID)
++{
++  return mBootToEspRequested;
++}
++
++VOID RequestBootToEsp (VOID)
++{
++  mBootToEspRequested = TRUE;
++}
++
++VOID ClearBootToEspRequest (VOID)
++{
++  mBootToEspRequested = FALSE;
++}
++
++BOOLEAN IsPrimaryBootEspEnabled (VOID)
++{
++  EFI_STATUS Status;
++  UINT8 Value = 0;
++  UINTN DataSize = sizeof (Value);
++
++  Status = gRT->GetVariable ((CHAR16 *)L"PrimaryBootEsp",
++                             &gQcomTokenSpaceGuid,
++                             NULL,
++                             &DataSize,
++                             &Value);
++  if (!EFI_ERROR (Status) && (Value != 0)) {
++    return TRUE;
++  }
++  return FALSE;
++}
++
++STATIC VOID
++TogglePrimaryBootOs (VOID)
++{
++  EFI_STATUS Status;
++  UINT8 Value = IsPrimaryBootEspEnabled () ? 0 : 1;
++
++  Status = gRT->SetVariable ((CHAR16 *)L"PrimaryBootEsp",
++                             &gQcomTokenSpaceGuid,
++                             EFI_VARIABLE_NON_VOLATILE |
++                             EFI_VARIABLE_BOOTSERVICE_ACCESS |
++                             EFI_VARIABLE_RUNTIME_ACCESS,
++                             sizeof (Value),
++                             &Value);
++  if (EFI_ERROR (Status)) {
++    gRT->SetVariable ((CHAR16 *)L"PrimaryBootEsp",
++                      &gQcomTokenSpaceGuid,
++                      EFI_VARIABLE_BOOTSERVICE_ACCESS |
++                      EFI_VARIABLE_RUNTIME_ACCESS,
++                      sizeof (Value),
++                      &Value);
++  }
++}
++
++STATIC VOID
++SwitchToAlternateSlotAndReboot (VOID)
++{
++  Slot CurrentSlot = GetCurrentSlotSuffix ();
++  Slot TargetSlot = {{L"_a"}};
++
++  if (StrCmp (CurrentSlot.Suffix, L"_a") == 0) {
++    StrnCpyS (TargetSlot.Suffix, ARRAY_SIZE (TargetSlot.Suffix), L"_b", 2);
++  }
++  if (EFI_ERROR (SetActiveSlot (&TargetSlot, TRUE))) {
++    DEBUG ((EFI_D_ERROR, "Failed to switch active slot\n"));
++    return;
++  }
++  RebootDevice (FASTBOOT_MODE);
++}
+ 
+ typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
+ 
+@@ -158,6 +232,17 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
+     }
+     RebootDevice (NORMAL_MODE);
+     break;
++  case BOOT_ESP:
++    RequestBootToEsp ();
++    ExitMenuKeysDetection ();
++    break;
++  case TOGGLE_PRIMARY_OS:
++    TogglePrimaryBootOs ();
++    DisplayFastbootMenu ();
++    break;
++  case ALTERNATE_SLOT:
++    SwitchToAlternateSlotAndReboot ();
++    break;
+   }
+ }
+ 
+diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
+old mode 100644
+new mode 100755
+index 5fd00e8e..7a48c17a
+--- a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
++++ b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
+@@ -113,6 +113,7 @@ found at
+ #include "BootStats.h"
+ #include "FastbootCmds.h"
+ #include "FastbootMain.h"
++#include <Library/FastbootMenu.h>
+ #include "LinuxLoaderLib.h"
+ #include "MetaFormat.h"
+ #include "SparseFormat.h"
+@@ -2316,7 +2317,7 @@ FatalErrorNotify (IN EFI_EVENT Event, IN VOID *Context)
+ /* Fatal error during fastboot */
+ BOOLEAN FastbootFatal (VOID)
+ {
+-  return Finished;
++  return (BOOLEAN)(Finished || IsBootToEspRequested ());
+ }
+ 
+ /* This function must be called to deallocate the USB buffers, as well
+@@ -2326,17 +2327,22 @@ EFI_STATUS
+ FastbootCmdsUnInit (VOID)
+ {
+   EFI_STATUS Status;
++  FastbootDeviceData *Fbd = GetFastbootDeviceData ();
+ 
+-  if (mDataBuffer) {
+-    Status = GetFastbootDeviceData ()->UsbDeviceProtocol->FreeTransferBuffer (
++  if (mDataBuffer && Fbd != NULL && Fbd->UsbDeviceProtocol != NULL) {
++    Status = Fbd->UsbDeviceProtocol->FreeTransferBuffer (
+         (VOID *)mDataBuffer);
+     if (Status != EFI_SUCCESS) {
+       DEBUG ((EFI_D_ERROR, "Failed to free up fastboot buffer\n"));
+       return Status;
+     }
+   }
++  mDataBuffer = NULL;
+   FastbootUnInit ();
+-  GetFastbootDeviceData ()->UsbDeviceProtocol->Stop ();
++  if (Fbd != NULL && Fbd->UsbDeviceProtocol != NULL) {
++    Fbd->UsbDeviceProtocol->Stop ();
++  }
++  Finished = FALSE;
+   return EFI_SUCCESS;
+ }
+ 
+@@ -2493,6 +2499,7 @@ FastbootCmdsInit (VOID)
+   mDataBuffer = NULL;
+   mUsbDataBuffer = NULL;
+   mFlashDataBuffer = NULL;
++  Finished = FALSE;
+ 
+   DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
+ 
+diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c
+old mode 100644
+new mode 100755
+index e06cf3bc..f718ed03
+--- a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c
++++ b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c
+@@ -128,10 +128,10 @@ STATIC EFI_STATUS FastbootUsbDeviceStart (VOID)
+   EFI_STATUS Status;
+   EFI_USB_BUS_SPEED UsbMaxSupportSpeed;
+   UINTN UsbSpeedDataSize;
+-  USB_DEVICE_DESCRIPTOR *DevDesc;
+-  USB_DEVICE_DESCRIPTOR *SSDevDesc;
+-  VOID *Descriptors;
+-  VOID *SSDescriptors;
++  USB_DEVICE_DESCRIPTOR *DevDesc = NULL;
++  USB_DEVICE_DESCRIPTOR *SSDevDesc = NULL;
++  VOID *Descriptors = NULL;
++  VOID *SSDescriptors = NULL;
+   EFI_EVENT UsbConfigEvt;
+   EFI_GUID UsbDeviceProtolGuid = {
+       0xd9d9ce48,
+@@ -144,34 +144,40 @@ STATIC EFI_STATUS FastbootUsbDeviceStart (VOID)
+       0x4e44,
+       {0x8c, 0x78, 0x9c, 0x9e, 0x5b, 0x53, 0xd, 0x36}};
+ 
+-  Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, DummyNotify,
+-                               NULL, &InitUsbControllerGuid, &UsbConfigEvt);
+-  if (EFI_ERROR (Status)) {
+-    DEBUG (
+-        (EFI_D_ERROR, "Usb controller init event not signaled: %r\n", Status));
+-    return Status;
+-  } else {
++  /* Locate UsbDeviceProtocol first; only signal InitUsbControllerGuid if not started yet. */
++  Status = gBS->LocateProtocol (&UsbDeviceProtolGuid, NULL,
++                                (VOID **)&Fbd.UsbDeviceProtocol);
++  if (EFI_ERROR (Status) || Fbd.UsbDeviceProtocol == NULL) {
++    Status = gBS->CreateEventEx (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, DummyNotify,
++                                 NULL, &InitUsbControllerGuid, &UsbConfigEvt);
++    if (EFI_ERROR (Status)) {
++      DEBUG ((EFI_D_ERROR, "Usb controller init event not signaled: %r\n", Status));
++      return Status;
++    }
+     gBS->SignalEvent (UsbConfigEvt);
+     gBS->CloseEvent (UsbConfigEvt);
+-  }
+ 
+-  /* Locate the USBFastboot  Protocol from DXE */
+-  Status = gBS->LocateProtocol (&UsbDeviceProtolGuid, NULL,
+-                                (VOID **)&Fbd.UsbDeviceProtocol);
+-  if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "couldnt find USB device protocol, exiting now"));
+-    return Status;
++    Status = gBS->LocateProtocol (&UsbDeviceProtolGuid, NULL,
++                                  (VOID **)&Fbd.UsbDeviceProtocol);
++    if (Status != EFI_SUCCESS || Fbd.UsbDeviceProtocol == NULL) {
++      DEBUG ((EFI_D_ERROR, "Couldnt find USB device protocol: %r\n", Status));
++      return EFI_NOT_FOUND;
++    }
+   }
+ 
+   /* Register fastboot commands, allocate usb buffer*/
+   Status = FastbootCmdsInit ();
+   if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "couldnt init fastboot , exiting"));
++    DEBUG ((EFI_D_ERROR, "Couldnt init fastboot cmds: %r\n", Status));
+     return Status;
+   }
+ 
+   /* Build the descriptor for fastboot */
+   BuildDefaultDescriptors (&DevDesc, &Descriptors, &SSDevDesc, &SSDescriptors);
++  if (DevDesc == NULL || Descriptors == NULL || SSDevDesc == NULL || SSDescriptors == NULL) {
++    DEBUG ((EFI_D_ERROR, "BuildDefaultDescriptors returned NULL descriptor pointers\n"));
++    return EFI_DEVICE_ERROR;
++  }
+   UsbSpeedDataSize = sizeof (UsbMaxSupportSpeed);
+   Status = gRT->GetVariable ((CHAR16 *)L"UsbfnMaxSpeed",
+                              &gQcomTokenSpaceGuid,
+@@ -219,7 +225,7 @@ STATIC EFI_STATUS FastbootUsbDeviceStart (VOID)
+     return EFI_OUT_OF_RESOURCES;
+   }
+ 
+-  DEBUG ((EFI_D_INFO, "Fastboot: Processing commands\n"));
++  DEBUG ((EFI_D_WARN, "Fastboot: Processing commands\n"));
+ 
+   return Status;
+ }
+@@ -357,42 +363,56 @@ EFI_STATUS HandleUsbEvents (VOID)
+ EFI_STATUS FastbootInitialize (VOID)
+ {
+   EFI_STATUS Status = EFI_SUCCESS;
++  BOOLEAN UsbStarted = FALSE;
++  UINTN RetryTick = 0;
+ 
+-  DEBUG ((EFI_D_INFO, "Fastboot Build Info: %a %a\n", __DATE__, __TIME__));
++  DEBUG ((EFI_D_WARN, "Fastboot Build Info: %a %a\n", __DATE__, __TIME__));
+   BootStatsSetTimeStamp (BS_BL_START);
+ 
+-  /* Start the USB device enumeration */
++  /* Always show the Fastboot UI banner & start keypad detection BEFORE USB init. */
++  DisplayFastbootMenu ();
++
++  /* Attempt USB device enumeration (non-fatal if USB is not ready yet). */
+   Status = FastbootUsbDeviceStart ();
+-  if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "couldnt Start fastboot usb device, exiting"));
+-    return Status;
++  if (!EFI_ERROR (Status)) {
++    UsbStarted = TRUE;
++  } else {
++    DEBUG ((EFI_D_ERROR, "Fastboot USB start pending/failed: %r (menu active, will retry)\n", Status));
+   }
+ 
+-  DisplayFastbootMenu ();
+-
+-  /* Wait for USB events in tight loop */
++  /* Wait for USB & keypad menu events */
+   while (1) {
+-    Status = HandleUsbEvents ();
+-    if (EFI_ERROR (Status) && (Status != EFI_ABORTED)) {
+-      DEBUG ((EFI_D_ERROR, "Error, failed to handle USB event\n"));
+-      break;
++    if (UsbStarted) {
++      Status = HandleUsbEvents ();
++      if (EFI_ERROR (Status) && (Status != EFI_ABORTED)) {
++        DEBUG ((EFI_D_ERROR, "Error, failed to handle USB event: %r\n", Status));
++      }
++    } else {
++      gBS->Stall (50000);
++      RetryTick++;
++      if ((RetryTick % 20) == 0) {
++        if (!EFI_ERROR (FastbootUsbDeviceStart ())) {
++          UsbStarted = TRUE;
++          DEBUG ((EFI_D_WARN, "Fastboot USB started on retry!\n"));
++        }
++      }
+     }
+ 
+     if (FastbootFatal ()) {
+-      DEBUG ((EFI_D_ERROR, "Continue detected, Exiting App...\n"));
++      DEBUG ((EFI_D_INFO, "Fastboot exit requested\n"));
+       break;
+     }
+   }
+ 
+-  /* Close the fastboot app and stop USB device */
+-  Status = FastbootCmdsUnInit ();
+-  if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "couldnt uninit fastboot\n"));
+-    return Status;
+-  }
+-
+   ExitMenuKeysDetection ();
+ 
+-  Status = FastbootUsbDeviceStop ();
+-  return Status;
++  if (UsbStarted) {
++    Status = FastbootCmdsUnInit ();
++    if (EFI_ERROR (Status)) {
++      DEBUG ((EFI_D_ERROR, "Couldnt uninit fastboot: %r\n", Status));
++    }
++    FastbootUsbDeviceStop ();
++  }
++
++  return EFI_SUCCESS;
+ }
+diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c b/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
+old mode 100644
+new mode 100755
+index 84db2fa7..d5105c53
+--- a/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
++++ b/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
+@@ -289,34 +289,27 @@ BuildDefaultDescriptors (OUT USB_DEVICE_DESCRIPTOR **DevDesc,
+   UINT8 NumCfg = 0;
+   CHAR8 Str_UUID[UUID_STR_LEN];
+   UINT32 i;
++  UINT32 SerialLen;
++  UINT32 MaxSerialChars;
+   EFI_STATUS Status;
+ 
++  ZeroMem (Str_UUID, sizeof (Str_UUID));
+   Status = BoardSerialNum (Str_UUID, sizeof (Str_UUID));
+-  if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "Error Finding board serial num: %x\n", Status));
+-    return;
++  if (Status != EFI_SUCCESS || Str_UUID[0] == '\0') {
++    DEBUG ((EFI_D_WARN, "BoardSerialNum unavailable (%r), using fallback serial\n", Status));
++    AsciiStrCpyS (Str_UUID, sizeof (Str_UUID), "tb522fastboot");
+   }
+ 
+-  /* Full UUID descriptor should be length 74, now it only
+-   * works up to 62.
+-   * The array members of StrSerialDescriptor is:
+-   * sizeof(StrSerialDescriptor), USB_DESC_TYPE_STRING,
+-   * '9', 0,
+-   * 'a', 0,
+-   * '1', 0,
+-   * '8', 0,
+-   * '9', 0,
+-   * '9', 0,
+-   * '1', 0,
+-   */
+-  if (((AsciiStrLen (Str_UUID) - 1) * 2 + 3) > (MAX_DESC_LEN - 1)) {
+-    DEBUG ((EFI_D_ERROR, "Error the array index out of bounds\n"));
+-    return;
++  MaxSerialChars = (MAX_DESC_LEN - 4) / 2;
++  SerialLen = (UINT32)AsciiStrLen (Str_UUID);
++  if (SerialLen > MaxSerialChars) {
++    SerialLen = MaxSerialChars;
++    Str_UUID[SerialLen] = '\0';
+   }
+ 
+-  StrSerialDescriptor[0] = AsciiStrLen (Str_UUID) * 2 + 2;
++  StrSerialDescriptor[0] = (UINT8)(SerialLen * 2 + 2);
+   StrSerialDescriptor[1] = USB_DESC_TYPE_STRING;
+-  for (i = 0; i < AsciiStrLen (Str_UUID); i++) {
++  for (i = 0; i < SerialLen; i++) {
+     StrSerialDescriptor[i * 2 + 2] = Str_UUID[i];
+     StrSerialDescriptor[i * 2 + 3] = 0;
+   }

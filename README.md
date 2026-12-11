@@ -1,0 +1,64 @@
+# Lenovo TB522FU (Y900 13" / `mojito`) EDK2 / Project Mu Fastboot UEFI Overlay
+
+面向 **联想 Legion Tab Y900 13 英寸 (`TB522FU` / `mojito`)** 的自编译 Project Mu / EDK2 Fastboot UEFI 引导镜像覆盖层与构建脚本（基于 `Project-Aloha/mu_aloha_platforms` 的 SM8750 `PakalaPkg`，BootImg **v4**）。
+
+> [!WARNING]
+> 实验性早期版本（Alpha）。已知局限与待修复项请见 [TODO.md](TODO.md)。
+
+## 目标硬件规格
+- **机型 / 代号**：Lenovo Legion Tab Y900 13" / `TB522FU` (`mojito`)
+- **SoC / 平台**：Qualcomm SM8750 (`Pakala`)
+- **内存 / 存储**：12 GB LPDDR5X + UFS
+- **显示面板**：`3840x2560` BOE NT36536E Dual-DSI Video-Mode LCD（`Panel_mojito_boe_nt36536e_38_dvt2.xml` 等）
+- **接口约束**：机身仅配备**单个 USB-C 接口**
+- **Boot 镜像格式**：Android Boot Image **v4**（携带 `BootShim` 与 LZMA 压缩的 `SM8750_EFI.fd`）
+
+## 目录结构
+```text
+.
+├── src_overlay/          # 覆盖至 mu_aloha_platforms 的平台配置、源码修改、补丁与 TB522 DXE
+│   ├── Platforms/
+│   │   ├── AndromedaPkg/ # FB 3x 字体、SimpleFbDxe D-Cache flush、BDS 直通 LinuxLoader
+│   │   ├── PakalaPkg/    # lenovo-tb522 12GB 内存表、3840x2560 GOP、SecProtocolFinderLib 等
+│   │   └── QcomModulePkg/# LinuxLoader / Fastboot UI / Boot to ESP / Toggle Primary Boot OS
+│   ├── Silicon/QC/Sm8750/
+│   ├── build_cfg/
+│   └── patches/          # 自动导出的 QcomModulePkg git diff 补丁
+├── scripts/
+│   ├── setup_wsl_env.sh          # WSL2 Ubuntu 22.04 编译环境与 mu_aloha_platforms 初始化
+│   ├── build_pakala.sh           # 一键同步 src_overlay、编译 BootShim 与 PakalaPkg V4 镜像
+│   ├── verify_rebuilt_images.py  # 自动化校验 BootShim、MemoryMap、BDS、全部 DXE 二进制补丁
+│   ├── unpack_and_extract.py     # 参考/固件解包与 DXE 提取工具
+│   └── sahara_900e_dump.py       # 900E Sahara 内存转储脚本
+├── TODO.md
+└── README.md
+```
+
+## 关键适配与修复摘要
+1. **12 GB 内存映射与 `SecProtocolFinderLib`**：对齐 TB522FU 原厂 UEFI 布局（`Global SYNC 0x82600000`、`FD Reserved I 0xA7000000`、`DBI Dump 0xB81C0000`、`DXE Heap 0xBD930000`、`Display Reserved 0xFC800000`、`UEFI FD 0xFF300000`），修复 40 字节 TE RVA 协议扫描。
+2. **`3840x2560` 帧缓冲日志与显示输出**：`FrameBufferSerialPortLib` 自适应 3 倍字体缩放、按行滚动清除及 D-Cache 回写；`SimpleFbDxe` 移除启动清屏并加入 `WriteBackDataCacheRange()`。
+3. **Post-ABL DXE 二进制兼容性补丁（共 6 个驱动）**：
+   - `ClockDxe.efi`（`@0x427c -> 13000014`）：跳过 `Clock_DriverInit` 末尾的 SM8750 **CESTA**（`disp_cesta` `/soc/cesta@af27000`）重初始化循环，避免清除 ABL 留下的显示硬件投票导致灰屏。
+   - `SPMIDxe` / `PmicDxe` / `QcomWDogDxe` / `UFSDxe` / `UsbConfigDxe`：跳过 post-ExitBootServices 二次 IOMMU/外设初始化并保留 USB/UFS 状态（排除 `GlinkDxe`）。
+4. **BDS 与 Fastboot 菜单**：移除多余启动项，直接引导 `LinuxLoader.efi` 进入带 `Boot to ESP`（`\EFI\BOOT\BOOTAA64.EFI`）的 Fastboot UI。
+
+## 构建与校验（WSL2 Ubuntu 22.04）
+```bash
+# 1. 首次初始化 WSL2 构建环境（克隆 mu_aloha_platforms、安装 Python 3.11 依赖与 nuget）
+bash scripts/setup_wsl_env.sh
+
+# 2. 构建 BootShim 与 V4 引导镜像（输出到 output/uefi_tb522_nosb_v4.img）
+bash scripts/build_pakala.sh
+
+# 3. 校验生成的 V4 镜像与全部补丁
+python3 scripts/verify_rebuilt_images.py
+```
+
+## 启动测试
+设备处于已解锁 Bootloader 的原厂 Fastboot 时，可通过以下命令临时内存启动（不会刷写本地分区）：
+```bash
+fastboot boot output/uefi_tb522_nosb_v4.img
+```
+
+> [!NOTE]
+> 如 [TODO.md](TODO.md) 第 2 项所述，当前版本在 Windows 设备管理器中会枚举为 **Surface Duo Fastboot**（`VID_045E&PID_0C2F` / `WinUSB`），可正常响应 `fastboot devices` 与各类 `fastboot` 命令。

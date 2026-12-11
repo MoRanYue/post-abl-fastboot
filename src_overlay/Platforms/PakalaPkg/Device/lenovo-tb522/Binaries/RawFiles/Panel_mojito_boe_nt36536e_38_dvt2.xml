@@ -1,0 +1,114 @@
+ <?xml version="1.0" encoding="utf-8"?>
+<PanelName>Lenovo Mojito NT36536e BOE DSI 38 Video Mode Panel dvt2</PanelName>
+<PanelDescription>Lenovo Mojito NT36536e BOE DSI 38 Video Mode Panel dvt2(3840x2560 30bpp)</PanelDescription>
+<Group id="Active Timing">
+ <HorizontalActive>3840</HorizontalActive>
+ <HorizontalFrontPorch>80</HorizontalFrontPorch>
+ <HorizontalBackPorch>64</HorizontalBackPorch>
+ <HorizontalSyncPulse>26</HorizontalSyncPulse>
+ <HorizontalSyncSkew>0</HorizontalSyncSkew>
+ <HorizontalLeftBorder>0</HorizontalLeftBorder>
+ <HorizontalRightBorder>0</HorizontalRightBorder>
+ <VerticalActive>2560</VerticalActive>
+ <VerticalFrontPorch>26</VerticalFrontPorch>
+ <VerticalBackPorch>272</VerticalBackPorch>
+ <VerticalSyncPulse>2</VerticalSyncPulse>
+ <VerticalSyncSkew>0</VerticalSyncSkew>
+ <VerticalTopBorder>0</VerticalTopBorder>
+ <VerticalBottomBorder>0</VerticalBottomBorder>
+ <InvertDataPolarity>False</InvertDataPolarity>
+ <InvertVsyncPolairty>False</InvertVsyncPolairty>
+ <InvertHsyncPolarity>False</InvertHsyncPolarity>
+ <BorderColor>0x0</BorderColor>
+</Group>
+<Group id="Display Interface">
+ <InterfaceType>8</InterfaceType>
+ <InterfaceColorFormat>27</InterfaceColorFormat>
+</Group>
+<Group id="DSI Interface">
+ <DSIChannelId>1</DSIChannelId>
+ <DSIVirtualId>0</DSIVirtualId>
+ <DSIColorFormat>42</DSIColorFormat>
+  <DSICPhyMode>True</DSICPhyMode>
+ <DSITrafficMode>2</DSITrafficMode>
+ <DSIDSCEnable>True</DSIDSCEnable>
+ <DSIDSCMajor>1</DSIDSCMajor>
+ <DSIDSCMinor>2</DSIDSCMinor>
+ <DSIDSCScr>0</DSIDSCScr>
+ <DSIDSCProfileID>0x11</DSIDSCProfileID>
+ <DSIDSCSliceWidth>960</DSIDSCSliceWidth>
+ <DSIDSCSliceHeight>20</DSIDSCSliceHeight>
+ <DSIDSCSlicePerPacket>2</DSIDSCSlicePerPacket>
+ <DSILanes>3</DSILanes>
+ <DSIHsaHseAfterVsVe>False</DSIHsaHseAfterVsVe>
+ <DSILowPowerModeInHFP>False</DSILowPowerModeInHFP>
+ <DSILowPowerModeInHBP>False</DSILowPowerModeInHBP>
+ <DSILowPowerModeInHSA>False</DSILowPowerModeInHSA>
+ <DSILowPowerModeInBLLPEOF>True</DSILowPowerModeInBLLPEOF>
+ <DSILowPowerModeInBLLP>True</DSILowPowerModeInBLLP>
+ <DSIRefreshRate>0x780000</DSIRefreshRate>
+ <DSIBitClockFrequency>1024023000</DSIBitClockFrequency>
+ <DSIPacketTransferHS>True</DSIPacketTransferHS>
+ <DSILP11AtInit>True</DSILP11AtInit>
+ <DSIControllerMapping>
+  00 01
+ </DSIControllerMapping>
+</Group>
+ <DisplayPrimaryFlags>0x20000000</DisplayPrimaryFlags>
+<DSIInitSequence>
+ FD 03
+
+ 39 FF 23
+ 39 FB 01
+ 39 89 A4
+ 39 8B C1
+
+ 39 FF 2A
+ 39 FB 01
+ 39 BC 77 07
+
+ 39 FF F0
+ 39 FB 01
+ 39 E6 02
+
+ 39 FF 27
+ 39 FB 01
+ 39 D0 33
+ 39 D1 05 00
+ 39 DE 43
+ 39 DF 02
+
+ 39 FF D0
+ 39 FB 01
+ 39 02 42
+ 39 1C AA
+ 39 1D 0A
+
+ 39 FF 10
+ 39 FB 01
+ 39 3B 03 12 1A 04 04 01 80 36 36
+ 39 60 00
+ 39 90 03 00
+ 39 91 AB A8 00 14 D2 00 00 00 02 52 00 0D 05 7A 02 DD
+ 39 92 10 F0
+ 39 B2 91 80
+ 39 B3 40
+
+ FF 10
+ 05 11
+ FF 69
+ 05 29
+ FF 14
+
+</DSIInitSequence>
+<DSITermSequence>
+ 05 28
+ FF 14
+ 05 10
+ FF 78
+</DSITermSequence>
+<Group id='Backlight Configuration'>
+ <BacklightType>2</BacklightType>
+ <BacklightBitWidth>12</BacklightBitWidth>
+ <DisplayResetInfo>0 5000 10000 10000 0</DisplayResetInfo>
+</Group>
