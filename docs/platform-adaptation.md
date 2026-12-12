@@ -40,7 +40,9 @@
 
 - `ClockDxe.efi`（`@0x427c -> 13000014`）：跳过 `Clock_DriverInit` 末尾的 SM8750 CESTA（`disp_cesta` `/soc/cesta@af27000`）重初始化循环，避免清除 ABL 留下的显示硬件投票导致灰屏。
 - `SPMIDxe`、`PmicDxe`、`QcomWDogDxe`、`UFSDxe`、`UsbConfigDxe`：跳过 `ExitBootServices` 之后的二次 IOMMU / 外设初始化，并保留 USB 与 UFS 控制器状态以供后续内核或 ESP 使用。
-- `PmicDxe.efi` 与 `QcomChargerDxeLA.efi`（电池电压读取与 `ChargerExDxe` 支持）：为保留 `PmicDxe` 的只读 PMIC/SPMI 写保护补丁（`@0x13570` 与 `@0x1d77c`），将 `pm_chg_get_vbatt`（`@0x14388`）重定向到基于只读 I2C 的 Mitsumi MM8013 电量计读取函数（`fg_mm8013_init` `@0x1c91c` 与 `fg_mm8013_get_vbat` `@0x1c988`），并去除 `fg_mm8013_get_vbat` 内的冗余调试输出调用（`@0x1c9f8`）；同时修改 `QcomChargerDxeLA.efi`（`@0xc5ac` / `@0xc5b4`）跳过依赖 SPMI 写的 `BATT_THERM` ADC 查询并返回常量 `25` °C，使 `ChargerExDxe` 能在无 SPMI 写权限的 Post-ABL 环境下安全提供只读电压与刷机阈值判断（`3150 mV`）。
+- `PmicDxe.efi` 与 `QcomChargerDxeLA.efi`（电池电压读取与 `ChargerExDxe` 支持）：为保留 `PmicDxe` 的只读 PMIC/SPMI 写保护补丁（`@0x13570` 与 `@0x1d77c`），将 `pm_chg_get_vbatt`（`@0x14388`）重定向到基于只读 I2C 的 Mitsumi MM8013 电量计读取函数（`fg_mm8013_init` `@0x1c91c` 与 `fg_mm8013_get_vbat` `@0x1c988`），并去除 `fg_mm8013_get_vbat` 内的冗余调试输出调用（`@0x1c9f8`）；同时修改 `QcomChargerDxeLA.efi`（`@0xc5ac` / `@0xc5b4`）跳过依赖 SPMI 写的 `BATT_THERM` ADC 查询并返回常量 `25` °C，使 `ChargerExDxe` 能在无 SPMI 写权限的 Post-ABL 环境下提供只读电压与刷机电压阈值判断（`3150 mV`）。
 
 > [!CAUTION]
 > 请勿随意移除 `SPMIDxe` / `PmicDxe` 的启动期写保护补丁或修改未验证的电源管理配置，**错误的电源管理或 PMIC 寄存器写入可能导致供电异常甚至永久损坏设备硬件**。
+>
+> 由于 `QcomChargerDxeLA.efi` 的 `BATT_THERM` 温度采样已被补丁替换为恒定返回 `25` °C，Post-ABL UEFI / Fastboot 运行期间软件层无法感知真实电池温度，UEFI 阶段的软件过温与低温充电保护处于失效状态。**严禁在高温、低温、散热不良或无人值守状态下长时间停留在 Post-ABL UEFI / Fastboot 界面连接电源或充电，否则可能因电池异常发热引发鼓包、热失控起火、永久损坏硬件甚至造成人身伤害事故**（引导进入操作系统内核或重启回原厂 ABL 后将恢复由各自驱动接管温控）。

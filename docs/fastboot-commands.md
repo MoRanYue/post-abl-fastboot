@@ -121,6 +121,9 @@ fastboot getvar rpmb-region            # 返回 PRC
 | `fastboot getvar battery-voltage` | 通过 `ChargerExDxe`（只读 I2C MM8013 电量计）读取当前电池电压（单位 mV） |
 | `fastboot getvar battery-soc-ok` | 返回当前电量是否达到刷机安全阈值：`yes` / `no`（`TargetBatterySocOk()`；传感器读取失败时默认放行） |
 
+> [!CAUTION]
+> `battery-soc-ok` 仅代表当前电池电压是否达到刷机最低电压阈值（`3150 mV`），不包含电池温度安全校验：`QcomChargerDxeLA.efi` 在 Post-ABL 环境下已跳过 `BATT_THERM` 采样并恒定返回 `25` °C，UEFI 阶段的软件电池温控保护处于失效状态。**切勿在异常环境温度、散热不良或无人值守情况下长时间停留在 Post-ABL Fastboot 界面供电或充电，以免引发电池过热、永久损坏设备硬件甚至人身伤害事故**。
+
 ### `oem oemowninfo-get` 支持字段表
 
 该命令仅执行只读 `BlkIo->ReadBlocks`，支持原厂 ABL 的全部 13 个字段（命令名为 `oemowninfo-get`，与 GPT 分区名 `oemowninfo` 一致）：

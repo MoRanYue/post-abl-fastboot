@@ -101,6 +101,9 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
   - 若回退至 `GetBatteryVoltage`：显示 `Battery Voltage - <curr> mV`（白色）。
   - 若协议不可用或读取失败：显示 `Battery Voltage - unavailable`（黄色）；`TargetBatterySocOk()` 在遇到读错时会记录告警并放行刷入，避免因只读传感器读错意外阻断 Fastboot 刷机恢复。
 
+> [!CAUTION]
+> Fastboot 界面的 `Battery Voltage` 与 `OK` / `LOW` 状态仅反映基于只读 I2C 电量计的电压阈值判断（`3150 mV`）；由于 `QcomChargerDxeLA.efi` 在 Post-ABL 环境下跳过 `BATT_THERM` ADC 查询并恒定返回 `25` °C，UEFI 阶段不具备软件电池过温/低温监测与保护能力。**请勿在高温、低温、散热受阻或无人值守状态下长时间停留在 Post-ABL Fastboot / UEFI 界面连接电源或充电，以免发生电池过热、鼓包、永久硬件损坏或人身伤害事故**。
+
 ## A/B 槽位重试计数保护（`PartitionTableUpdate`）
 
 原厂 `abl` 在每次正常引导自编译 `boot` 时都会扣减 LUN4 GPT 中的 `RetryCount`，若未及时标记成功，连续重启 7 次后将耗尽重试计数并触发切槽或退回官方 Fastboot。为此做了如下修复：

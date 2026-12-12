@@ -2,8 +2,10 @@
 
 面向联想 Legion Tab Y900 13 英寸（`TB522FU` / `mojito`）的自编译 Project Mu / EDK2 UEFI 引导程序项目，基于 `Project-Aloha/mu_aloha_platforms` 构建，提供图形化 Fastboot 菜单、UEFI ESP 系统引导以及面向高级玩家的分区导出与调试能力。
 
-> [!WARNING]
+> [!CAUTION]
 > 本项目仍处于早期实验阶段（Alpha）。已知局限与近期已修复项目请见 [TODO.md](TODO.md)。
+>
+> 电池温控安全警告：受自编译 UEFI 阶段的电源芯片只读写保护限制，当前引导环境（包括本项目的 Fastboot 菜单及退出引导前的 UEFI 阶段）无法读取真实电池温度，电池温度读数恒定返回 25 °C，UEFI 阶段的软件过温与低温充电保护不会触发。请勿在高温、低温、散热受阻或无人看管的情况下长时间停留在 Fastboot / UEFI 界面连接电源或充电，以免电池过热、鼓包、起火损坏设备或造成人身伤害（进入操作系统或回到原厂引导后不受此限制）。
 
 ## 支持设备
 
