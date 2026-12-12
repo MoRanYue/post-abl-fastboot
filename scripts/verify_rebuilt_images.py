@@ -18,7 +18,8 @@ OUT = ROOT / "output"
 UNPACKED = ROOT / "unpacked_uefi_app"
 EXT_TB522 = ROOT / "extracted_tb522"
 EXT_RM10 = ROOT / "extracted_rm10"
-TB522_DEV_DIR = EXT_TB522 if EXT_TB522.exists() else (ROOT / "src_overlay" / "Platforms" / "PakalaPkg" / "Device" / "lenovo-tb522")
+TB522_OVERLAY_DIR = ROOT / "src_overlay" / "Platforms" / "PakalaPkg" / "Device" / "lenovo-tb522"
+TB522_DEV_DIR = EXT_TB522 if EXT_TB522.exists() else TB522_OVERLAY_DIR
 RM10_DEV_DIR = EXT_RM10 if EXT_RM10.exists() else (ROOT / "src_overlay" / "Platforms" / "PakalaPkg" / "Device" / "nubia-rm10")
 
 
@@ -399,6 +400,17 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             "PmicDxe": [
                 (0x13570, "00008052c0035fd6"),
                 (0x1D77C, "00008052c0035fd6"),
+                (
+                    0x14388,
+                    "600200b4fd7bbea9f30b00f9fd030091f30300aa080100f008216a3948000035"
+                    "5d210094e80000f008f141f9880000b4e00313aa732100940200001420008052"
+                    "f30b40f9fd7bc2a8c0035fd640008052c0035fd6",
+                ),
+                (0x1C9F8, "1f2003d5"),
+            ],
+            "QcomChargerDxeLA": [
+                (0x0C5AC, "e0031faa"),
+                (0x0C5B4, "22038052"),
             ],
             "QcomWDogDxe": [
                 (0x0234C, "00008052c0035fd6"),
@@ -416,8 +428,45 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
                 (0x0427C, "13000014"),
             ],
         }
+        apriori_file = inner_by_guid.get("fc510ee7-ffdc-11d4-bd41-0080c73c8881")
+        assert apriori_file is not None, f"{img_path.name}: missing DXE APRIORI file"
+        apriori_raw = next(
+            (s["data"] for s in apriori_file["sections"] if s["type"] == 0x19),
+            None,
+        )
+        assert apriori_raw is not None and (len(apriori_raw) % 16) == 0, (
+            f"{img_path.name}: malformed DXE APRIORI raw section"
+        )
+        apriori_guids = [
+            str(uuid.UUID(bytes_le=apriori_raw[i : i + 16])).lower()
+            for i in range(0, len(apriori_raw), 16)
+        ]
+        for dep_guid_name, dep_guid in [
+            ("UsbPwrCtrlDxe", "11faed4c-b21f-4d88-8e48-c4c28a1e50df"),
+            ("QcomChargerDxeLA", "4bce7f36-428e-4393-99e3-7e0844404dba"),
+            ("ChargerExDxe", "2e3042f3-2bb9-463f-8866-56d75b7c4ab0"),
+            ("UsbfnDwc3Dxe", "94f8a6a7-dc34-4101-88c1-99179cceae83"),
+        ]:
+            assert dep_guid in inner_by_guid, (
+                f"{img_path.name}: missing {dep_guid_name} ({dep_guid}) in FV"
+            )
+            assert dep_guid in apriori_guids, (
+                f"{img_path.name}: missing {dep_guid_name} ({dep_guid}) in APRIORI"
+            )
+        idx_usbpwr = apriori_guids.index("11faed4c-b21f-4d88-8e48-c4c28a1e50df")
+        idx_qchg = apriori_guids.index("4bce7f36-428e-4393-99e3-7e0844404dba")
+        idx_cex = apriori_guids.index("2e3042f3-2bb9-463f-8866-56d75b7c4ab0")
+        idx_usbfn = apriori_guids.index("94f8a6a7-dc34-4101-88c1-99179cceae83")
+        assert idx_usbpwr < idx_qchg < idx_cex < idx_usbfn, (
+            f"{img_path.name}: unexpected charger APRIORI order "
+            f"({idx_usbpwr}, {idx_qchg}, {idx_cex}, {idx_usbfn})"
+        )
+
         for drv_name, patches in tb522_expected_patches.items():
-            inf_txt = (TB522_DEV_DIR / "Binaries" / "QcomPkg" / "Drivers" / drv_name / f"{drv_name}.inf").read_text(encoding="utf-8")
+            drv_inf = TB522_OVERLAY_DIR / "Binaries" / "QcomPkg" / "Drivers" / drv_name / f"{drv_name}.inf"
+            if not drv_inf.exists():
+                drv_inf = TB522_DEV_DIR / "Binaries" / "QcomPkg" / "Drivers" / drv_name / f"{drv_name}.inf"
+            inf_txt = drv_inf.read_text(encoding="utf-8")
             m_guid = re.search(r"FILE_GUID\s*=\s*([0-9A-Fa-f-]+)", inf_txt)
             assert m_guid is not None, f"Cannot find {drv_name} FILE_GUID"
             drv_pe = get_pe_by_guid(str(uuid.UUID(m_guid.group(1))))
@@ -515,6 +564,9 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"beefdead",
             b"RPMB Region Info - %a\x00",
             b"Oemowninfo Region Info - %a\x00",
+            b"Battery Voltage - %u mV (Critical: %u mV, %a)\x00",
+            b"Battery Voltage - unavailable\x00",
+            b"Warning: unable to read charger flash status (%r), bypassing check\n",
             b"PSerialno - %a\x00",
             b"No region lock info detected in RPMB, this is abnormal!\n",
             b"imei1\x00",

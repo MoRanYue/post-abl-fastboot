@@ -377,8 +377,10 @@ TargetBatterySocOk (UINT32 *BatteryVoltage)
       if (Status == EFI_UNSUPPORTED)
         return TRUE;
 
-      DEBUG ((EFI_D_ERROR, "Error getting the info of charger: %r\n", Status));
-      return FALSE;
+      DEBUG ((EFI_D_WARN,
+              "Warning: unable to read charger flash status (%r), bypassing check\n",
+              Status));
+      return TRUE;
     }
 
     *BatteryVoltage = FlashInfo.BattCurrVoltage;

@@ -84,9 +84,9 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 - 若字段首字节为 `0x00`/`0xFF` 但后续包含非空白残余，或存在不可打印 ASCII 字符（`< 0x20` 或 `> 0x7E`），返回 `EFI_COMPROMISED_DATA`。
 - 成功读取有效 ASCII 字符串则返回 `EFI_SUCCESS`。
 
-### Fastboot 屏幕 `RPMB Region Info` 与 `Oemowninfo Region Info` 显示规则
+### Fastboot 屏幕 `RPMB Region Info`、`Oemowninfo Region Info` 与 `Battery Voltage` 显示规则
 
-`FastbootMenu.c` 在 `mFastbootCommonMsgInfo[]` 末尾追加了两行只读信息展示（格式 `<Key> - <value>`），对应变量同步通过 Fastboot `getvar` 发布（命令详见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)）：
+`FastbootMenu.c` 在 `mFastbootCommonMsgInfo[]` 末尾追加了三条只读信息展示（格式 `<Key> - <value>`），前两项对应变量同步通过 Fastboot `getvar` 发布（命令详见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)）：
 
 - `RPMB Region Info - <value>`：调用 `ReadOemRegionString()`：
   - 返回 `EFI_NOT_FOUND`（RPMB 正常可用，但未检测到地区锁信息）：打印错误日志 `"No region lock info detected in RPMB, this is abnormal!"`，屏幕显示 `unknown`。
@@ -96,6 +96,10 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
   - 返回 `EFI_NOT_FOUND`（标志位为空，如全 `\0` 或全 `0xFF`）：屏幕显示 `unknown`。
   - 返回其他错误（如找不到分区、读盘失败、字段损坏）或输出字符串为空：屏幕显示 `unavailable`。
   - 返回 `EFI_SUCCESS`：屏幕显示正常解析的 `countrycode` 字符串（例如 `CNXX`）。
+- `Battery Voltage - <value>`：通过 `gChargerExProtocolGuid` 读取当前电池电压与刷机安全阈值（支持在 Fastboot 主循环空载阶段每 2 秒自动检测并在数值或颜色变化时原地无闪烁刷新，且与底部 1/3 日志窗口之间保留清晰间距）：
+  - 若支持 `EFI_CHARGER_EX_PROTOCOL.IsPowerOk`：显示 `Battery Voltage - <curr> mV (Critical: <req> mV, OK)`（绿色）或 `Battery Voltage - <curr> mV (Critical: <req> mV, LOW)`（红色）。
+  - 若回退至 `GetBatteryVoltage`：显示 `Battery Voltage - <curr> mV`（白色）。
+  - 若协议不可用或读取失败：显示 `Battery Voltage - unavailable`（黄色）；`TargetBatterySocOk()` 在遇到读错时会记录告警并放行刷入，避免因只读传感器读错意外阻断 Fastboot 刷机恢复。
 
 ## A/B 槽位重试计数保护（`PartitionTableUpdate`）
 

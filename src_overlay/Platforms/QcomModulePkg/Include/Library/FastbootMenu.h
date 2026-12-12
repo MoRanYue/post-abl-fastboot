@@ -33,6 +33,7 @@
 #define POST_ABL_ONESHOT_FASTBOOT_MENU  1U
 
 VOID DisplayFastbootMenu (VOID);
+VOID RefreshFastbootDeviceInfo (VOID);
 EFI_STATUS
 UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation);
 BOOLEAN IsBootToEspRequested (VOID);

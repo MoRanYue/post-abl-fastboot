@@ -440,6 +440,10 @@ EFI_STATUS FastbootInitialize (VOID)
       }
     }
 
+    if (!UsbStarted || (FastbootCurrentState () != ExpectDataState)) {
+      RefreshFastbootDeviceInfo ();
+    }
+
     if (FastbootFatal ()) {
       DEBUG ((EFI_D_INFO, "Fastboot exit requested\n"));
       break;

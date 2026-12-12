@@ -846,7 +846,7 @@
  
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,17 @@
+@@ -29,7 +29,18 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -854,6 +854,7 @@
 +#define POST_ABL_ONESHOT_FASTBOOT_MENU  1U
 +
  VOID DisplayFastbootMenu (VOID);
++VOID RefreshFastbootDeviceInfo (VOID);
  EFI_STATUS
  UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation);
 +BOOLEAN IsBootToEspRequested (VOID);
@@ -4583,18 +4584,32 @@
                                 (VOID **) &gHiiFont);
 --- a/QcomModulePkg/Library/BootLib/FastbootMenu.c
 +++ b/QcomModulePkg/Library/BootLib/FastbootMenu.c
-@@ -72,7 +72,10 @@
+@@ -72,13 +72,24 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
 +#include <Library/PartitionTableUpdate.h>
 +#include <Library/PrintLib.h>
++#include <Library/LinuxLoaderLib.h>
  #include <Library/UefiBootServicesTableLib.h>
 +#include <Library/UefiRuntimeServicesTableLib.h>
  #include <Library/UpdateDeviceTree.h>
  #include <Library/BootLinux.h>
++#include <Protocol/EFIChargerEx.h>
  #include <Protocol/EFIVerifiedBoot.h>
-@@ -88,7 +91,28 @@
+ #include <Uefi.h>
+ 
++#define FASTBOOT_BATTERY_INFO_INDEX 14
++#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 2000
++
+ STATIC OPTION_MENU_INFO gMenuInfo;
++STATIC CHAR8 mLastBatteryRawMsg[MAX_RSP_SIZE];
++STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
++STATIC UINT64 mLastBatteryRefreshMs;
+ 
+ STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
+     {{"START"},
+@@ -88,7 +99,28 @@
       OPTION_ITEM,
       0,
       RESTART},
@@ -4624,7 +4639,7 @@
       BIG_FACTOR,
       BGR_RED,
       BGR_BLACK,
-@@ -102,6 +126,13 @@
+@@ -102,6 +134,13 @@
       OPTION_ITEM,
       0,
       RECOVER},
@@ -4638,7 +4653,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +141,123 @@
+@@ -110,144 +149,172 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -4778,10 +4793,21 @@
 +     COMMON,
 +     0,
 +     NOACTION},
++    {{"Battery Voltage - "},
++     COMMON_FACTOR,
++     BGR_WHITE,
++     BGR_BLACK,
++     ALIGN_LEFT,
++     0,
++     NOACTION},
  };
  
 -STATIC EFI_STATUS CleanMessage (UINT32 MessageLen, UINT32 Location)
--{
++STATIC VOID
++FormatFastbootBatteryInfo (OUT CHAR8 *Msg,
++                           IN UINTN MsgSize,
++                           OUT UINT32 *FgColor)
+ {
 -  EFI_STATUS Status = EFI_SUCCESS;
 -  UINT32 Count = 0;
 -  UINT32 Height = 0;
@@ -4791,12 +4817,44 @@
 -  if (MessageInfo == NULL) {
 -    DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool.\n"));
 -    return EFI_OUT_OF_RESOURCES;
--  }
--
++  EFI_STATUS Status;
++  EFI_CHARGER_EX_PROTOCOL *ChgDetectProtocol = NULL;
++  EFI_CHARGER_EX_FLASH_INFO FlashInfo = {0};
++  UINT32 BattVoltage = 0;
++
++  AsciiSPrint (Msg, MsgSize, "Battery Voltage - unavailable");
++  *FgColor = BGR_YELLOW;
++
++  Status = gBS->LocateProtocol (&gChargerExProtocolGuid, NULL,
++                                (VOID **)&ChgDetectProtocol);
++  if (EFI_ERROR (Status) || (ChgDetectProtocol == NULL)) {
++    return;
++  }
++
++  if (ChgDetectProtocol->Revision >= CHARGER_EX_REVISION) {
++    Status = ChgDetectProtocol->IsPowerOk (
++        EFI_CHARGER_EX_POWER_FLASH_BATTERY_VOLTAGE_TYPE, &FlashInfo);
++    if (!EFI_ERROR (Status)) {
++      BOOLEAN IsOk = FlashInfo.bCanFlash &&
++                     (FlashInfo.BattCurrVoltage >= FlashInfo.BattRequiredVoltage);
++      AsciiSPrint (Msg, MsgSize,
++                   "Battery Voltage - %u mV (Critical: %u mV, %a)",
++                   FlashInfo.BattCurrVoltage,
++                   FlashInfo.BattRequiredVoltage,
++                   IsOk ? "OK" : "LOW");
++      *FgColor = IsOk ? BGR_GREEN : BGR_RED;
++      return;
++    }
+   }
+ 
 -  if (MessageLen > sizeof (MessageInfo->Msg)) {
 -    DEBUG ((EFI_D_ERROR, "Invalid message length: %d\n", MessageLen));
 -    return EFI_OUT_OF_RESOURCES;
--  }
++  Status = ChgDetectProtocol->GetBatteryVoltage (&BattVoltage);
++  if (!EFI_ERROR (Status)) {
++    AsciiSPrint (Msg, MsgSize, "Battery Voltage - %u mV", BattVoltage);
++    *FgColor = BGR_WHITE;
+   }
 -  for (Count = 0; Count < MessageLen; Count++) {
 -    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
 -  }
@@ -4807,8 +4865,8 @@
 -
 -  FreePool (MessageInfo);
 -  return Status;
--}
--
+ }
+ 
 -/**
 -  Update the fastboot option item
 -  @param[in] OptionItem  The new fastboot option item
@@ -4831,7 +4889,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +273,6 @@
+@@ -263,7 +330,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -4839,7 +4897,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +284,7 @@
+@@ -275,38 +341,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -4879,7 +4937,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,16 +296,11 @@
+@@ -318,16 +353,11 @@
    return Status;
  }
  
@@ -4897,7 +4955,7 @@
    UINT32 Location = 0;
    UINT32 OptionItem = 0;
    UINT32 Height = 0;
-@@ -335,19 +308,12 @@
+@@ -335,19 +365,12 @@
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
    CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
@@ -4919,7 +4977,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,68 +322,108 @@
+@@ -356,68 +379,117 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -5069,10 +5127,19 @@
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Oemowninfo Region Info - %a", StrTemp);
++      break;
++    case FASTBOOT_BATTERY_INFO_INDEX:
++      FormatFastbootBatteryInfo (StrTemp, sizeof (StrTemp),
++                                 &mFastbootCommonMsgInfo[i].FgColor);
++      AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
++                    sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp);
++      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), StrTemp);
++      mLastBatteryFgColor = mFastbootCommonMsgInfo[i].FgColor;
++      mLastBatteryRefreshMs = GetTimerCountms ();
        break;
      }
  
-@@ -429,12 +435,11 @@
+@@ -429,12 +501,49 @@
    }
  
    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
@@ -5083,10 +5150,48 @@
  }
  
 -/* Draw the fastboot menu and start to detect the key's status */
++VOID RefreshFastbootDeviceInfo (VOID)
++{
++  EFI_STATUS Status;
++  UINT64 NowMs;
++  UINT32 Height = 0;
++  UINT32 FgColor = BGR_WHITE;
++  CHAR8 RawMsg[MAX_RSP_SIZE] = "";
++
++  if (!IsEnableDisplayMenuFlagSupported () ||
++      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
++      (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Location == 0)) {
++    return;
++  }
++
++  NowMs = GetTimerCountms ();
++  if ((mLastBatteryRefreshMs != 0) &&
++      ((NowMs - mLastBatteryRefreshMs) < FASTBOOT_BATTERY_REFRESH_INTERVAL_MS)) {
++    return;
++  }
++  mLastBatteryRefreshMs = NowMs;
++
++  FormatFastbootBatteryInfo (RawMsg, sizeof (RawMsg), &FgColor);
++  if ((AsciiStrCmp (RawMsg, mLastBatteryRawMsg) == 0) &&
++      (FgColor == mLastBatteryFgColor)) {
++    return;
++  }
++
++  AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg,
++                sizeof (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg),
++                RawMsg);
++  mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].FgColor = FgColor;
++  Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX], &Height);
++  if (!EFI_ERROR (Status)) {
++    AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), RawMsg);
++    mLastBatteryFgColor = FgColor;
++  }
++}
++
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +448,7 @@
+@@ -443,6 +552,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -5094,7 +5199,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +460,5 @@
+@@ -454,7 +564,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -7320,7 +7425,20 @@
  STATIC CHAR8 *SkipRamFs = " skip_initramfs";
  
  STATIC CHAR8 IPv4AddrBufCmdLine[MAX_IP_ADDR_BUF];
-@@ -795,10 +822,22 @@
+@@ -350,8 +377,10 @@
+       if (Status == EFI_UNSUPPORTED)
+         return TRUE;
+ 
+-      DEBUG ((EFI_D_ERROR, "Error getting the info of charger: %r\n", Status));
+-      return FALSE;
++      DEBUG ((EFI_D_WARN,
++              "Warning: unable to read charger flash status (%r), bypassing check\n",
++              Status));
++      return TRUE;
+     }
+ 
+     *BatteryVoltage = FlashInfo.BattCurrVoltage;
+@@ -795,10 +824,22 @@
    }
  
    if (Param->HeaderVersion <= BOOT_HEADER_VERSION_THREE) {
@@ -7343,7 +7461,7 @@
    }
    if (Param->FfbmStr &&
        (Param->FfbmStr[0] != '\0')) {
-@@ -854,8 +893,8 @@
+@@ -854,8 +895,8 @@
  
    if (Param->MultiSlotBoot &&
       !IsBootDevImage ()) {
@@ -7354,7 +7472,7 @@
          if (IsLEVariant () &&
            !IsLVBootslotEnabled ()) {
            INT32 StrLen = 0;
-@@ -998,6 +1037,12 @@
+@@ -998,6 +1039,12 @@
      }
    }
  
@@ -7367,7 +7485,7 @@
    return EFI_SUCCESS;
  }
  CHAR8* RemoveSpace (CHAR8* param, UINT32 ParamLen)
-@@ -1260,6 +1305,29 @@
+@@ -1260,6 +1307,29 @@
    return EFI_SUCCESS;
  }
  #endif
@@ -7397,7 +7515,7 @@
  /*Update command line: appends boot information to the original commandline
   *that is taken from boot image header*/
  EFI_STATUS
-@@ -1398,6 +1466,25 @@
+@@ -1398,6 +1468,25 @@
    ADD_PARAM_LEN (BootConfigFlag, AsciiStrLen (StrSerialNum), CmdLineLen,
                                         BootConfigLen);
  
@@ -7423,7 +7541,7 @@
    /* Ignore the EFI_STATUS return value as the default Battery Status = 0 and is
     * not fatal */
    TargetPauseForBatteryCharge (&BatteryStatus);
-@@ -1737,14 +1824,19 @@
+@@ -1737,14 +1826,19 @@
      Param.BootCpuCmdLine = BootCpuCmdLine;
    }
  
@@ -9478,7 +9596,7 @@
      }
    } else if (UsbDeviceEventTransferNotification == Msg) {
      /* Check if the transfer notification is on the Bulk EP and process it*/
-@@ -396,42 +404,57 @@
+@@ -396,42 +404,61 @@
  EFI_STATUS FastbootInitialize (VOID)
  {
    EFI_STATUS Status = EFI_SUCCESS;
@@ -9528,6 +9646,10 @@
 +          DEBUG ((EFI_D_WARN, "Fastboot USB started on retry!\n"));
 +        }
 +      }
++    }
++
++    if (!UsbStarted || (FastbootCurrentState () != ExpectDataState)) {
++      RefreshFastbootDeviceInfo ();
      }
  
      if (FastbootFatal ()) {

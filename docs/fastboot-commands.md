@@ -118,6 +118,8 @@ fastboot getvar rpmb-region            # 返回 PRC
 | `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |
 | `fastboot getvar oemowninfo-region` | 只读读取 `oemowninfo` 分区 `+0x00E4` 的 `countrycode` 字段（例如 `CNXX`） |
 | `fastboot getvar rollback-index:0` ~ `31` | 只读输出 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable` |
+| `fastboot getvar battery-voltage` | 通过 `ChargerExDxe`（只读 I2C MM8013 电量计）读取当前电池电压（单位 mV） |
+| `fastboot getvar battery-soc-ok` | 返回当前电量是否达到刷机安全阈值：`yes` / `no`（`TargetBatterySocOk()`；传感器读取失败时默认放行） |
 
 ### `oem oemowninfo-get` 支持字段表
 

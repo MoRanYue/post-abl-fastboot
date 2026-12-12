@@ -34,12 +34,13 @@
 - 共享 `FBCON_WINDOW` 区域控制：进入 Fastboot UI 后将日志输出限定在屏幕下 1/3 区域（避免遮挡上方的 `Device Info` 信息），退出 Fastboot 启动 ESP 时恢复全屏输出。
 - `SimpleFbDxe`：移除启动时的清屏操作以避免闪烁或抹除前期画面，并在帧缓冲更新路径加入 `WriteBackDataCacheRange()` 确保显示缓存一致性。
 
-## Post-ABL DXE 二进制兼容性补丁（共 6 个驱动）
+## Post-ABL DXE 二进制兼容性补丁（共 7 个驱动）
 
-由于自编译 UEFI 通过 Android Boot Image v4 在原厂 ABL 之后接管运行（Post-ABL），部分原厂二进制 DXE 驱动若重复执行硬件初始化或释放外设状态会导致异常，因此对以下 6 个驱动实施了二进制兼容性补丁（不包含 `GlinkDxe`）：
+由于自编译 UEFI 通过 Android Boot Image v4 在原厂 ABL 之后接管运行（Post-ABL），部分原厂二进制 DXE 驱动若重复执行硬件初始化或释放外设状态会导致异常，因此对以下 7 个驱动实施了二进制兼容性补丁（不包含 `GlinkDxe`）：
 
 - `ClockDxe.efi`（`@0x427c -> 13000014`）：跳过 `Clock_DriverInit` 末尾的 SM8750 CESTA（`disp_cesta` `/soc/cesta@af27000`）重初始化循环，避免清除 ABL 留下的显示硬件投票导致灰屏。
 - `SPMIDxe`、`PmicDxe`、`QcomWDogDxe`、`UFSDxe`、`UsbConfigDxe`：跳过 `ExitBootServices` 之后的二次 IOMMU / 外设初始化，并保留 USB 与 UFS 控制器状态以供后续内核或 ESP 使用。
+- `PmicDxe.efi` 与 `QcomChargerDxeLA.efi`（电池电压读取与 `ChargerExDxe` 支持）：为保留 `PmicDxe` 的只读 PMIC/SPMI 写保护补丁（`@0x13570` 与 `@0x1d77c`），将 `pm_chg_get_vbatt`（`@0x14388`）重定向到基于只读 I2C 的 Mitsumi MM8013 电量计读取函数（`fg_mm8013_init` `@0x1c91c` 与 `fg_mm8013_get_vbat` `@0x1c988`），并去除 `fg_mm8013_get_vbat` 内的冗余调试输出调用（`@0x1c9f8`）；同时修改 `QcomChargerDxeLA.efi`（`@0xc5ac` / `@0xc5b4`）跳过依赖 SPMI 写的 `BATT_THERM` ADC 查询并返回常量 `25` °C，使 `ChargerExDxe` 能在无 SPMI 写权限的 Post-ABL 环境下安全提供只读电压与刷机阈值判断（`3150 mV`）。
 
 > [!CAUTION]
 > 请勿随意移除 `SPMIDxe` / `PmicDxe` 的启动期写保护补丁或修改未验证的电源管理配置，**错误的电源管理或 PMIC 寄存器写入可能导致供电异常甚至永久损坏设备硬件**。
