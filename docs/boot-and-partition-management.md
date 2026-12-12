@@ -40,7 +40,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 
 - 数据格式：带有 `'PABL'` 魔数与 CRC32 校验。
 - 持久化默认启动目标：保存 `Toggle Primary Boot OS` 设置（可在 `UEFI ESP` 与 `Post-ABL Fastboot` 之间切换）。
-- 持久化屏幕日志开关：`DisableScreenLog`（位于原 `Reserved[20]` 首字节，向后兼容全 0 旧布局），由 `fastboot oem toggle-log-display <0|1>` 读写；`LinuxLoader` 连接块设备后立即读取并应用该标志，控制 `LinuxLoader` 阶段的帧缓冲文本日志输出，不影响 PrePi / 早期 DXE 日志、Fastboot 图形菜单及 `logfs` 归档。
+- 持久化屏幕日志开关：`DisableScreenLog`（位于原 `Reserved[20]` 首字节，向后兼容全 0 旧布局），由 `fastboot oem toggle-log-display <0|1>` 读写；PrePi 与 DXE 阶段通过 `FbConInitSilentBoot()` 默认保持屏显静默以保留原厂开机 Logo（仍写入 `MU_RING_LOG`），`LinuxLoader` 连接块设备后读取 `misc` 决定是否开启屏显（开启前先通过 `BackUpBootLogoBltBuffer()` 备份原厂开机 Logo，避免 `fastboot boot` 还原出旧日志画面），严重异常输出（`SerialPortWriteCritical`）及 `logfs` 归档不受屏蔽影响。
 - 一次性菜单停留标志：供 `Reboot to Post-ABL Fastboot` 与 `fastboot oem reboot-post-abl` 使用；进入 `LinuxLoader` 后立即消费并清零该一次性标记，平时保持只读不写。
 - 启动行为：当默认启动目标设为 `UEFI ESP` 时，正常开机或执行 `fastboot reboot` 将直通 ESP；通过菜单 `Reboot to Post-ABL Fastboot`、`fastboot oem reboot-post-abl` 或开机按住 `Vol Down` 可停留在 Fastboot 菜单；选择菜单 `START` 或执行 `fastboot continue` 则直接继续引导当前默认启动目标。
 

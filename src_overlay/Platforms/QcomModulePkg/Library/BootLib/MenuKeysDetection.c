@@ -350,6 +350,7 @@ ConsumePostAblOneShotAndInitCfg (
     mPrimaryBootEspCached = FALSE;
     mScreenLogDisplayCached = TRUE;
     mPostAblCfgLoaded = TRUE;
+    BackUpBootLogoBltBuffer ();
     ApplyScreenLogDisplaySetting (TRUE);
     if (OutOneShotAction != NULL) {
       *OutOneShotAction = POST_ABL_ONESHOT_NONE;
@@ -360,6 +361,9 @@ ConsumePostAblOneShotAndInitCfg (
   mPrimaryBootEspCached = PrimaryBootEsp;
   mScreenLogDisplayCached = ScreenLogDisplay;
   mPostAblCfgLoaded = TRUE;
+  if (ScreenLogDisplay) {
+    BackUpBootLogoBltBuffer ();
+  }
   ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 
   if (OneShotAction != POST_ABL_ONESHOT_NONE) {

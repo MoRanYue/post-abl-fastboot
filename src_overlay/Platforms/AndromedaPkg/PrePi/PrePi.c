@@ -136,7 +136,7 @@ PrePiMain (
   // Initialize the Serial Port
   SerialPortInitialize ();
 #if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
-  FbConSetScreenLogEnabled (TRUE);
+  FbConInitSilentBoot ();
 #endif
   CharCount = AsciiSPrint (
                 Buffer,

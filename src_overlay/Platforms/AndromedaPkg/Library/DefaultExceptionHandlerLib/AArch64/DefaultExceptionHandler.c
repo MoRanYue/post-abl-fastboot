@@ -19,6 +19,9 @@
 #include <Library/PrintLib.h>
 #include <Library/ResetSystemLib.h>
 #include <Library/SerialPortLib.h>
+#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+#include <Library/FrameBufferSerialPortLib.h>
+#endif
 #include <Library/UefiLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 
@@ -60,7 +63,11 @@ ExcPrint (
   VA_END (Marker);
 
   if (CharCount > 0) {
+#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+    SerialPortWriteCritical ((UINT8 *)Buffer, CharCount);
+#else
     SerialPortWrite ((UINT8 *)Buffer, CharCount);
+#endif
   }
 }
 

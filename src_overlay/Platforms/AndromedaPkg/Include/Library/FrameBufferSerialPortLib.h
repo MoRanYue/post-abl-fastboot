@@ -43,6 +43,10 @@ SerialPortWriteCritical(IN UINT8 *Buffer, IN UINTN NumberOfBytes);
 
 VOID
 EFIAPI
+FbConInitSilentBoot(VOID);
+
+VOID
+EFIAPI
 FbConSetScreenLogEnabled(IN BOOLEAN Enabled);
 
 BOOLEAN

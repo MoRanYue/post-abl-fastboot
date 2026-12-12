@@ -759,6 +759,40 @@ UINTN SerialPortFlush(VOID) { return 0; }
 
 VOID
 EFIAPI
+FbConInitSilentBoot(VOID)
+{
+  UINTN InterruptState;
+
+  if (!m_Initialized) {
+    if (RETURN_ERROR(SerialPortInitialize())) {
+      return;
+    }
+  }
+  if (p_Window == NULL || p_Position == NULL) {
+    return;
+  }
+
+  InterruptState = ArmGetInterruptState();
+  if (InterruptState) {
+    ArmDisableInterrupts();
+  }
+
+  p_Window->Magic  = FBCON_WIN_MAGIC;
+  p_Window->Flags  = FBCON_WIN_FLAG_DISABLE_SCREEN;
+  p_Window->MinRow = 0;
+  WriteBackDataCacheRange((VOID *)(UINTN)p_Window, sizeof(FBCON_WINDOW));
+
+  p_Position->x = 0;
+  p_Position->y = 0;
+  WriteBackDataCacheRange((VOID *)(UINTN)p_Position, sizeof(FBCON_POSITION));
+
+  if (InterruptState) {
+    ArmEnableInterrupts();
+  }
+}
+
+VOID
+EFIAPI
 FbConSetScreenLogEnabled(IN BOOLEAN Enabled)
 {
   UINTN    InterruptState;

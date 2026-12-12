@@ -5516,7 +5516,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "2074d9f (2026-12-13)"
++#define PABL_FB_VERSION_STR "893f864 (2026-12-13)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -6581,7 +6581,7 @@
  #include <Library/KeyPad.h>
  #include <Library/LinuxLoaderLib.h>
  #include <Library/MenuKeysDetection.h>
-@@ -79,12 +81,401 @@
+@@ -79,12 +81,405 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
@@ -6854,6 +6854,7 @@
 +    mPrimaryBootEspCached = FALSE;
 +    mScreenLogDisplayCached = TRUE;
 +    mPostAblCfgLoaded = TRUE;
++    BackUpBootLogoBltBuffer ();
 +    ApplyScreenLogDisplaySetting (TRUE);
 +    if (OutOneShotAction != NULL) {
 +      *OutOneShotAction = POST_ABL_ONESHOT_NONE;
@@ -6864,6 +6865,9 @@
 +  mPrimaryBootEspCached = PrimaryBootEsp;
 +  mScreenLogDisplayCached = ScreenLogDisplay;
 +  mPostAblCfgLoaded = TRUE;
++  if (ScreenLogDisplay) {
++    BackUpBootLogoBltBuffer ();
++  }
 +  ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 +
 +  if (OneShotAction != POST_ABL_ONESHOT_NONE) {
@@ -6983,7 +6987,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -160,7 +551,14 @@
+@@ -160,7 +555,14 @@
      RebootDevice (RECOVERY_MODE);
      break;
    case RESTART:
@@ -6999,7 +7003,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +566,12 @@
+@@ -168,6 +570,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -7012,7 +7016,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +606,17 @@
+@@ -202,6 +610,17 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;

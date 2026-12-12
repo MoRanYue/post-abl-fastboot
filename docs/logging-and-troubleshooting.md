@@ -30,7 +30,7 @@
 ## 3. 刷盘时机与接力落盘流程
 
 - TPL 安全与去重：`FlushMuRingLogToLogFs` / `FlushPrevLogsToLogFs` 仅在 `CurrentTpl <= TPL_CALLBACK` 时执行（仅 `TPL_APPLICATION` 允许 `ConnectController`），并带有重入保护；同次启动内后续阶段仅在 `TotalWritten` 增长时覆盖同一 `FBLOGx.TXT` 槽位。
-- 屏幕输出与落盘解耦：`fastboot oem toggle-log-display 0` 仅跳过 `LinuxLoader` 阶段后续普通日志的帧缓冲绘制（`FbConPutCharWithFactor`），`MuRingLogWrite` 仍全程正常写入 `UEFI RESV`、`LIVE_RING` 并归档至 `logfs`。
+- 屏幕输出与落盘解耦：PrePi 与 DXE 启动阶段默认不绘制屏幕文本日志（粒度 2，用于保留原厂开机 Logo），进入 `LinuxLoader` 后按 `misc` 中 `oem toggle-log-display <0|1>` 的持久化状态决定是否开启屏显；即使处于静默或关闭状态，`MuRingLogWrite` 仍全程正常写入 `UEFI RESV`、`LIVE_RING` 并归档至 `logfs`，致命 CPU 异常仍通过 `SerialPortWriteCritical` 在屏幕输出。
 - 接力落盘流程：
   1. `FrameBufferSerialPortLib.c` 每次 `MuRingLogWrite` 同步写入 `UEFI RESV` 与 `LIVE_RING` 并回写 D-Cache；新启动检测到 `UEFI RESV` 被 XBL 清零时，先将上一轮 `LIVE_RING` 冻结至 `PREV_RING`。
   2. `LinuxLoader.c` 在初始化完成后先调用 `FlushPrevLogsToLogFs()` 归档 `PREV_RING` 与内核 `ramoops`，再调用 `FlushMuRingLogToLogFs("fastboot-init")`。
