@@ -52,13 +52,13 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 | --- | --- | --- |
 | `0x000000 .. 0x7FEFFF` | `8 MiB - 4 KiB` | 前置 Post-ABL Fastboot UEFI 镜像（单独刷写尾随内核时保持只读不动） |
 | `0x7FF000 .. 0x7FFFFF` | `4 KiB` | `PABL_TRAILING_BOOT_META` 元数据块（魔数 `'PABT'` / `0x54424150`、版本 `1`、负载偏移 `0x800000`、有效大小、头版本、标志位、负载 CRC32 与头 CRC32，其余字节清零） |
-| `0x800000 .. PartitionSize` | `88 MiB`（TB522FU） | 剥离尾部填充与 AVB 元数据后的纯净 `ANDROID!` 尾随内核镜像 |
+| `0x800000 .. PartitionSize` | `88 MiB`（TB522FU） | 剥离尾部零填充后的纯净 `ANDROID!` 尾随内核镜像（含可选紧凑型 `AVB0` VBMeta + 重写 `AVBf` 尾部） |
 
 严格写入前校验与容错机制：
 
-- 槽位前置保护：`FlashTrailingBootImage()` 在写入前读取 `boot_<slot>` 偏移 `0` 的镜像头，要求该槽位已经存放有效且负载终点不超过 `0x7FF000` 的 `ANDROID!` 镜像（即已刷入 Post-ABL Fastboot），防止误将尾随内核覆盖写入尚未刷入 Post-ABL Fastboot 的原厂 `boot` 槽位。
-- 负载与零填充 / AVB 严格校验：`ValidateAndTrimTrailingBootImage()` 按 `BootImg` v0–v4 规范精确计算 `PurePayloadEnd`。若输入镜像长度大于 `PurePayloadEnd`，仅放行两类尾部：全 `0x00` 填充，或末尾 64 字节带有合法 `AVBf` footer 且中间仅包含全零或标准 GKI `AVB0` 签名块的镜像（剥离 AVB 签名后落盘）；任意未声明的尾部非零字节均直接拒绝并报错。
-- 幂等与掉电顺序：写入尾随区并清零负载后一扇区及分区末尾扇区（防止残留旧 `AVBf` footer）后，最后写入 `0x7FF000` 元数据块；加载引导时校验头 CRC32 与全量负载 CRC32，再经 `LoadImageAndAuth()` 与 `BootLinux()` 接力引导。
+- 槽位前置保护：`FlashTrailingBootImage()` / `FlashTrailingBootImageValidated()` 在写入前读取 `boot_<slot>` 偏移 `0` 的镜像头，要求该槽位已经存放有效且负载终点不超过 `0x7FF000` 的 `ANDROID!` 镜像（即已刷入 Post-ABL Fastboot），防止误将尾随内核覆盖写入尚未刷入 Post-ABL Fastboot 的原厂 `boot` 槽位。
+- 负载、零填充与紧凑型 AVB 元数据保留：`ValidateAndPlanTrailingBootImage()` 按 `BootImg` v0–v4 规范精确计算 `PurePayloadEnd`。若输入镜像长度大于 `PurePayloadEnd`，仅放行两类尾部：全 `0x00` 填充，或末尾 64 字节带有合法 `AVBf` footer 且中间仅包含全零或标准 GKI `AVB0` 签名块的镜像。对于带 AVB 的镜像，会剥离中间约 60+ MiB 零填充并将原始 `AVB0` VBMeta 块（`<= 1 MiB`）与重写了 `original_image_size = PurePayloadEnd`、`vbmeta_offset = PurePayloadEnd` 的 64 字节 `AVBf` footer 紧凑拼接在 `PurePayloadEnd` 之后落盘（置 `PABL_TB_FLAG_AVB_COMPACTED`），以便 `NoAVB KeyMint` 继续读取真实的 1032 字节公钥、`VBH`（`SHA256(VBMeta)`）与版本/补丁号并与 `/data` FBE 密钥绑定对齐；任意未声明的尾部非零字节均直接拒绝并报错。
+- 幂等与掉电顺序：写入尾随区并清零负载后一扇区及分区末尾扇区（保证物理 `boot_<slot>` 分区末尾无 `AVBf`）后，最后写入 `0x7FF000` 元数据块；加载引导时校验头 CRC32 与全量负载（含紧凑 AVB 元数据）CRC32，再经 `LoadImageAndAuth()` 与 `BootLinux()` 接力引导。
 
 > [!CAUTION]
 > 尾随内核存储格式会剥离 `boot` 分区的 AVB 签名与 `AVBf` footer。**在通过 `boot_<slot>` 恢复写入完整原厂签名镜像之前，切勿执行回锁 Bootloader 操作，否则设备将因校验失败无法启动且可能失去 Fastboot 恢复能力。**

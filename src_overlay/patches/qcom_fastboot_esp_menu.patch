@@ -1125,7 +1125,7 @@
   * CBOR tags + memory needed to encode "struct BCCArtifacts"
 --- a/QcomModulePkg/Include/Library/TrailingBoot.h
 +++ b/QcomModulePkg/Include/Library/TrailingBoot.h
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,124 @@
 +/*
 + * Copyright (c) 2026, Project Mu / Pakala Post-ABL Fastboot contributors.
 + * SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -1146,6 +1146,21 @@
 +
 +#define PABL_TB_FLAG_AVB_STRIPPED   0x00000001U
 +#define PABL_TB_FLAG_ZERO_TRIMMED   0x00000002U
++#define PABL_TB_FLAG_AVB_COMPACTED  0x00000004U
++
++#define AVB_FOOTER_SIZE_CONST       64ULL
++#define PABL_TB_MAX_VBMETA_SIZE     0x00100000ULL /* 1 MiB max compact AVB meta */
++
++typedef struct {
++  UINT64  PurePayloadEnd;
++  UINT64  StoredSize;
++  UINT32  HeaderVersion;
++  UINT32  Flags;
++  BOOLEAN HasCompactedAvb;
++  UINT64  OrigVbmetaOffset;
++  UINT64  VbmetaSize;
++  UINT8   RewrittenFooter[AVB_FOOTER_SIZE_CONST];
++} PABL_TRAILING_BOOT_PLAN;
 +
 +#pragma pack(1)
 +typedef struct {
@@ -1173,6 +1188,15 @@
 +  );
 +
 +EFI_STATUS
++ValidateAndPlanTrailingBootImage (
++  IN  CONST VOID              *ImageData,
++  IN  UINT64                  ImageSize,
++  OUT PABL_TRAILING_BOOT_PLAN *OutPlan,
++  OUT CHAR8                   *ErrMsg OPTIONAL,
++  IN  UINTN                   ErrMsgSize
++  );
++
++EFI_STATUS
 +ValidateAndTrimTrailingBootImage (
 +  IN  CONST VOID *ImageData,
 +  IN  UINT64     ImageSize,
@@ -1188,6 +1212,17 @@
 +  IN  CONST CHAR16 *BootPartitionName,
 +  OUT CHAR8        *ErrMsg OPTIONAL,
 +  IN  UINTN        ErrMsgSize
++  );
++
++EFI_STATUS
++FlashTrailingBootImageValidated (
++  IN  CONST CHAR16                  *BootPartitionName,
++  IN  CONST VOID                    *ImageData,
++  IN  UINT64                        ImageSize,
++  IN  CONST PABL_TRAILING_BOOT_PLAN *Plan,
++  OUT PABL_TRAILING_BOOT_META       *OutMeta OPTIONAL,
++  OUT CHAR8                         *ErrMsg OPTIONAL,
++  IN  UINTN                         ErrMsgSize
 +  );
 +
 +EFI_STATUS
@@ -5758,7 +5793,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "7ddfc22 (2026-12-13)"
++#define PABL_FB_VERSION_STR "c8d1698 (2026-12-13)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -8068,7 +8103,7 @@
  
 --- a/QcomModulePkg/Library/BootLib/TrailingBoot.c
 +++ b/QcomModulePkg/Library/BootLib/TrailingBoot.c
-@@ -0,0 +1,1034 @@
+@@ -0,0 +1,1173 @@
 +/*
 + * Copyright (c) 2026, Project Mu / Pakala Post-ABL Fastboot contributors.
 + * SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -8163,9 +8198,8 @@
 +  }
 +
 +  while ((Index + 8ULL) <= Len) {
-+    UINT64 Word;
-+    CopyMem (&Word, Buf + Index, sizeof (Word));
-+    if (Word != 0) {
++    CONST UINT64 *Ptr64 = (CONST UINT64 *)(UINTN)(Buf + Index);
++    if (*Ptr64 != 0) {
 +      for (UINT64 Sub = 0; Sub < 8ULL; Sub++) {
 +        if (Buf[Index + Sub] != 0) {
 +          *OutOffset = Index + Sub;
@@ -8185,6 +8219,38 @@
 +  }
 +
 +  return FALSE;
++}
++
++STATIC UINT32
++Crc32StreamUpdate (
++  IN UINT32     PrevCrc,
++  IN CONST VOID *Data,
++  IN UINTN      Len
++  )
++{
++  STATIC BOOLEAN TableInit = FALSE;
++  STATIC UINT32  Table[256];
++  CONST UINT8    *Bytes = (CONST UINT8 *)Data;
++  UINT32         Crc = ~PrevCrc;
++  UINTN          Idx;
++
++  if (!TableInit) {
++    UINT32 Entry;
++    UINT32 Bit;
++    for (Entry = 0; Entry < 256U; Entry++) {
++      UINT32 Val = Entry;
++      for (Bit = 0; Bit < 8U; Bit++) {
++        Val = (Val & 1U) ? ((Val >> 1) ^ 0xEDB88320U) : (Val >> 1);
++      }
++      Table[Entry] = Val;
++    }
++    TableInit = TRUE;
++  }
++
++  for (Idx = 0; Idx < Len; Idx++) {
++    Crc = (Crc >> 8) ^ Table[(Crc ^ Bytes[Idx]) & 0xFFU];
++  }
++  return ~Crc;
 +}
 +
 +STATIC EFI_STATUS
@@ -8623,14 +8689,12 @@
 +}
 +
 +EFI_STATUS
-+ValidateAndTrimTrailingBootImage (
-+  IN  CONST VOID *ImageData,
-+  IN  UINT64     ImageSize,
-+  OUT UINT64     *OutStrippedSize,
-+  OUT UINT32     *OutHeaderVersion,
-+  OUT UINT32     *OutFlags,
-+  OUT CHAR8      *ErrMsg OPTIONAL,
-+  IN  UINTN      ErrMsgSize
++ValidateAndPlanTrailingBootImage (
++  IN  CONST VOID              *ImageData,
++  IN  UINT64                  ImageSize,
++  OUT PABL_TRAILING_BOOT_PLAN *OutPlan,
++  OUT CHAR8                   *ErrMsg OPTIONAL,
++  IN  UINTN                   ErrMsgSize
 +  )
 +{
 +  EFI_STATUS  Status;
@@ -8639,14 +8703,11 @@
 +  UINT32      HeaderVersion = 0;
 +  UINT64      BadOffset = 0;
 +
-+  if ((ImageData == NULL) || (OutStrippedSize == NULL) ||
-+      (OutHeaderVersion == NULL) || (OutFlags == NULL)) {
++  if ((ImageData == NULL) || (OutPlan == NULL)) {
 +    return EFI_INVALID_PARAMETER;
 +  }
 +
-+  *OutStrippedSize = 0;
-+  *OutHeaderVersion = 0;
-+  *OutFlags = 0;
++  ZeroMem (OutPlan, sizeof (*OutPlan));
 +
 +  Status = ComputeAndroidBootPayloadEnd (Data, ImageSize, &PurePayloadEnd,
 +                                         &HeaderVersion, ErrMsg, ErrMsgSize);
@@ -8654,22 +8715,22 @@
 +    return Status;
 +  }
 +
++  OutPlan->PurePayloadEnd = PurePayloadEnd;
++  OutPlan->StoredSize = PurePayloadEnd;
++  OutPlan->HeaderVersion = HeaderVersion;
++
 +  if (ImageSize == PurePayloadEnd) {
-+    *OutStrippedSize = PurePayloadEnd;
-+    *OutHeaderVersion = HeaderVersion;
-+    *OutFlags = 0;
++    OutPlan->Flags = 0;
 +    return EFI_SUCCESS;
 +  }
 +
 +  if (!FindFirstNonZeroByte (Data + PurePayloadEnd, ImageSize - PurePayloadEnd,
 +                             &BadOffset)) {
-+    *OutStrippedSize = PurePayloadEnd;
-+    *OutHeaderVersion = HeaderVersion;
-+    *OutFlags = PABL_TB_FLAG_ZERO_TRIMMED;
++    OutPlan->Flags = PABL_TB_FLAG_ZERO_TRIMMED;
 +    return EFI_SUCCESS;
 +  }
 +
-+  /* Allow standard AVB-wrapped images (e.g. 96 MiB stock readbacks) and strip AVB. */
++  /* Allow AVB-wrapped images (e.g. 96 MiB stock readbacks) and keep compact AVB0+AVBf. */
 +  if ((ImageSize >= (PurePayloadEnd + AVB_FOOTER_SIZE)) &&
 +      (CompareMem (Data + ImageSize - AVB_FOOTER_SIZE, AVB_FOOTER_MAGIC, 4) == 0)) {
 +    CONST UINT8 *Footer = Data + ImageSize - AVB_FOOTER_SIZE;
@@ -8683,6 +8744,9 @@
 +    UINT64      VbmetaSz;
 +    UINT64      FooterStart = ImageSize - AVB_FOOTER_SIZE;
 +    UINT64      VbmetaEnd = 0;
++    UINT64      CompactSize = 0;
++    UINT64      NewOrigSizeBe = 0;
++    UINT64      NewVbmetaOffBe = 0;
 +
 +    CopyMem (&VerMajorBe, Footer + 4, sizeof (VerMajorBe));
 +    CopyMem (&OrigSizeBe, Footer + 12, sizeof (OrigSizeBe));
@@ -8698,6 +8762,7 @@
 +        (OrigSize < PurePayloadEnd) ||
 +        (VbmetaOff < OrigSize) ||
 +        (VbmetaSz < 256ULL) ||
++        (VbmetaSz > PABL_TB_MAX_VBMETA_SIZE) ||
 +        (VbmetaOff > FooterStart) ||
 +        (VbmetaSz > (FooterStart - VbmetaOff)) ||
 +        (CompareMem (Data + VbmetaOff, AVB_VBMETA_MAGIC, 4) != 0)) {
@@ -8735,9 +8800,25 @@
 +      return EFI_COMPROMISED_DATA;
 +    }
 +
-+    *OutStrippedSize = PurePayloadEnd;
-+    *OutHeaderVersion = HeaderVersion;
-+    *OutFlags = PABL_TB_FLAG_AVB_STRIPPED | PABL_TB_FLAG_ZERO_TRIMMED;
++    if (!SafeAddU64 (PurePayloadEnd, VbmetaSz, &CompactSize) ||
++        !SafeAddU64 (CompactSize, AVB_FOOTER_SIZE, &CompactSize) ||
++        (CompactSize > MAX_UINT32)) {
++      SetErrMsg (ErrMsg, ErrMsgSize,
++                 "Compacted boot+AVB size overflow (payload=0x%lx vb=0x%lx)",
++                 PurePayloadEnd, VbmetaSz);
++      return EFI_BAD_BUFFER_SIZE;
++    }
++
++    OutPlan->StoredSize = CompactSize;
++    OutPlan->Flags = PABL_TB_FLAG_AVB_COMPACTED | PABL_TB_FLAG_ZERO_TRIMMED;
++    OutPlan->HasCompactedAvb = TRUE;
++    OutPlan->OrigVbmetaOffset = VbmetaOff;
++    OutPlan->VbmetaSize = VbmetaSz;
++    CopyMem (OutPlan->RewrittenFooter, Footer, AVB_FOOTER_SIZE);
++    NewOrigSizeBe = SwapBytes64 (PurePayloadEnd);
++    NewVbmetaOffBe = SwapBytes64 (PurePayloadEnd);
++    CopyMem (OutPlan->RewrittenFooter + 12, &NewOrigSizeBe, sizeof (NewOrigSizeBe));
++    CopyMem (OutPlan->RewrittenFooter + 20, &NewVbmetaOffBe, sizeof (NewVbmetaOffBe));
 +    return EFI_SUCCESS;
 +  }
 +
@@ -8745,6 +8826,41 @@
 +             "Trailing non-zero data at 0x%lx after payload (0x%lx)",
 +             PurePayloadEnd + BadOffset, PurePayloadEnd);
 +  return EFI_COMPROMISED_DATA;
++}
++
++EFI_STATUS
++ValidateAndTrimTrailingBootImage (
++  IN  CONST VOID *ImageData,
++  IN  UINT64     ImageSize,
++  OUT UINT64     *OutStrippedSize,
++  OUT UINT32     *OutHeaderVersion,
++  OUT UINT32     *OutFlags,
++  OUT CHAR8      *ErrMsg OPTIONAL,
++  IN  UINTN      ErrMsgSize
++  )
++{
++  EFI_STATUS              Status;
++  PABL_TRAILING_BOOT_PLAN Plan;
++
++  if ((OutStrippedSize == NULL) || (OutHeaderVersion == NULL) ||
++      (OutFlags == NULL)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  *OutStrippedSize = 0;
++  *OutHeaderVersion = 0;
++  *OutFlags = 0;
++
++  Status = ValidateAndPlanTrailingBootImage (ImageData, ImageSize, &Plan,
++                                             ErrMsg, ErrMsgSize);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  *OutStrippedSize = Plan.StoredSize;
++  *OutHeaderVersion = Plan.HeaderVersion;
++  *OutFlags = Plan.Flags;
++  return EFI_SUCCESS;
 +}
 +
 +EFI_STATUS
@@ -8772,39 +8888,48 @@
 +}
 +
 +EFI_STATUS
-+FlashTrailingBootImage (
-+  IN  CONST CHAR16            *BootPartitionName,
-+  IN  CONST VOID              *ImageData,
-+  IN  UINT64                  ImageSize,
-+  OUT PABL_TRAILING_BOOT_META *OutMeta OPTIONAL,
-+  OUT CHAR8                   *ErrMsg OPTIONAL,
-+  IN  UINTN                   ErrMsgSize
++FlashTrailingBootImageValidated (
++  IN  CONST CHAR16                  *BootPartitionName,
++  IN  CONST VOID                    *ImageData,
++  IN  UINT64                        ImageSize,
++  IN  CONST PABL_TRAILING_BOOT_PLAN *Plan,
++  OUT PABL_TRAILING_BOOT_META       *OutMeta OPTIONAL,
++  OUT CHAR8                         *ErrMsg OPTIONAL,
++  IN  UINTN                         ErrMsgSize
 +  )
 +{
 +  EFI_STATUS              Status;
 +  EFI_BLOCK_IO_PROTOCOL   *BlkIo = NULL;
 +  UINT32                  BlockSize;
 +  UINT64                  PartitionSize;
-+  UINT64                  StrippedSize = 0;
-+  UINT32                  HeaderVersion = 0;
-+  UINT32                  Flags = 0;
 +  UINT64                  FullBlockBytes;
-+  UINT64                  TailBytes;
++  UINT64                  RemPayloadBytes;
++  UINT64                  TrailerSize;
++  UINT64                  AlignedTrailerSize = 0;
 +  UINT64                  AlignedPayloadSize = 0;
++  UINT8                   *TrailerBuf = NULL;
 +  UINT8                   *ScratchBlock = NULL;
 +  PABL_TRAILING_BOOT_META Meta;
 +  UINT32                  PayloadCrc = 0;
 +  UINT32                  MetaCrc = 0;
 +
-+  if ((BootPartitionName == NULL) || (ImageData == NULL) || (ImageSize == 0)) {
++  if ((BootPartitionName == NULL) || (ImageData == NULL) ||
++      (ImageSize == 0) || (Plan == NULL) ||
++      (Plan->PurePayloadEnd == 0) ||
++      (Plan->StoredSize < Plan->PurePayloadEnd) ||
++      (ImageSize < Plan->PurePayloadEnd)) {
 +    return EFI_INVALID_PARAMETER;
 +  }
 +
-+  Status = ValidateAndTrimTrailingBootImage (ImageData, ImageSize, &StrippedSize,
-+                                             &HeaderVersion, &Flags, ErrMsg,
-+                                             ErrMsgSize);
-+  if (EFI_ERROR (Status)) {
-+    return Status;
++  if (Plan->HasCompactedAvb) {
++    if ((Plan->VbmetaSize < 256ULL) ||
++        (Plan->VbmetaSize > PABL_TB_MAX_VBMETA_SIZE) ||
++        (Plan->OrigVbmetaOffset > ImageSize) ||
++        (Plan->VbmetaSize > (ImageSize - Plan->OrigVbmetaOffset)) ||
++        (Plan->StoredSize !=
++         (Plan->PurePayloadEnd + Plan->VbmetaSize + AVB_FOOTER_SIZE))) {
++      return EFI_INVALID_PARAMETER;
++    }
 +  }
 +
 +  Status = LocateGptPartitionBlkIo (BootPartitionName, &BlkIo);
@@ -8822,19 +8947,22 @@
 +    return Status;
 +  }
 +
-+  if (!SafeAlignUpU64 (StrippedSize, BlockSize, &AlignedPayloadSize) ||
++  if (!SafeAlignUpU64 (Plan->StoredSize, BlockSize, &AlignedPayloadSize) ||
 +      (AlignedPayloadSize > (PartitionSize - PABL_BOOT_PAYLOAD_OFFSET))) {
 +    SetErrMsg (ErrMsg, ErrMsgSize,
 +               "Payload 0x%lx B exceeds trailing capacity 0x%lx B on %s",
-+               StrippedSize, PartitionSize - PABL_BOOT_PAYLOAD_OFFSET,
++               Plan->StoredSize, PartitionSize - PABL_BOOT_PAYLOAD_OFFSET,
 +               BootPartitionName);
 +    return EFI_VOLUME_FULL;
 +  }
 +
-+  Status = gBS->CalculateCrc32 ((VOID *)ImageData, (UINTN)StrippedSize, &PayloadCrc);
-+  if (EFI_ERROR (Status)) {
-+    SetErrMsg (ErrMsg, ErrMsgSize, "CRC32 calculation failed: %r", Status);
-+    return Status;
++  PayloadCrc = Crc32StreamUpdate (0U, ImageData, (UINTN)Plan->PurePayloadEnd);
++  if (Plan->HasCompactedAvb) {
++    PayloadCrc = Crc32StreamUpdate (
++        PayloadCrc, (CONST UINT8 *)ImageData + Plan->OrigVbmetaOffset,
++        (UINTN)Plan->VbmetaSize);
++    PayloadCrc = Crc32StreamUpdate (PayloadCrc, Plan->RewrittenFooter,
++                                    AVB_FOOTER_SIZE);
 +  }
 +
 +  ScratchBlock = AllocateZeroPool (BlockSize);
@@ -8842,8 +8970,8 @@
 +    return EFI_OUT_OF_RESOURCES;
 +  }
 +
-+  FullBlockBytes = (StrippedSize / BlockSize) * BlockSize;
-+  TailBytes = StrippedSize - FullBlockBytes;
++  FullBlockBytes = (Plan->PurePayloadEnd / BlockSize) * BlockSize;
++  RemPayloadBytes = Plan->PurePayloadEnd - FullBlockBytes;
 +
 +  if (FullBlockBytes > 0) {
 +    Status = WriteBlocksInChunks (BlkIo, PABL_BOOT_PAYLOAD_OFFSET, ImageData,
@@ -8856,13 +8984,35 @@
 +    }
 +  }
 +
-+  if (TailBytes > 0) {
-+    ZeroMem (ScratchBlock, BlockSize);
-+    CopyMem (ScratchBlock, (CONST UINT8 *)ImageData + FullBlockBytes,
-+             (UINTN)TailBytes);
++  TrailerSize = Plan->StoredSize - FullBlockBytes;
++  if (TrailerSize > 0) {
++    if (!SafeAlignUpU64 (TrailerSize, BlockSize, &AlignedTrailerSize) ||
++        (AlignedTrailerSize > MAX_UINTN)) {
++      FreePool (ScratchBlock);
++      return EFI_BAD_BUFFER_SIZE;
++    }
++    TrailerBuf = AllocateZeroPool ((UINTN)AlignedTrailerSize);
++    if (TrailerBuf == NULL) {
++      FreePool (ScratchBlock);
++      return EFI_OUT_OF_RESOURCES;
++    }
++
++    if (RemPayloadBytes > 0) {
++      CopyMem (TrailerBuf, (CONST UINT8 *)ImageData + FullBlockBytes,
++               (UINTN)RemPayloadBytes);
++    }
++    if (Plan->HasCompactedAvb) {
++      CopyMem (TrailerBuf + RemPayloadBytes,
++               (CONST UINT8 *)ImageData + Plan->OrigVbmetaOffset,
++               (UINTN)Plan->VbmetaSize);
++      CopyMem (TrailerBuf + RemPayloadBytes + Plan->VbmetaSize,
++               Plan->RewrittenFooter, AVB_FOOTER_SIZE);
++    }
++
 +    Status = WriteBlocksInChunks (BlkIo,
 +                                  PABL_BOOT_PAYLOAD_OFFSET + FullBlockBytes,
-+                                  ScratchBlock, BlockSize);
++                                  TrailerBuf, AlignedTrailerSize);
++    FreePool (TrailerBuf);
 +    if (EFI_ERROR (Status)) {
 +      FreePool (ScratchBlock);
 +      SetErrMsg (ErrMsg, ErrMsgSize, "Write tail block failed on %s: %r",
@@ -8901,9 +9051,9 @@
 +  Meta.Version = PABL_TRAILING_BOOT_VERSION;
 +  Meta.HeaderSize = (UINT16)sizeof (Meta);
 +  Meta.PayloadOffset = PABL_BOOT_PAYLOAD_OFFSET;
-+  Meta.PayloadSize = StrippedSize;
-+  Meta.HeaderVersion = HeaderVersion;
-+  Meta.Flags = Flags;
++  Meta.PayloadSize = Plan->StoredSize;
++  Meta.HeaderVersion = Plan->HeaderVersion;
++  Meta.Flags = Plan->Flags;
 +  Meta.PayloadCrc32 = PayloadCrc;
 +  Status = gBS->CalculateCrc32 (&Meta, OFFSET_OF (PABL_TRAILING_BOOT_META, MetaCrc32),
 +                                &MetaCrc);
@@ -8937,6 +9087,30 @@
 +    CopyMem (OutMeta, &Meta, sizeof (Meta));
 +  }
 +  return EFI_SUCCESS;
++}
++
++EFI_STATUS
++FlashTrailingBootImage (
++  IN  CONST CHAR16            *BootPartitionName,
++  IN  CONST VOID              *ImageData,
++  IN  UINT64                  ImageSize,
++  OUT PABL_TRAILING_BOOT_META *OutMeta OPTIONAL,
++  OUT CHAR8                   *ErrMsg OPTIONAL,
++  IN  UINTN                   ErrMsgSize
++  )
++{
++  EFI_STATUS              Status;
++  PABL_TRAILING_BOOT_PLAN Plan;
++
++  Status = ValidateAndPlanTrailingBootImage (ImageData, ImageSize, &Plan,
++                                             ErrMsg, ErrMsgSize);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  return FlashTrailingBootImageValidated (BootPartitionName, ImageData,
++                                          ImageSize, &Plan, OutMeta,
++                                          ErrMsg, ErrMsgSize);
 +}
 +
 +EFI_STATUS
@@ -9074,8 +9248,8 @@
 +    return Status;
 +  }
 +
-+  Status = gBS->CalculateCrc32 (Buf, (UINTN)Meta.PayloadSize, &CalcCrc);
-+  if (EFI_ERROR (Status) || (CalcCrc != Meta.PayloadCrc32)) {
++  CalcCrc = Crc32StreamUpdate (0U, Buf, (UINTN)Meta.PayloadSize);
++  if (CalcCrc != Meta.PayloadCrc32) {
 +    DEBUG ((EFI_D_ERROR,
 +            "TrailingBoot payload CRC mismatch on %s (got 0x%08x, exp 0x%08x)\n",
 +            BootPartitionName, CalcCrc, Meta.PayloadCrc32));
@@ -9742,7 +9916,7 @@
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return;
      }
-@@ -1870,6 +2094,86 @@
+@@ -1870,6 +2094,87 @@
      return;
    }
  
@@ -9755,9 +9929,7 @@
 +      sparse_header_t *SparseHdr = (sparse_header_t *)mFlashDataBuffer;
 +      meta_header_t *MetaHdr = (meta_header_t *)mFlashDataBuffer;
 +      UbiHeader_t *UbiHdr = (UbiHeader_t *)mFlashDataBuffer;
-+      UINT64 StrippedSize = 0;
-+      UINT32 HeaderVersion = 0;
-+      UINT32 Flags = 0;
++      PABL_TRAILING_BOOT_PLAN Plan;
 +      CHAR8 ErrMsg[128] = "";
 +      PABL_TRAILING_BOOT_META Meta;
 +      UINT32 Idx;
@@ -9769,11 +9941,9 @@
 +        goto out;
 +      }
 +
-+      Status = ValidateAndTrimTrailingBootImage (mFlashDataBuffer,
++      Status = ValidateAndPlanTrailingBootImage (mFlashDataBuffer,
 +                                                 mFlashNumDataBytes,
-+                                                 &StrippedSize,
-+                                                 &HeaderVersion,
-+                                                 &Flags,
++                                                 &Plan,
 +                                                 ErrMsg,
 +                                                 sizeof (ErrMsg));
 +      if (EFI_ERROR (Status)) {
@@ -9797,27 +9967,32 @@
 +
 +      for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
 +        ZeroMem (ErrMsg, sizeof (ErrMsg));
-+        Status = FlashTrailingBootImage (TrailingTargets[Idx],
-+                                         mFlashDataBuffer,
-+                                         mFlashNumDataBytes,
-+                                         &Meta,
-+                                         ErrMsg,
-+                                         sizeof (ErrMsg));
++        Status = FlashTrailingBootImageValidated (TrailingTargets[Idx],
++                                                  mFlashDataBuffer,
++                                                  mFlashNumDataBytes,
++                                                  &Plan,
++                                                  &Meta,
++                                                  ErrMsg,
++                                                  sizeof (ErrMsg));
 +        if (EFI_ERROR (Status)) {
 +          FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
 +                                            : "Failed flashing trailing boot");
 +          goto out;
 +        }
 +        AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
-+                     "Flashed trailing kernel to %s @ 0x%lx (%lu B, no AVB%a)",
++                     "Flashed %s @ 0x%lx (%lu B)",
 +                     TrailingTargets[Idx],
 +                     Meta.PayloadOffset,
-+                     Meta.PayloadSize,
-+                     ((Meta.Flags & PABL_TB_FLAG_AVB_STRIPPED) != 0)
-+                         ? ", AVB stripped"
-+                         : "");
++                     Meta.PayloadSize);
 +        FastbootInfo (FlashResultStr);
 +        WaitForTransferComplete ();
++        if ((Meta.Flags & PABL_TB_FLAG_AVB_COMPACTED) != 0) {
++          AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
++                       "Kept compact AVB meta (%lu B) for KeyMint",
++                       Plan.VbmetaSize + AVB_FOOTER_SIZE_CONST);
++          FastbootInfo (FlashResultStr);
++          WaitForTransferComplete ();
++        }
 +      }
 +
 +      RefreshTrailingBootVars ();
@@ -9829,7 +10004,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1934,126 +2238,35 @@
+@@ -1934,126 +2239,35 @@
      goto out;
    }
  
@@ -9979,7 +10154,7 @@
    }
  
  out:
-@@ -2089,18 +2302,18 @@
+@@ -2089,18 +2303,18 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -10001,7 +10176,7 @@
        FastbootFail ("Erase is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2193,7 +2406,7 @@
+@@ -2193,7 +2407,7 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -10010,7 +10185,7 @@
      FastbootFail ("Slot Change is not allowed in Lock State\n");
      return;
    }
-@@ -2224,12 +2437,12 @@
+@@ -2224,12 +2438,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -10025,7 +10200,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2472,7 @@
+@@ -2259,7 +2473,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -10034,7 +10209,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2335,7 +2548,7 @@
+@@ -2335,7 +2549,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -10043,7 +10218,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2567,10 @@
+@@ -2354,10 +2568,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -10057,7 +10232,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2585,7 @@
+@@ -2372,7 +2586,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -10066,7 +10241,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2613,107 @@
+@@ -2400,10 +2614,107 @@
    Finished = TRUE;
  }
  
@@ -10175,7 +10350,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +2723,22 @@
+@@ -2413,17 +2724,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -10201,7 +10376,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +2916,13 @@
+@@ -2601,6 +2917,13 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -10215,7 +10390,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,7 +3081,7 @@
+@@ -2759,7 +3082,7 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -10224,7 +10399,7 @@
          FastbootFail ("Snapshot Cancel is not allowed in Lock State");
          return;
        }
-@@ -2785,31 +3107,38 @@
+@@ -2785,31 +3108,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -10283,7 +10458,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3155,71 @@
+@@ -2826,37 +3156,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -10363,7 +10538,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3235,10 @@
+@@ -2872,8 +3236,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -10375,7 +10550,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3247,16 @@
+@@ -2882,8 +3248,16 @@
      return;
    }
  
@@ -10393,7 +10568,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3264,55 @@
+@@ -2891,26 +3265,55 @@
          return;
        }
  
@@ -10456,7 +10631,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,7 +3344,7 @@
+@@ -2942,7 +3345,7 @@
        return;
      }
    }
@@ -10465,7 +10640,7 @@
      FastbootFail (
            "Fastboot boot command is not available in locked device");
        return;
-@@ -2958,6 +3360,10 @@
+@@ -2958,6 +3361,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -10476,7 +10651,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3405,624 @@
+@@ -2999,20 +3406,624 @@
      goto out;
    }
  
@@ -11102,7 +11277,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4034,124 @@
+@@ -3024,6 +4035,124 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -11227,7 +11402,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +4586,16 @@
+@@ -3458,6 +4587,16 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -11244,7 +11419,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +4666,10 @@
+@@ -3528,6 +4667,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -11255,7 +11430,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +4884,7 @@
+@@ -3742,7 +4885,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -11264,7 +11439,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3826,15 +4968,25 @@
+@@ -3826,15 +4969,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -11295,7 +11470,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5001,12 @@
+@@ -3849,10 +5002,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -11311,7 +11486,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +5140,15 @@
+@@ -3986,6 +5141,15 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -11327,7 +11502,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +5157,7 @@
+@@ -3994,6 +5158,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -11335,7 +11510,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +5172,92 @@
+@@ -4008,14 +5173,92 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -11431,7 +11606,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +5368,9 @@
+@@ -4126,3 +5369,9 @@
  {
    return mState;
  }

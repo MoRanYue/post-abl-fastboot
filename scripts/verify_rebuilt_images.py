@@ -772,7 +772,8 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"partition-type:kernel_boot_a\x00",
             b"Trailing non-zero data at 0x%lx after payload (0x%lx)\x00",
             b"TrailingBoot meta CRC mismatch",
-            b"Flashed trailing kernel to %s",
+            b"Flashed %s @ 0x%lx (%lu B)",
+            b"Kept compact AVB meta (%lu B) for KeyMint",
             b"boot-trailing-auth",
         ]:
             assert s in ll_pe, (

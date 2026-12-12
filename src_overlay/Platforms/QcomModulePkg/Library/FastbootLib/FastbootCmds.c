@@ -2103,9 +2103,7 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       sparse_header_t *SparseHdr = (sparse_header_t *)mFlashDataBuffer;
       meta_header_t *MetaHdr = (meta_header_t *)mFlashDataBuffer;
       UbiHeader_t *UbiHdr = (UbiHeader_t *)mFlashDataBuffer;
-      UINT64 StrippedSize = 0;
-      UINT32 HeaderVersion = 0;
-      UINT32 Flags = 0;
+      PABL_TRAILING_BOOT_PLAN Plan;
       CHAR8 ErrMsg[128] = "";
       PABL_TRAILING_BOOT_META Meta;
       UINT32 Idx;
@@ -2117,11 +2115,9 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
         goto out;
       }
 
-      Status = ValidateAndTrimTrailingBootImage (mFlashDataBuffer,
+      Status = ValidateAndPlanTrailingBootImage (mFlashDataBuffer,
                                                  mFlashNumDataBytes,
-                                                 &StrippedSize,
-                                                 &HeaderVersion,
-                                                 &Flags,
+                                                 &Plan,
                                                  ErrMsg,
                                                  sizeof (ErrMsg));
       if (EFI_ERROR (Status)) {
@@ -2145,27 +2141,32 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
 
       for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
         ZeroMem (ErrMsg, sizeof (ErrMsg));
-        Status = FlashTrailingBootImage (TrailingTargets[Idx],
-                                         mFlashDataBuffer,
-                                         mFlashNumDataBytes,
-                                         &Meta,
-                                         ErrMsg,
-                                         sizeof (ErrMsg));
+        Status = FlashTrailingBootImageValidated (TrailingTargets[Idx],
+                                                  mFlashDataBuffer,
+                                                  mFlashNumDataBytes,
+                                                  &Plan,
+                                                  &Meta,
+                                                  ErrMsg,
+                                                  sizeof (ErrMsg));
         if (EFI_ERROR (Status)) {
           FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
                                             : "Failed flashing trailing boot");
           goto out;
         }
         AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
-                     "Flashed trailing kernel to %s @ 0x%lx (%lu B, no AVB%a)",
+                     "Flashed %s @ 0x%lx (%lu B)",
                      TrailingTargets[Idx],
                      Meta.PayloadOffset,
-                     Meta.PayloadSize,
-                     ((Meta.Flags & PABL_TB_FLAG_AVB_STRIPPED) != 0)
-                         ? ", AVB stripped"
-                         : "");
+                     Meta.PayloadSize);
         FastbootInfo (FlashResultStr);
         WaitForTransferComplete ();
+        if ((Meta.Flags & PABL_TB_FLAG_AVB_COMPACTED) != 0) {
+          AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
+                       "Kept compact AVB meta (%lu B) for KeyMint",
+                       Plan.VbmetaSize + AVB_FOOTER_SIZE_CONST);
+          FastbootInfo (FlashResultStr);
+          WaitForTransferComplete ();
+        }
       }
 
       RefreshTrailingBootVars ();

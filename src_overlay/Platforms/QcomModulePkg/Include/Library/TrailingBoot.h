@@ -18,6 +18,21 @@
 
 #define PABL_TB_FLAG_AVB_STRIPPED   0x00000001U
 #define PABL_TB_FLAG_ZERO_TRIMMED   0x00000002U
+#define PABL_TB_FLAG_AVB_COMPACTED  0x00000004U
+
+#define AVB_FOOTER_SIZE_CONST       64ULL
+#define PABL_TB_MAX_VBMETA_SIZE     0x00100000ULL /* 1 MiB max compact AVB meta */
+
+typedef struct {
+  UINT64  PurePayloadEnd;
+  UINT64  StoredSize;
+  UINT32  HeaderVersion;
+  UINT32  Flags;
+  BOOLEAN HasCompactedAvb;
+  UINT64  OrigVbmetaOffset;
+  UINT64  VbmetaSize;
+  UINT8   RewrittenFooter[AVB_FOOTER_SIZE_CONST];
+} PABL_TRAILING_BOOT_PLAN;
 
 #pragma pack(1)
 typedef struct {
@@ -45,6 +60,15 @@ ResolveBootPartitionForSlot (
   );
 
 EFI_STATUS
+ValidateAndPlanTrailingBootImage (
+  IN  CONST VOID              *ImageData,
+  IN  UINT64                  ImageSize,
+  OUT PABL_TRAILING_BOOT_PLAN *OutPlan,
+  OUT CHAR8                   *ErrMsg OPTIONAL,
+  IN  UINTN                   ErrMsgSize
+  );
+
+EFI_STATUS
 ValidateAndTrimTrailingBootImage (
   IN  CONST VOID *ImageData,
   IN  UINT64     ImageSize,
@@ -60,6 +84,17 @@ CheckTrailingBootTargetSlot (
   IN  CONST CHAR16 *BootPartitionName,
   OUT CHAR8        *ErrMsg OPTIONAL,
   IN  UINTN        ErrMsgSize
+  );
+
+EFI_STATUS
+FlashTrailingBootImageValidated (
+  IN  CONST CHAR16                  *BootPartitionName,
+  IN  CONST VOID                    *ImageData,
+  IN  UINT64                        ImageSize,
+  IN  CONST PABL_TRAILING_BOOT_PLAN *Plan,
+  OUT PABL_TRAILING_BOOT_META       *OutMeta OPTIONAL,
+  OUT CHAR8                         *ErrMsg OPTIONAL,
+  IN  UINTN                         ErrMsgSize
   );
 
 EFI_STATUS

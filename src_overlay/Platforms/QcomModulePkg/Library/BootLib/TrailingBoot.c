@@ -92,9 +92,8 @@ FindFirstNonZeroByte (
   }
 
   while ((Index + 8ULL) <= Len) {
-    UINT64 Word;
-    CopyMem (&Word, Buf + Index, sizeof (Word));
-    if (Word != 0) {
+    CONST UINT64 *Ptr64 = (CONST UINT64 *)(UINTN)(Buf + Index);
+    if (*Ptr64 != 0) {
       for (UINT64 Sub = 0; Sub < 8ULL; Sub++) {
         if (Buf[Index + Sub] != 0) {
           *OutOffset = Index + Sub;
@@ -114,6 +113,38 @@ FindFirstNonZeroByte (
   }
 
   return FALSE;
+}
+
+STATIC UINT32
+Crc32StreamUpdate (
+  IN UINT32     PrevCrc,
+  IN CONST VOID *Data,
+  IN UINTN      Len
+  )
+{
+  STATIC BOOLEAN TableInit = FALSE;
+  STATIC UINT32  Table[256];
+  CONST UINT8    *Bytes = (CONST UINT8 *)Data;
+  UINT32         Crc = ~PrevCrc;
+  UINTN          Idx;
+
+  if (!TableInit) {
+    UINT32 Entry;
+    UINT32 Bit;
+    for (Entry = 0; Entry < 256U; Entry++) {
+      UINT32 Val = Entry;
+      for (Bit = 0; Bit < 8U; Bit++) {
+        Val = (Val & 1U) ? ((Val >> 1) ^ 0xEDB88320U) : (Val >> 1);
+      }
+      Table[Entry] = Val;
+    }
+    TableInit = TRUE;
+  }
+
+  for (Idx = 0; Idx < Len; Idx++) {
+    Crc = (Crc >> 8) ^ Table[(Crc ^ Bytes[Idx]) & 0xFFU];
+  }
+  return ~Crc;
 }
 
 STATIC EFI_STATUS
@@ -552,14 +583,12 @@ ResolveBootPartitionForSlot (
 }
 
 EFI_STATUS
-ValidateAndTrimTrailingBootImage (
-  IN  CONST VOID *ImageData,
-  IN  UINT64     ImageSize,
-  OUT UINT64     *OutStrippedSize,
-  OUT UINT32     *OutHeaderVersion,
-  OUT UINT32     *OutFlags,
-  OUT CHAR8      *ErrMsg OPTIONAL,
-  IN  UINTN      ErrMsgSize
+ValidateAndPlanTrailingBootImage (
+  IN  CONST VOID              *ImageData,
+  IN  UINT64                  ImageSize,
+  OUT PABL_TRAILING_BOOT_PLAN *OutPlan,
+  OUT CHAR8                   *ErrMsg OPTIONAL,
+  IN  UINTN                   ErrMsgSize
   )
 {
   EFI_STATUS  Status;
@@ -568,14 +597,11 @@ ValidateAndTrimTrailingBootImage (
   UINT32      HeaderVersion = 0;
   UINT64      BadOffset = 0;
 
-  if ((ImageData == NULL) || (OutStrippedSize == NULL) ||
-      (OutHeaderVersion == NULL) || (OutFlags == NULL)) {
+  if ((ImageData == NULL) || (OutPlan == NULL)) {
     return EFI_INVALID_PARAMETER;
   }
 
-  *OutStrippedSize = 0;
-  *OutHeaderVersion = 0;
-  *OutFlags = 0;
+  ZeroMem (OutPlan, sizeof (*OutPlan));
 
   Status = ComputeAndroidBootPayloadEnd (Data, ImageSize, &PurePayloadEnd,
                                          &HeaderVersion, ErrMsg, ErrMsgSize);
@@ -583,22 +609,22 @@ ValidateAndTrimTrailingBootImage (
     return Status;
   }
 
+  OutPlan->PurePayloadEnd = PurePayloadEnd;
+  OutPlan->StoredSize = PurePayloadEnd;
+  OutPlan->HeaderVersion = HeaderVersion;
+
   if (ImageSize == PurePayloadEnd) {
-    *OutStrippedSize = PurePayloadEnd;
-    *OutHeaderVersion = HeaderVersion;
-    *OutFlags = 0;
+    OutPlan->Flags = 0;
     return EFI_SUCCESS;
   }
 
   if (!FindFirstNonZeroByte (Data + PurePayloadEnd, ImageSize - PurePayloadEnd,
                              &BadOffset)) {
-    *OutStrippedSize = PurePayloadEnd;
-    *OutHeaderVersion = HeaderVersion;
-    *OutFlags = PABL_TB_FLAG_ZERO_TRIMMED;
+    OutPlan->Flags = PABL_TB_FLAG_ZERO_TRIMMED;
     return EFI_SUCCESS;
   }
 
-  /* Allow standard AVB-wrapped images (e.g. 96 MiB stock readbacks) and strip AVB. */
+  /* Allow AVB-wrapped images (e.g. 96 MiB stock readbacks) and keep compact AVB0+AVBf. */
   if ((ImageSize >= (PurePayloadEnd + AVB_FOOTER_SIZE)) &&
       (CompareMem (Data + ImageSize - AVB_FOOTER_SIZE, AVB_FOOTER_MAGIC, 4) == 0)) {
     CONST UINT8 *Footer = Data + ImageSize - AVB_FOOTER_SIZE;
@@ -612,6 +638,9 @@ ValidateAndTrimTrailingBootImage (
     UINT64      VbmetaSz;
     UINT64      FooterStart = ImageSize - AVB_FOOTER_SIZE;
     UINT64      VbmetaEnd = 0;
+    UINT64      CompactSize = 0;
+    UINT64      NewOrigSizeBe = 0;
+    UINT64      NewVbmetaOffBe = 0;
 
     CopyMem (&VerMajorBe, Footer + 4, sizeof (VerMajorBe));
     CopyMem (&OrigSizeBe, Footer + 12, sizeof (OrigSizeBe));
@@ -627,6 +656,7 @@ ValidateAndTrimTrailingBootImage (
         (OrigSize < PurePayloadEnd) ||
         (VbmetaOff < OrigSize) ||
         (VbmetaSz < 256ULL) ||
+        (VbmetaSz > PABL_TB_MAX_VBMETA_SIZE) ||
         (VbmetaOff > FooterStart) ||
         (VbmetaSz > (FooterStart - VbmetaOff)) ||
         (CompareMem (Data + VbmetaOff, AVB_VBMETA_MAGIC, 4) != 0)) {
@@ -664,9 +694,25 @@ ValidateAndTrimTrailingBootImage (
       return EFI_COMPROMISED_DATA;
     }
 
-    *OutStrippedSize = PurePayloadEnd;
-    *OutHeaderVersion = HeaderVersion;
-    *OutFlags = PABL_TB_FLAG_AVB_STRIPPED | PABL_TB_FLAG_ZERO_TRIMMED;
+    if (!SafeAddU64 (PurePayloadEnd, VbmetaSz, &CompactSize) ||
+        !SafeAddU64 (CompactSize, AVB_FOOTER_SIZE, &CompactSize) ||
+        (CompactSize > MAX_UINT32)) {
+      SetErrMsg (ErrMsg, ErrMsgSize,
+                 "Compacted boot+AVB size overflow (payload=0x%lx vb=0x%lx)",
+                 PurePayloadEnd, VbmetaSz);
+      return EFI_BAD_BUFFER_SIZE;
+    }
+
+    OutPlan->StoredSize = CompactSize;
+    OutPlan->Flags = PABL_TB_FLAG_AVB_COMPACTED | PABL_TB_FLAG_ZERO_TRIMMED;
+    OutPlan->HasCompactedAvb = TRUE;
+    OutPlan->OrigVbmetaOffset = VbmetaOff;
+    OutPlan->VbmetaSize = VbmetaSz;
+    CopyMem (OutPlan->RewrittenFooter, Footer, AVB_FOOTER_SIZE);
+    NewOrigSizeBe = SwapBytes64 (PurePayloadEnd);
+    NewVbmetaOffBe = SwapBytes64 (PurePayloadEnd);
+    CopyMem (OutPlan->RewrittenFooter + 12, &NewOrigSizeBe, sizeof (NewOrigSizeBe));
+    CopyMem (OutPlan->RewrittenFooter + 20, &NewVbmetaOffBe, sizeof (NewVbmetaOffBe));
     return EFI_SUCCESS;
   }
 
@@ -674,6 +720,41 @@ ValidateAndTrimTrailingBootImage (
              "Trailing non-zero data at 0x%lx after payload (0x%lx)",
              PurePayloadEnd + BadOffset, PurePayloadEnd);
   return EFI_COMPROMISED_DATA;
+}
+
+EFI_STATUS
+ValidateAndTrimTrailingBootImage (
+  IN  CONST VOID *ImageData,
+  IN  UINT64     ImageSize,
+  OUT UINT64     *OutStrippedSize,
+  OUT UINT32     *OutHeaderVersion,
+  OUT UINT32     *OutFlags,
+  OUT CHAR8      *ErrMsg OPTIONAL,
+  IN  UINTN      ErrMsgSize
+  )
+{
+  EFI_STATUS              Status;
+  PABL_TRAILING_BOOT_PLAN Plan;
+
+  if ((OutStrippedSize == NULL) || (OutHeaderVersion == NULL) ||
+      (OutFlags == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  *OutStrippedSize = 0;
+  *OutHeaderVersion = 0;
+  *OutFlags = 0;
+
+  Status = ValidateAndPlanTrailingBootImage (ImageData, ImageSize, &Plan,
+                                             ErrMsg, ErrMsgSize);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  *OutStrippedSize = Plan.StoredSize;
+  *OutHeaderVersion = Plan.HeaderVersion;
+  *OutFlags = Plan.Flags;
+  return EFI_SUCCESS;
 }
 
 EFI_STATUS
@@ -701,39 +782,48 @@ CheckTrailingBootTargetSlot (
 }
 
 EFI_STATUS
-FlashTrailingBootImage (
-  IN  CONST CHAR16            *BootPartitionName,
-  IN  CONST VOID              *ImageData,
-  IN  UINT64                  ImageSize,
-  OUT PABL_TRAILING_BOOT_META *OutMeta OPTIONAL,
-  OUT CHAR8                   *ErrMsg OPTIONAL,
-  IN  UINTN                   ErrMsgSize
+FlashTrailingBootImageValidated (
+  IN  CONST CHAR16                  *BootPartitionName,
+  IN  CONST VOID                    *ImageData,
+  IN  UINT64                        ImageSize,
+  IN  CONST PABL_TRAILING_BOOT_PLAN *Plan,
+  OUT PABL_TRAILING_BOOT_META       *OutMeta OPTIONAL,
+  OUT CHAR8                         *ErrMsg OPTIONAL,
+  IN  UINTN                         ErrMsgSize
   )
 {
   EFI_STATUS              Status;
   EFI_BLOCK_IO_PROTOCOL   *BlkIo = NULL;
   UINT32                  BlockSize;
   UINT64                  PartitionSize;
-  UINT64                  StrippedSize = 0;
-  UINT32                  HeaderVersion = 0;
-  UINT32                  Flags = 0;
   UINT64                  FullBlockBytes;
-  UINT64                  TailBytes;
+  UINT64                  RemPayloadBytes;
+  UINT64                  TrailerSize;
+  UINT64                  AlignedTrailerSize = 0;
   UINT64                  AlignedPayloadSize = 0;
+  UINT8                   *TrailerBuf = NULL;
   UINT8                   *ScratchBlock = NULL;
   PABL_TRAILING_BOOT_META Meta;
   UINT32                  PayloadCrc = 0;
   UINT32                  MetaCrc = 0;
 
-  if ((BootPartitionName == NULL) || (ImageData == NULL) || (ImageSize == 0)) {
+  if ((BootPartitionName == NULL) || (ImageData == NULL) ||
+      (ImageSize == 0) || (Plan == NULL) ||
+      (Plan->PurePayloadEnd == 0) ||
+      (Plan->StoredSize < Plan->PurePayloadEnd) ||
+      (ImageSize < Plan->PurePayloadEnd)) {
     return EFI_INVALID_PARAMETER;
   }
 
-  Status = ValidateAndTrimTrailingBootImage (ImageData, ImageSize, &StrippedSize,
-                                             &HeaderVersion, &Flags, ErrMsg,
-                                             ErrMsgSize);
-  if (EFI_ERROR (Status)) {
-    return Status;
+  if (Plan->HasCompactedAvb) {
+    if ((Plan->VbmetaSize < 256ULL) ||
+        (Plan->VbmetaSize > PABL_TB_MAX_VBMETA_SIZE) ||
+        (Plan->OrigVbmetaOffset > ImageSize) ||
+        (Plan->VbmetaSize > (ImageSize - Plan->OrigVbmetaOffset)) ||
+        (Plan->StoredSize !=
+         (Plan->PurePayloadEnd + Plan->VbmetaSize + AVB_FOOTER_SIZE))) {
+      return EFI_INVALID_PARAMETER;
+    }
   }
 
   Status = LocateGptPartitionBlkIo (BootPartitionName, &BlkIo);
@@ -751,19 +841,22 @@ FlashTrailingBootImage (
     return Status;
   }
 
-  if (!SafeAlignUpU64 (StrippedSize, BlockSize, &AlignedPayloadSize) ||
+  if (!SafeAlignUpU64 (Plan->StoredSize, BlockSize, &AlignedPayloadSize) ||
       (AlignedPayloadSize > (PartitionSize - PABL_BOOT_PAYLOAD_OFFSET))) {
     SetErrMsg (ErrMsg, ErrMsgSize,
                "Payload 0x%lx B exceeds trailing capacity 0x%lx B on %s",
-               StrippedSize, PartitionSize - PABL_BOOT_PAYLOAD_OFFSET,
+               Plan->StoredSize, PartitionSize - PABL_BOOT_PAYLOAD_OFFSET,
                BootPartitionName);
     return EFI_VOLUME_FULL;
   }
 
-  Status = gBS->CalculateCrc32 ((VOID *)ImageData, (UINTN)StrippedSize, &PayloadCrc);
-  if (EFI_ERROR (Status)) {
-    SetErrMsg (ErrMsg, ErrMsgSize, "CRC32 calculation failed: %r", Status);
-    return Status;
+  PayloadCrc = Crc32StreamUpdate (0U, ImageData, (UINTN)Plan->PurePayloadEnd);
+  if (Plan->HasCompactedAvb) {
+    PayloadCrc = Crc32StreamUpdate (
+        PayloadCrc, (CONST UINT8 *)ImageData + Plan->OrigVbmetaOffset,
+        (UINTN)Plan->VbmetaSize);
+    PayloadCrc = Crc32StreamUpdate (PayloadCrc, Plan->RewrittenFooter,
+                                    AVB_FOOTER_SIZE);
   }
 
   ScratchBlock = AllocateZeroPool (BlockSize);
@@ -771,8 +864,8 @@ FlashTrailingBootImage (
     return EFI_OUT_OF_RESOURCES;
   }
 
-  FullBlockBytes = (StrippedSize / BlockSize) * BlockSize;
-  TailBytes = StrippedSize - FullBlockBytes;
+  FullBlockBytes = (Plan->PurePayloadEnd / BlockSize) * BlockSize;
+  RemPayloadBytes = Plan->PurePayloadEnd - FullBlockBytes;
 
   if (FullBlockBytes > 0) {
     Status = WriteBlocksInChunks (BlkIo, PABL_BOOT_PAYLOAD_OFFSET, ImageData,
@@ -785,13 +878,35 @@ FlashTrailingBootImage (
     }
   }
 
-  if (TailBytes > 0) {
-    ZeroMem (ScratchBlock, BlockSize);
-    CopyMem (ScratchBlock, (CONST UINT8 *)ImageData + FullBlockBytes,
-             (UINTN)TailBytes);
+  TrailerSize = Plan->StoredSize - FullBlockBytes;
+  if (TrailerSize > 0) {
+    if (!SafeAlignUpU64 (TrailerSize, BlockSize, &AlignedTrailerSize) ||
+        (AlignedTrailerSize > MAX_UINTN)) {
+      FreePool (ScratchBlock);
+      return EFI_BAD_BUFFER_SIZE;
+    }
+    TrailerBuf = AllocateZeroPool ((UINTN)AlignedTrailerSize);
+    if (TrailerBuf == NULL) {
+      FreePool (ScratchBlock);
+      return EFI_OUT_OF_RESOURCES;
+    }
+
+    if (RemPayloadBytes > 0) {
+      CopyMem (TrailerBuf, (CONST UINT8 *)ImageData + FullBlockBytes,
+               (UINTN)RemPayloadBytes);
+    }
+    if (Plan->HasCompactedAvb) {
+      CopyMem (TrailerBuf + RemPayloadBytes,
+               (CONST UINT8 *)ImageData + Plan->OrigVbmetaOffset,
+               (UINTN)Plan->VbmetaSize);
+      CopyMem (TrailerBuf + RemPayloadBytes + Plan->VbmetaSize,
+               Plan->RewrittenFooter, AVB_FOOTER_SIZE);
+    }
+
     Status = WriteBlocksInChunks (BlkIo,
                                   PABL_BOOT_PAYLOAD_OFFSET + FullBlockBytes,
-                                  ScratchBlock, BlockSize);
+                                  TrailerBuf, AlignedTrailerSize);
+    FreePool (TrailerBuf);
     if (EFI_ERROR (Status)) {
       FreePool (ScratchBlock);
       SetErrMsg (ErrMsg, ErrMsgSize, "Write tail block failed on %s: %r",
@@ -830,9 +945,9 @@ FlashTrailingBootImage (
   Meta.Version = PABL_TRAILING_BOOT_VERSION;
   Meta.HeaderSize = (UINT16)sizeof (Meta);
   Meta.PayloadOffset = PABL_BOOT_PAYLOAD_OFFSET;
-  Meta.PayloadSize = StrippedSize;
-  Meta.HeaderVersion = HeaderVersion;
-  Meta.Flags = Flags;
+  Meta.PayloadSize = Plan->StoredSize;
+  Meta.HeaderVersion = Plan->HeaderVersion;
+  Meta.Flags = Plan->Flags;
   Meta.PayloadCrc32 = PayloadCrc;
   Status = gBS->CalculateCrc32 (&Meta, OFFSET_OF (PABL_TRAILING_BOOT_META, MetaCrc32),
                                 &MetaCrc);
@@ -866,6 +981,30 @@ FlashTrailingBootImage (
     CopyMem (OutMeta, &Meta, sizeof (Meta));
   }
   return EFI_SUCCESS;
+}
+
+EFI_STATUS
+FlashTrailingBootImage (
+  IN  CONST CHAR16            *BootPartitionName,
+  IN  CONST VOID              *ImageData,
+  IN  UINT64                  ImageSize,
+  OUT PABL_TRAILING_BOOT_META *OutMeta OPTIONAL,
+  OUT CHAR8                   *ErrMsg OPTIONAL,
+  IN  UINTN                   ErrMsgSize
+  )
+{
+  EFI_STATUS              Status;
+  PABL_TRAILING_BOOT_PLAN Plan;
+
+  Status = ValidateAndPlanTrailingBootImage (ImageData, ImageSize, &Plan,
+                                             ErrMsg, ErrMsgSize);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  return FlashTrailingBootImageValidated (BootPartitionName, ImageData,
+                                          ImageSize, &Plan, OutMeta,
+                                          ErrMsg, ErrMsgSize);
 }
 
 EFI_STATUS
@@ -1003,8 +1142,8 @@ LoadTrailingBootImage (
     return Status;
   }
 
-  Status = gBS->CalculateCrc32 (Buf, (UINTN)Meta.PayloadSize, &CalcCrc);
-  if (EFI_ERROR (Status) || (CalcCrc != Meta.PayloadCrc32)) {
+  CalcCrc = Crc32StreamUpdate (0U, Buf, (UINTN)Meta.PayloadSize);
+  if (CalcCrc != Meta.PayloadCrc32) {
     DEBUG ((EFI_D_ERROR,
             "TrailingBoot payload CRC mismatch on %s (got 0x%08x, exp 0x%08x)\n",
             BootPartitionName, CalcCrc, Meta.PayloadCrc32));
