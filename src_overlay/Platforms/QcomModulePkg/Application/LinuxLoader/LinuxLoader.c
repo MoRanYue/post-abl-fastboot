@@ -349,6 +349,8 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 
   ConnectAllBlockDevices ();
 
+  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
+
   // Initialize verified boot & Read Device Info (non-fatal)
   Status = DeviceInfoInit ();
   if (Status != EFI_SUCCESS) {
@@ -373,8 +375,6 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
       }
     }
   }
-
-  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
 
   if (OneShotAction == POST_ABL_ONESHOT_FASTBOOT_MENU) {
     DEBUG ((EFI_D_WARN,

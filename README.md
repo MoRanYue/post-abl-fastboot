@@ -64,7 +64,7 @@ python3 scripts/verify_rebuilt_images.py
 - [平台适配与底层补丁](docs/platform-adaptation.md)：12 GB 内存映射、高分屏帧缓冲适配与 Post-ABL DXE 驱动兼容性补丁说明。
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot/GSN/PSN 读取与 A/B 槽位保护。
 - [NO_AVB 场景下的 Android 引导实现与限制](docs/android-no-avb-boot.md)：无 `vbmeta` 槽位下通过 `fastboot boot` 拉起 Android、对齐 `green` / `locked` 状态的实现链路与已知限制说明。
-- [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：`fastboot fetch` 分区导出、`oem allow-dangerous-commands` / `oem allow-rpmb-operations` 易失性开关、`oem clearindex` 回滚索引清零、`oem toggle-region` 区域切换、`oem reboot-edl` 以及只读电池电量、RPMB 区域锁与回滚索引查询速查。
+- [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：`fastboot fetch` 分区导出、`oem allow-dangerous-commands` / `oem allow-rpmb-operations` 易失性开关、`oem clearindex` 回滚索引清零、`oem toggle-region` 区域切换、`oem toggle-log-display` 屏幕日志开关、`oem reboot-edl` 以及只读电池电量、RPMB 区域锁与回滚索引查询速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程与多种刷入方式详解。
 - [TODO.md](TODO.md)：当前阶段开发进度与已解决问题记录。

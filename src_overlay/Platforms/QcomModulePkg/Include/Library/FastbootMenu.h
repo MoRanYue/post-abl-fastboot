@@ -41,6 +41,8 @@ VOID RequestBootToEsp (VOID);
 VOID ClearBootToEspRequest (VOID);
 VOID ConsumePostAblOneShotAndInitCfg (OUT UINT8 *OutOneShotAction);
 BOOLEAN IsPrimaryBootEspEnabled (VOID);
+BOOLEAN IsScreenLogDisplayEnabled (VOID);
+EFI_STATUS SetScreenLogDisplayEnabled (IN BOOLEAN Enabled);
 EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 VOID RebootToPostAblFastboot (VOID);
 #endif

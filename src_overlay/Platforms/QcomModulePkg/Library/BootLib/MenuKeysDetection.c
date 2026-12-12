@@ -81,6 +81,9 @@
 #include <Library/BootLinux.h>
 #include <Library/VerifiedBootMenu.h>
 #include <Library/Board.h>
+#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+#include <Library/FrameBufferSerialPortLib.h>
+#endif
 #include <Uefi.h>
 
 #include <Protocol/EFIVerifiedBoot.h>
@@ -90,6 +93,7 @@ STATIC EFI_EVENT CallbackKeyDetection;
 STATIC BOOLEAN mBootToEspRequested = FALSE;
 STATIC BOOLEAN mPostAblCfgLoaded = FALSE;
 STATIC BOOLEAN mPrimaryBootEspCached = FALSE;
+STATIC BOOLEAN mScreenLogDisplayCached = TRUE;
 
 #define POST_ABL_MISC_OFFSET   0x1000U
 #define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
@@ -100,9 +104,24 @@ typedef struct {
   UINT16 Version;
   UINT8  PrimaryBootEsp;
   UINT8  OneShotAction;
-  UINT8  Reserved[20];
+  UINT8  DisableScreenLog;
+  UINT8  Reserved[19];
   UINT32 Crc32;
 } POST_ABL_MISC_CFG;
+
+STATIC_ASSERT (sizeof (POST_ABL_MISC_CFG) == 32, "POST_ABL_MISC_CFG size mismatch");
+
+STATIC VOID
+ApplyScreenLogDisplaySetting (
+  IN BOOLEAN Enabled
+  )
+{
+#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+  FbConSetScreenLogEnabled (Enabled);
+#else
+  (VOID)Enabled;
+#endif
+}
 
 STATIC EFI_STATUS
 LocateMiscPartitionBlkIo (
@@ -156,7 +175,8 @@ LocateMiscPartitionBlkIo (
 STATIC EFI_STATUS
 ReadPostAblMiscCfg (
   OUT BOOLEAN *OutPrimaryBootEsp,
-  OUT UINT8   *OutOneShotAction
+  OUT UINT8   *OutOneShotAction,
+  OUT BOOLEAN *OutScreenLogDisplay
   )
 {
   EFI_STATUS            Status;
@@ -173,6 +193,9 @@ ReadPostAblMiscCfg (
   }
   if (OutOneShotAction != NULL) {
     *OutOneShotAction = POST_ABL_ONESHOT_NONE;
+  }
+  if (OutScreenLogDisplay != NULL) {
+    *OutScreenLogDisplay = TRUE;
   }
 
   Status = LocateMiscPartitionBlkIo (&BlkIo);
@@ -222,13 +245,17 @@ ReadPostAblMiscCfg (
   if (OutOneShotAction != NULL) {
     *OutOneShotAction = Cfg.OneShotAction;
   }
+  if (OutScreenLogDisplay != NULL) {
+    *OutScreenLogDisplay = (Cfg.DisableScreenLog == 0U);
+  }
   return EFI_SUCCESS;
 }
 
 STATIC EFI_STATUS
 WritePostAblMiscCfg (
   IN BOOLEAN PrimaryBootEsp,
-  IN UINT8   OneShotAction
+  IN UINT8   OneShotAction,
+  IN BOOLEAN ScreenLogDisplay
   )
 {
   EFI_STATUS            Status;
@@ -268,6 +295,7 @@ WritePostAblMiscCfg (
   Cfg.Version = POST_ABL_MISC_VERSION;
   Cfg.PrimaryBootEsp = PrimaryBootEsp ? 1U : 0U;
   Cfg.OneShotAction = OneShotAction;
+  Cfg.DisableScreenLog = ScreenLogDisplay ? 0U : 1U;
   Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
   if (EFI_ERROR (Status)) {
     FreePool (Buf);
@@ -287,6 +315,7 @@ WritePostAblMiscCfg (
   }
 
   mPrimaryBootEspCached = PrimaryBootEsp;
+  mScreenLogDisplayCached = ScreenLogDisplay;
   mPostAblCfgLoaded = TRUE;
   return EFI_SUCCESS;
 }
@@ -314,11 +343,14 @@ ConsumePostAblOneShotAndInitCfg (
   EFI_STATUS Status;
   BOOLEAN    PrimaryBootEsp = FALSE;
   UINT8      OneShotAction = POST_ABL_ONESHOT_NONE;
+  BOOLEAN    ScreenLogDisplay = TRUE;
 
-  Status = ReadPostAblMiscCfg (&PrimaryBootEsp, &OneShotAction);
+  Status = ReadPostAblMiscCfg (&PrimaryBootEsp, &OneShotAction, &ScreenLogDisplay);
   if (EFI_ERROR (Status)) {
     mPrimaryBootEspCached = FALSE;
+    mScreenLogDisplayCached = TRUE;
     mPostAblCfgLoaded = TRUE;
+    ApplyScreenLogDisplaySetting (TRUE);
     if (OutOneShotAction != NULL) {
       *OutOneShotAction = POST_ABL_ONESHOT_NONE;
     }
@@ -326,10 +358,12 @@ ConsumePostAblOneShotAndInitCfg (
   }
 
   mPrimaryBootEspCached = PrimaryBootEsp;
+  mScreenLogDisplayCached = ScreenLogDisplay;
   mPostAblCfgLoaded = TRUE;
+  ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 
   if (OneShotAction != POST_ABL_ONESHOT_NONE) {
-    Status = WritePostAblMiscCfg (PrimaryBootEsp, POST_ABL_ONESHOT_NONE);
+    Status = WritePostAblMiscCfg (PrimaryBootEsp, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR,
               "Failed to clear Post-ABL one-shot flag (%u): %r\n",
@@ -343,18 +377,53 @@ ConsumePostAblOneShotAndInitCfg (
   }
 }
 
-BOOLEAN IsPrimaryBootEspEnabled (VOID)
+STATIC VOID
+EnsurePostAblMiscCfgLoaded (VOID)
 {
   if (!mPostAblCfgLoaded) {
     BOOLEAN PrimaryBootEsp = FALSE;
-    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootEsp, NULL))) {
+    BOOLEAN ScreenLogDisplay = TRUE;
+    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootEsp, NULL, &ScreenLogDisplay))) {
       mPrimaryBootEspCached = PrimaryBootEsp;
+      mScreenLogDisplayCached = ScreenLogDisplay;
     } else {
       mPrimaryBootEspCached = FALSE;
+      mScreenLogDisplayCached = TRUE;
     }
     mPostAblCfgLoaded = TRUE;
   }
+}
+
+BOOLEAN IsPrimaryBootEspEnabled (VOID)
+{
+  EnsurePostAblMiscCfgLoaded ();
   return mPrimaryBootEspCached;
+}
+
+BOOLEAN IsScreenLogDisplayEnabled (VOID)
+{
+  EnsurePostAblMiscCfgLoaded ();
+  return mScreenLogDisplayCached;
+}
+
+EFI_STATUS
+SetScreenLogDisplayEnabled (
+  IN BOOLEAN Enabled
+  )
+{
+  EFI_STATUS Status;
+  BOOLEAN    PrimaryBootEsp = IsPrimaryBootEspEnabled ();
+
+  Status = WritePostAblMiscCfg (PrimaryBootEsp, POST_ABL_ONESHOT_NONE, Enabled);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "SetScreenLogDisplayEnabled: persist to misc failed: %r\n",
+            Status));
+    return Status;
+  }
+
+  ApplyScreenLogDisplaySetting (Enabled);
+  return EFI_SUCCESS;
 }
 
 STATIC VOID
@@ -362,8 +431,9 @@ TogglePrimaryBootOs (VOID)
 {
   EFI_STATUS Status;
   BOOLEAN    NewValue = !IsPrimaryBootEspEnabled ();
+  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
 
-  Status = WritePostAblMiscCfg (NewValue, POST_ABL_ONESHOT_NONE);
+  Status = WritePostAblMiscCfg (NewValue, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "TogglePrimaryBootOs: persist to misc failed: %r\n", Status));
     mPrimaryBootEspCached = NewValue;
@@ -375,7 +445,8 @@ EFI_STATUS
 RequestPostAblFastbootOneShot (VOID)
 {
   return WritePostAblMiscCfg (IsPrimaryBootEspEnabled (),
-                              POST_ABL_ONESHOT_FASTBOOT_MENU);
+                              POST_ABL_ONESHOT_FASTBOOT_MENU,
+                              IsScreenLogDisplayEnabled ());
 }
 
 VOID

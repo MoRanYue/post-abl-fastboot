@@ -24,11 +24,12 @@
 #define MU_LIVE_RING_OFFSET    0x00100000U
 #define MU_PREV_RING_OFFSET    0x00110000U
 
-#define FBCON_WIN_MAGIC      0x4E495746U /* 'FWIN' */
+#define FBCON_WIN_MAGIC               0x4E495746U /* 'FWIN' */
+#define FBCON_WIN_FLAG_DISABLE_SCREEN 0x00000001U
 
 typedef struct {
   UINT32 Magic;
-  UINT32 Reserved;
+  UINT32 Flags;
   INTN   MinRow;
 } FBCON_WINDOW;
 
@@ -93,15 +94,29 @@ GetFbMinRow(unsigned ScaleFactor)
 }
 
 STATIC
+BOOLEAN
+IsScreenLogDisabled(VOID)
+{
+  return (p_Window != NULL &&
+          p_Window->Magic == FBCON_WIN_MAGIC &&
+          (p_Window->Flags & FBCON_WIN_FLAG_DISABLE_SCREEN) != 0U);
+}
+
+STATIC
 VOID
 SetFbMinRow(INTN MinRow)
 {
+  UINT32 Flags = 0U;
+
   if (p_Window == NULL) {
     return;
   }
-  p_Window->Magic    = FBCON_WIN_MAGIC;
-  p_Window->Reserved = 0U;
-  p_Window->MinRow   = MinRow;
+  if (p_Window->Magic == FBCON_WIN_MAGIC) {
+    Flags = p_Window->Flags;
+  }
+  p_Window->Magic  = FBCON_WIN_MAGIC;
+  p_Window->Flags  = Flags;
+  p_Window->MinRow = MinRow;
   WriteBackDataCacheRange((VOID *)(UINTN)p_Window, sizeof(FBCON_WINDOW));
 }
 
@@ -648,8 +663,27 @@ SerialPortWrite(IN UINT8 *Buffer, IN UINTN NumberOfBytes)
 
   MuRingLogWrite(Buffer, NumberOfBytes);
 
-  while (Buffer < Final) {
-    FbConPutCharWithFactor(*Buffer++, FBCON_COMMON_MSG, ScaleFactor);
+  if (!IsScreenLogDisabled()) {
+    while (Buffer < Final) {
+      FbConPutCharWithFactor(*Buffer++, FBCON_COMMON_MSG, ScaleFactor);
+    }
+  } else {
+    while (Buffer < Final) {
+      char c = (char)*Buffer++;
+      if (c == '\f') {
+        SetFbMinRow(0);
+        p_Position->x = 0;
+        p_Position->y = 0;
+      } else if (c == '\v') {
+        INTN BottomThirdRow = ((m_MaxPosition.y * 2) / 3 / (INTN)ScaleFactor) * (INTN)ScaleFactor;
+        if (BottomThirdRow < 0 || BottomThirdRow >= m_MaxPosition.y - (INTN)ScaleFactor) {
+          BottomThirdRow = 0;
+        }
+        SetFbMinRow(BottomThirdRow);
+        p_Position->x = 0;
+        p_Position->y = BottomThirdRow;
+      }
+    }
   }
 
   if (InterruptState)
@@ -722,6 +756,71 @@ SerialPortSetAttributes(
 }
 
 UINTN SerialPortFlush(VOID) { return 0; }
+
+VOID
+EFIAPI
+FbConSetScreenLogEnabled(IN BOOLEAN Enabled)
+{
+  UINTN    InterruptState;
+  UINT32   Flags;
+  BOOLEAN  WasDisabled;
+  INTN     MinRow;
+  unsigned ScaleFactor = GetFbScaleFactor();
+
+  if (!m_Initialized) {
+    if (RETURN_ERROR(SerialPortInitialize())) {
+      return;
+    }
+  }
+  if (p_Window == NULL || p_Position == NULL || DisplayMemoryRegion.Address == 0) {
+    return;
+  }
+
+  InterruptState = ArmGetInterruptState();
+  if (InterruptState) {
+    ArmDisableInterrupts();
+  }
+
+  Flags = (p_Window->Magic == FBCON_WIN_MAGIC) ? p_Window->Flags : 0U;
+  WasDisabled = (Flags & FBCON_WIN_FLAG_DISABLE_SCREEN) != 0U;
+  MinRow = GetFbMinRow(ScaleFactor);
+
+  if (Enabled) {
+    Flags &= ~FBCON_WIN_FLAG_DISABLE_SCREEN;
+  } else {
+    Flags |= FBCON_WIN_FLAG_DISABLE_SCREEN;
+  }
+
+  p_Window->Magic  = FBCON_WIN_MAGIC;
+  p_Window->Flags  = Flags;
+  p_Window->MinRow = MinRow;
+  WriteBackDataCacheRange((VOID *)(UINTN)p_Window, sizeof(FBCON_WINDOW));
+
+  if (!WasDisabled && !Enabled && MinRow > 0) {
+    FbConClearRange(MinRow);
+  } else if (WasDisabled && Enabled && MinRow > 0) {
+    p_Position->x = 0;
+    p_Position->y = MinRow;
+    FbConClearRange(MinRow);
+    FbConClearLine(MinRow, ScaleFactor);
+  }
+
+  if (InterruptState) {
+    ArmEnableInterrupts();
+  }
+}
+
+BOOLEAN
+EFIAPI
+FbConIsScreenLogEnabled(VOID)
+{
+  if (!m_Initialized) {
+    if (RETURN_ERROR(SerialPortInitialize())) {
+      return TRUE;
+    }
+  }
+  return !IsScreenLogDisabled();
+}
 
 VOID EnableSynchronousSerialPortIO(VOID)
 {

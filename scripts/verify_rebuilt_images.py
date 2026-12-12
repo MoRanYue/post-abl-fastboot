@@ -671,6 +671,12 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"RPMB operations disabled, enable allow-rpmb-operations first\x00",
             b"RPMB region set to %a\x00",
             b"Cleared rollback indices: 0..31\x00",
+            b"oem toggle-log-display\x00",
+            b"log-display\x00",
+            b"Usage: fastboot oem toggle-log-display <0|1>\x00",
+            b"log-display: 1 (persistent)\x00",
+            b"log-display: 0 (persistent)\x00",
+            b"Failed to persist log-display setting to misc\x00",
             b"Flash %s success\x00",
             "_ab".encode("utf-16le"),
         ]:

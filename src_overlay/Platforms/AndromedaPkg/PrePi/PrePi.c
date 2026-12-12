@@ -23,6 +23,9 @@
 #include "PrePi.h"
 
 #include <Library/MemoryMapHelperLib.h>
+#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+#include <Library/FrameBufferSerialPortLib.h>
+#endif
 
 ////////////////////////////////////////////
 // Patch: call lk scheduler related function.
@@ -132,6 +135,9 @@ PrePiMain (
 
   // Initialize the Serial Port
   SerialPortInitialize ();
+#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+  FbConSetScreenLogEnabled (TRUE);
+#endif
   CharCount = AsciiSPrint (
                 Buffer,
                 sizeof (Buffer),

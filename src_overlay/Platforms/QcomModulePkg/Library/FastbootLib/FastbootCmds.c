@@ -179,6 +179,7 @@ STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 MaxFetchSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 AllowDangerousCmdsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 AllowRpmbOpsStr[MAX_RSP_SIZE] = "no";
+STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
 STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
 
 struct GetVarSlotInfo {
@@ -3840,6 +3841,52 @@ CmdOemRebootEdl (CONST CHAR8 *arg, VOID *data, UINT32 sz)
   FastbootFail ("Failed to reboot");
 }
 
+STATIC VOID
+CmdOemToggleLogDisplay (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8 ArgBuf[32];
+  CONST CHAR8 *Ptr;
+  BOOLEAN NewState;
+  EFI_STATUS Status;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    FastbootOkay (IsScreenLogDisplayEnabled () ? "log-display: 1"
+                                               : "log-display: 0");
+    return;
+  }
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if (*Ptr == '\0') {
+    FastbootOkay (IsScreenLogDisplayEnabled () ? "log-display: 1"
+                                               : "log-display: 0");
+    return;
+  }
+
+  if (!AsciiStrCmp (Ptr, "1")) {
+    NewState = TRUE;
+  } else if (!AsciiStrCmp (Ptr, "0")) {
+    NewState = FALSE;
+  } else {
+    FastbootFail ("Usage: fastboot oem toggle-log-display <0|1>");
+    return;
+  }
+
+  Status = SetScreenLogDisplayEnabled (NewState);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to persist log-display setting to misc");
+    return;
+  }
+
+  AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr), NewState ? "yes" : "no");
+  FastbootOkay (NewState ? "log-display: 1 (persistent)"
+                         : "log-display: 0 (persistent)");
+}
+
 #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
      defined(ENABLE_UPDATE_PARTITIONS_CMDS))
 STATIC UINT8
@@ -4830,6 +4877,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem device-info", CmdOemDevinfo},
       {"oem reboot-post-abl", CmdOemRebootPostAbl},
       {"oem reboot-edl", CmdOemRebootEdl},
+      {"oem toggle-log-display", CmdOemToggleLogDisplay},
       {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
       {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
       {"oem clearindex", CmdOemClearIndex},
@@ -4863,6 +4911,9 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   FastbootPublishVar ("max-fetch-size", MaxFetchSizeStr);
   FastbootPublishVar ("allow-dangerous-commands", AllowDangerousCmdsStr);
   FastbootPublishVar ("allow-rpmb-operations", AllowRpmbOpsStr);
+  AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
+                IsScreenLogDisplayEnabled () ? "yes" : "no");
+  FastbootPublishVar ("log-display", LogDisplayStr);
   FastbootPublishVar ("is-userspace", "no");
 
   if (!EFI_ERROR (BoardReadLenovoUnlockSn (StrBlUnlockSn1,

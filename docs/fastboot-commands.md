@@ -93,6 +93,21 @@ fastboot getvar rpmb-region            # 返回 PRC
 > [!WARNING]
 > 区域锁写入 RPMB 后立即生效且会改变设备地区判定，**错误的区域值可能导致系统或原厂组件行为异常，且无法在丢失 RPMB 写权限后回退**。请在确认目标地区后再执行。
 
+## `fastboot oem toggle-log-display <0|1>`（持久化屏幕日志开关）
+
+控制 `LinuxLoader` 启动后是否在屏幕帧缓冲上打印文本日志（持久化保存在 `misc` `+0x1000` 的 `POST_ABL_MISC_CFG.DisableScreenLog` 字段中，默认为开启）。该开关仅关闭文本日志的屏幕输出，不影响 `MU_RING_LOG` 与 `logfs` 日志归档，也不影响 Fastboot 图形菜单与紧急错误提示；`LinuxLoader` 加载 `misc` 之前的 PrePi 与早期 DXE 日志仍会正常打印到屏幕。
+
+用法与状态查询：
+
+```powershell
+fastboot oem toggle-log-display 0   # 关闭 LinuxLoader 阶段屏幕日志（返回 log-display: 0 (persistent)）
+fastboot oem toggle-log-display 1   # 开启 LinuxLoader 阶段屏幕日志（返回 log-display: 1 (persistent)）
+fastboot oem toggle-log-display     # 查询当前状态（返回 log-display: 0 / 1）
+fastboot getvar log-display         # 返回 yes / no
+```
+
+在 Fastboot 界面中执行 `oem toggle-log-display 0` 会立即清屏释放底部 1/3 日志区，并屏蔽后续 `LinuxLoader` 日志输出；执行 `oem toggle-log-display 1` 会立即恢复底部 1/3 区域日志输出。
+
 ## 其他扩展与常用命令速查
 
 | 命令 | 说明 |
@@ -102,6 +117,7 @@ fastboot getvar rpmb-region            # 返回 PRC
 | `fastboot oem clearindex` | 将 RPMB `DeviceInfo.rollback_index[0..31]` 全部清零并回写（需先开启 `allow-rpmb-operations`） |
 | `fastboot oem toggle-region <PRC\|ROW>` | 重写 RPMB `DeviceInfo` 尾部联想区域锁结构（需先开启 `allow-rpmb-operations`） |
 | `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
+| `fastboot oem toggle-log-display <0\|1>` | 持久化切换 `LinuxLoader` 阶段屏幕文本日志输出开关（不带参数查询当前状态，不影响 `logfs` 归档） |
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot to EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
 | `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
@@ -115,6 +131,7 @@ fastboot getvar rpmb-region            # 返回 PRC
 | `fastboot getvar BL_UNLOCK_SN1` / `BL_UNLOCK_SN2` | 读取由 SoC 序列号与 UFS 产品序列号 SHA-256 派生的两部分解锁校验串 |
 | `fastboot getvar devinfo-source` | 读取当前 `DeviceInfo` 的实际数据源：`rpmb`、`devinfo-part` 或 `defaults` |
 | `fastboot getvar allow-rpmb-operations` | 读取当次启动 RPMB 写操作开关状态：`yes` / `no` |
+| `fastboot getvar log-display` | 读取 `misc` 中持久化的 `LinuxLoader` 屏幕日志输出开关状态：`yes` / `no` |
 | `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |
 | `fastboot getvar oemowninfo-region` | 只读读取 `oemowninfo` 分区 `+0x00E4` 的 `countrycode` 字段（例如 `CNXX`） |
 | `fastboot getvar rollback-index:0` ~ `31` | 只读输出 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable` |

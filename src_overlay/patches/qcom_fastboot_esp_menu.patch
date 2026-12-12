@@ -250,6 +250,8 @@
 -    goto flashless_boot;
 -  }
 +  ConnectAllBlockDevices ();
++
++  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
  
 -  // Initialize verified boot & Read Device Info
 +  // Initialize verified boot & Read Device Info (non-fatal)
@@ -267,6 +269,14 @@
 +    DEBUG ((EFI_D_ERROR, "LinuxLoader: Could not enumerate partitions (non-fatal): %r\n",
              Status));
 -    goto stack_guard_update_default;
+-  }
+-
+-  UpdatePartitionEntries ();
+-  /*Check for multislot boot support*/
+-  MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
+-  if (MultiSlotBoot) {
+-    DEBUG ((EFI_D_VERBOSE, "Multi Slot boot is supported\n"));
+-    FindPtnActiveSlot ();
 +  } else {
 +    UpdatePartitionEntries ();
 +    MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
@@ -281,15 +291,6 @@
 +      }
 +    }
    }
- 
--  UpdatePartitionEntries ();
--  /*Check for multislot boot support*/
--  MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
--  if (MultiSlotBoot) {
--    DEBUG ((EFI_D_VERBOSE, "Multi Slot boot is supported\n"));
--    FindPtnActiveSlot ();
--  }
-+  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
  
 -  Status = GetKeyPress (&KeyPressed);
 -  if (Status == EFI_SUCCESS) {
@@ -877,7 +878,7 @@
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,18 @@
+@@ -29,7 +29,20 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -893,6 +894,8 @@
 +VOID ClearBootToEspRequest (VOID);
 +VOID ConsumePostAblOneShotAndInitCfg (OUT UINT8 *OutOneShotAction);
 +BOOLEAN IsPrimaryBootEspEnabled (VOID);
++BOOLEAN IsScreenLogDisplayEnabled (VOID);
++EFI_STATUS SetScreenLogDisplayEnabled (IN BOOLEAN Enabled);
 +EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 +VOID RebootToPostAblFastboot (VOID);
  #endif
@@ -1730,7 +1733,7 @@
  
  [LibraryClasses]
  	DxeServicesTableLib
-@@ -136,14 +70,11 @@
+@@ -136,13 +70,11 @@
  	FdtLib
  	TimerLib
  	MemoryAllocationLib
@@ -1738,15 +1741,15 @@
  	StackCanary
  	AvbLib
  	UbsanLib
- 
+-
 -[LibraryClasses.AARCH64]
 -	AesLib
 -	OpenDice
--
++	SerialPortLib
+ 
  [Guids]
  	gEfiFileInfoGuid
- 	gEfiSdRemovableGuid
-@@ -167,8 +98,8 @@
+@@ -167,8 +99,8 @@
  	gEfiUfsLU5Guid
  	gEfiUfsLU6Guid
  	gEfiUfsLU7Guid
@@ -1757,7 +1760,7 @@
  
  [Protocols]
  	gEfiSimpleTextInputExProtocolGuid
-@@ -219,7 +150,8 @@
+@@ -219,7 +151,8 @@
  	gQcomTokenSpaceGuid.EnableNewNodeSearchFuc
  	gQcomTokenSpaceGuid.EnableDdrRegion
  	gQcomTokenSpaceGuid.EnableUpdateRankChannel
@@ -5513,7 +5516,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "0fcfc78 (2026-12-13)"
++#define PABL_FB_VERSION_STR "2074d9f (2026-12-13)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -6578,13 +6581,23 @@
  #include <Library/KeyPad.h>
  #include <Library/LinuxLoaderLib.h>
  #include <Library/MenuKeysDetection.h>
-@@ -85,6 +87,324 @@
+@@ -79,12 +81,401 @@
+ #include <Library/BootLinux.h>
+ #include <Library/VerifiedBootMenu.h>
+ #include <Library/Board.h>
++#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
++#include <Library/FrameBufferSerialPortLib.h>
++#endif
+ #include <Uefi.h>
+ 
+ #include <Protocol/EFIVerifiedBoot.h>
  
  STATIC UINT64 StartTimer;
  STATIC EFI_EVENT CallbackKeyDetection;
 +STATIC BOOLEAN mBootToEspRequested = FALSE;
 +STATIC BOOLEAN mPostAblCfgLoaded = FALSE;
 +STATIC BOOLEAN mPrimaryBootEspCached = FALSE;
++STATIC BOOLEAN mScreenLogDisplayCached = TRUE;
 +
 +#define POST_ABL_MISC_OFFSET   0x1000U
 +#define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
@@ -6595,9 +6608,24 @@
 +  UINT16 Version;
 +  UINT8  PrimaryBootEsp;
 +  UINT8  OneShotAction;
-+  UINT8  Reserved[20];
++  UINT8  DisableScreenLog;
++  UINT8  Reserved[19];
 +  UINT32 Crc32;
 +} POST_ABL_MISC_CFG;
++
++STATIC_ASSERT (sizeof (POST_ABL_MISC_CFG) == 32, "POST_ABL_MISC_CFG size mismatch");
++
++STATIC VOID
++ApplyScreenLogDisplaySetting (
++  IN BOOLEAN Enabled
++  )
++{
++#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
++  FbConSetScreenLogEnabled (Enabled);
++#else
++  (VOID)Enabled;
++#endif
++}
 +
 +STATIC EFI_STATUS
 +LocateMiscPartitionBlkIo (
@@ -6651,7 +6679,8 @@
 +STATIC EFI_STATUS
 +ReadPostAblMiscCfg (
 +  OUT BOOLEAN *OutPrimaryBootEsp,
-+  OUT UINT8   *OutOneShotAction
++  OUT UINT8   *OutOneShotAction,
++  OUT BOOLEAN *OutScreenLogDisplay
 +  )
 +{
 +  EFI_STATUS            Status;
@@ -6668,6 +6697,9 @@
 +  }
 +  if (OutOneShotAction != NULL) {
 +    *OutOneShotAction = POST_ABL_ONESHOT_NONE;
++  }
++  if (OutScreenLogDisplay != NULL) {
++    *OutScreenLogDisplay = TRUE;
 +  }
 +
 +  Status = LocateMiscPartitionBlkIo (&BlkIo);
@@ -6717,13 +6749,17 @@
 +  if (OutOneShotAction != NULL) {
 +    *OutOneShotAction = Cfg.OneShotAction;
 +  }
++  if (OutScreenLogDisplay != NULL) {
++    *OutScreenLogDisplay = (Cfg.DisableScreenLog == 0U);
++  }
 +  return EFI_SUCCESS;
 +}
 +
 +STATIC EFI_STATUS
 +WritePostAblMiscCfg (
 +  IN BOOLEAN PrimaryBootEsp,
-+  IN UINT8   OneShotAction
++  IN UINT8   OneShotAction,
++  IN BOOLEAN ScreenLogDisplay
 +  )
 +{
 +  EFI_STATUS            Status;
@@ -6763,6 +6799,7 @@
 +  Cfg.Version = POST_ABL_MISC_VERSION;
 +  Cfg.PrimaryBootEsp = PrimaryBootEsp ? 1U : 0U;
 +  Cfg.OneShotAction = OneShotAction;
++  Cfg.DisableScreenLog = ScreenLogDisplay ? 0U : 1U;
 +  Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
 +  if (EFI_ERROR (Status)) {
 +    FreePool (Buf);
@@ -6782,6 +6819,7 @@
 +  }
 +
 +  mPrimaryBootEspCached = PrimaryBootEsp;
++  mScreenLogDisplayCached = ScreenLogDisplay;
 +  mPostAblCfgLoaded = TRUE;
 +  return EFI_SUCCESS;
 +}
@@ -6809,11 +6847,14 @@
 +  EFI_STATUS Status;
 +  BOOLEAN    PrimaryBootEsp = FALSE;
 +  UINT8      OneShotAction = POST_ABL_ONESHOT_NONE;
++  BOOLEAN    ScreenLogDisplay = TRUE;
 +
-+  Status = ReadPostAblMiscCfg (&PrimaryBootEsp, &OneShotAction);
++  Status = ReadPostAblMiscCfg (&PrimaryBootEsp, &OneShotAction, &ScreenLogDisplay);
 +  if (EFI_ERROR (Status)) {
 +    mPrimaryBootEspCached = FALSE;
++    mScreenLogDisplayCached = TRUE;
 +    mPostAblCfgLoaded = TRUE;
++    ApplyScreenLogDisplaySetting (TRUE);
 +    if (OutOneShotAction != NULL) {
 +      *OutOneShotAction = POST_ABL_ONESHOT_NONE;
 +    }
@@ -6821,10 +6862,12 @@
 +  }
 +
 +  mPrimaryBootEspCached = PrimaryBootEsp;
++  mScreenLogDisplayCached = ScreenLogDisplay;
 +  mPostAblCfgLoaded = TRUE;
++  ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 +
 +  if (OneShotAction != POST_ABL_ONESHOT_NONE) {
-+    Status = WritePostAblMiscCfg (PrimaryBootEsp, POST_ABL_ONESHOT_NONE);
++    Status = WritePostAblMiscCfg (PrimaryBootEsp, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
 +    if (EFI_ERROR (Status)) {
 +      DEBUG ((EFI_D_ERROR,
 +              "Failed to clear Post-ABL one-shot flag (%u): %r\n",
@@ -6838,18 +6881,53 @@
 +  }
 +}
 +
-+BOOLEAN IsPrimaryBootEspEnabled (VOID)
++STATIC VOID
++EnsurePostAblMiscCfgLoaded (VOID)
 +{
 +  if (!mPostAblCfgLoaded) {
 +    BOOLEAN PrimaryBootEsp = FALSE;
-+    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootEsp, NULL))) {
++    BOOLEAN ScreenLogDisplay = TRUE;
++    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootEsp, NULL, &ScreenLogDisplay))) {
 +      mPrimaryBootEspCached = PrimaryBootEsp;
++      mScreenLogDisplayCached = ScreenLogDisplay;
 +    } else {
 +      mPrimaryBootEspCached = FALSE;
++      mScreenLogDisplayCached = TRUE;
 +    }
 +    mPostAblCfgLoaded = TRUE;
 +  }
++}
++
++BOOLEAN IsPrimaryBootEspEnabled (VOID)
++{
++  EnsurePostAblMiscCfgLoaded ();
 +  return mPrimaryBootEspCached;
++}
++
++BOOLEAN IsScreenLogDisplayEnabled (VOID)
++{
++  EnsurePostAblMiscCfgLoaded ();
++  return mScreenLogDisplayCached;
++}
++
++EFI_STATUS
++SetScreenLogDisplayEnabled (
++  IN BOOLEAN Enabled
++  )
++{
++  EFI_STATUS Status;
++  BOOLEAN    PrimaryBootEsp = IsPrimaryBootEspEnabled ();
++
++  Status = WritePostAblMiscCfg (PrimaryBootEsp, POST_ABL_ONESHOT_NONE, Enabled);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "SetScreenLogDisplayEnabled: persist to misc failed: %r\n",
++            Status));
++    return Status;
++  }
++
++  ApplyScreenLogDisplaySetting (Enabled);
++  return EFI_SUCCESS;
 +}
 +
 +STATIC VOID
@@ -6857,8 +6935,9 @@
 +{
 +  EFI_STATUS Status;
 +  BOOLEAN    NewValue = !IsPrimaryBootEspEnabled ();
++  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
 +
-+  Status = WritePostAblMiscCfg (NewValue, POST_ABL_ONESHOT_NONE);
++  Status = WritePostAblMiscCfg (NewValue, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
 +  if (EFI_ERROR (Status)) {
 +    DEBUG ((EFI_D_ERROR, "TogglePrimaryBootOs: persist to misc failed: %r\n", Status));
 +    mPrimaryBootEspCached = NewValue;
@@ -6870,7 +6949,8 @@
 +RequestPostAblFastbootOneShot (VOID)
 +{
 +  return WritePostAblMiscCfg (IsPrimaryBootEspEnabled (),
-+                              POST_ABL_ONESHOT_FASTBOOT_MENU);
++                              POST_ABL_ONESHOT_FASTBOOT_MENU,
++                              IsScreenLogDisplayEnabled ());
 +}
 +
 +VOID
@@ -6903,7 +6983,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -160,7 +480,14 @@
+@@ -160,7 +551,14 @@
      RebootDevice (RECOVERY_MODE);
      break;
    case RESTART:
@@ -6919,7 +6999,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +495,12 @@
+@@ -168,6 +566,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -6932,7 +7012,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +535,17 @@
+@@ -202,6 +606,17 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -7906,17 +7986,18 @@
  STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
  STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
  STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
-@@ -162,6 +176,9 @@
+@@ -162,6 +176,10 @@
  STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
 +STATIC CHAR8 MaxFetchSizeStr[MAX_RSP_SIZE];
 +STATIC CHAR8 AllowDangerousCmdsStr[MAX_RSP_SIZE] = "no";
 +STATIC CHAR8 AllowRpmbOpsStr[MAX_RSP_SIZE] = "no";
++STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -229,7 +246,29 @@
+@@ -229,8 +247,30 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -7928,7 +8009,7 @@
 +{
 +  return (IsUnlocked () || mAllowDangerousCommands);
 +}
- 
++
 +STATIC BOOLEAN
 +IsRpmbOperationAllowed (VOID)
 +{
@@ -7940,13 +8021,14 @@
 +{
 +  return (IsUnlockCritical () || mAllowDangerousCommands);
 +}
-+
-+STATIC EFI_STATUS
-+GetPartitionSizeViaName (IN CHAR16 *PartName, OUT CHAR8 *PartSize);
+ 
  STATIC EFI_STATUS
++GetPartitionSizeViaName (IN CHAR16 *PartName, OUT CHAR8 *PartSize);
++STATIC EFI_STATUS
  FastbootCommandSetup (VOID *Base, UINT64 Size);
  STATIC VOID
-@@ -351,8 +390,8 @@
+ AcceptCmd (IN UINT64 Size, IN CHAR8 *Data);
+@@ -351,8 +391,8 @@
    if (Reason == NULL)
      Reason = "";
  
@@ -7957,7 +8039,7 @@
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
        ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
        GetFastbootDeviceData ()->gTxBuffer);
-@@ -465,8 +504,8 @@
+@@ -465,8 +505,8 @@
    GetPartitionCount (&PartitionCount);
    /*Scan through partition entries, populate the attributes*/
    for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
@@ -7968,7 +8050,7 @@
  
      if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
        Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
-@@ -514,7 +553,7 @@
+@@ -514,7 +554,7 @@
      }
    }
    FastbootPublishVar ("has-slot:boot", "yes");
@@ -7977,7 +8059,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -546,8 +585,8 @@
+@@ -546,8 +586,8 @@
    if (!InitialPopulate) {
      /*Traverse through partition entries,count matching slots with boot */
      for (i = 0; i < PartitionCount; i++) {
@@ -7988,7 +8070,7 @@
        if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
          SlotCount++;
          Suffix = PartitionNameAscii + AsciiStrLen ("boot");
-@@ -1037,7 +1076,7 @@
+@@ -1037,7 +1077,7 @@
    INT32 Index;
    CHAR16 PartName[MAX_GPT_NAME_SIZE];
    CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -7997,7 +8079,7 @@
  
    StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
              (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
-@@ -1096,7 +1135,7 @@
+@@ -1096,7 +1136,7 @@
      return Status;
    }
  
@@ -8006,7 +8088,7 @@
    Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1251,7 +1290,7 @@
+@@ -1251,7 +1291,7 @@
      return Status;
    }
  
@@ -8015,7 +8097,7 @@
    Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1360,9 +1399,9 @@
+@@ -1360,9 +1400,9 @@
        DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
        return EFI_INVALID_PARAMETER;
      }
@@ -8027,7 +8109,7 @@
          IsCriticalPartition (PartitionNameFromMeta)) {
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return EFI_INVALID_PARAMETER;
-@@ -1475,10 +1514,7 @@
+@@ -1475,10 +1515,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -8039,27 +8121,27 @@
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1509,17 +1545,9 @@
+@@ -1509,17 +1546,9 @@
      return;
    }
  
 -  UnicodeSPrint (OutputString, sizeof (OutputString),
 -                 (CONST CHAR16 *)L"Downloading %d bytes\r\n", mNumDataBytes);
--
++  AsciiSPrint (Response, sizeof (Response), "DATA%08x", (UINT32)mNumDataBytes);
+ 
 -  /* NumBytesString is a 8 bit string, InitStrLen is 4, and the AsciiStrnCpyS()
 -   * require "DestMax > SourceLen", so init length of Response as 13.
 -   */
 -  AsciiStrnCpyS (Response + InitStrLen, sizeof (Response) - InitStrLen,
 -                 NumBytesString, AsciiStrLen (NumBytesString));
-+  AsciiSPrint (Response, sizeof (Response), "DATA%08x", (UINT32)mNumDataBytes);
- 
+-
 -  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response,
 -                sizeof (Response));
 +  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response, 12);
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1528,9 +1556,8 @@
+@@ -1528,9 +1557,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -8071,7 +8153,7 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1779,28 +1806,213 @@
+@@ -1779,28 +1807,213 @@
  }
  
  
@@ -8291,7 +8373,7 @@
    VirtualAbMergeStatus SnapshotMergeStatus;
  
    ExchangeFlashAndUsbDataBuf ();
-@@ -1814,17 +2026,17 @@
+@@ -1814,17 +2027,17 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -8312,7 +8394,7 @@
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return;
      }
-@@ -1934,126 +2146,35 @@
+@@ -1934,126 +2147,35 @@
      goto out;
    }
  
@@ -8462,7 +8544,7 @@
    }
  
  out:
-@@ -2089,18 +2210,18 @@
+@@ -2089,18 +2211,18 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -8484,7 +8566,7 @@
        FastbootFail ("Erase is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2193,7 +2314,7 @@
+@@ -2193,7 +2315,7 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -8493,7 +8575,7 @@
      FastbootFail ("Slot Change is not allowed in Lock State\n");
      return;
    }
-@@ -2224,12 +2345,12 @@
+@@ -2224,12 +2346,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -8508,7 +8590,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2380,7 @@
+@@ -2259,7 +2381,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -8517,7 +8599,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2335,7 +2456,7 @@
+@@ -2335,7 +2457,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -8526,7 +8608,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2475,10 @@
+@@ -2354,10 +2476,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -8540,7 +8622,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2493,7 @@
+@@ -2372,7 +2494,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -8549,7 +8631,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2403,7 +2524,7 @@
+@@ -2403,7 +2525,7 @@
  /* Fatal error during fastboot */
  BOOLEAN FastbootFatal (VOID)
  {
@@ -8558,7 +8640,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +2534,22 @@
+@@ -2413,17 +2535,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -8584,7 +8666,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +2727,13 @@
+@@ -2601,6 +2728,13 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -8598,7 +8680,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,7 +2892,7 @@
+@@ -2759,7 +2893,7 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -8607,7 +8689,7 @@
          FastbootFail ("Snapshot Cancel is not allowed in Lock State");
          return;
        }
-@@ -2785,31 +2918,15 @@
+@@ -2785,31 +2919,15 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -8645,7 +8727,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2828,35 +2945,68 @@
+@@ -2828,35 +2946,68 @@
                 IsChargingScreenEnable ());
  }
  
@@ -8722,7 +8804,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3022,10 @@
+@@ -2872,8 +3023,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -8734,7 +8816,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3034,16 @@
+@@ -2882,8 +3035,16 @@
      return;
    }
  
@@ -8752,7 +8834,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3051,39 @@
+@@ -2891,26 +3052,39 @@
          return;
        }
  
@@ -8799,7 +8881,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,7 +3115,7 @@
+@@ -2942,7 +3116,7 @@
        return;
      }
    }
@@ -8808,7 +8890,7 @@
      FastbootFail (
            "Fastboot boot command is not available in locked device");
        return;
-@@ -2958,6 +3131,10 @@
+@@ -2958,6 +3132,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -8819,7 +8901,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3176,624 @@
+@@ -2999,20 +3177,624 @@
      goto out;
    }
  
@@ -9445,7 +9527,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +3805,41 @@
+@@ -3024,6 +3806,87 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -9484,10 +9566,56 @@
 +  FastbootFail ("Failed to reboot");
 +}
 +
++STATIC VOID
++CmdOemToggleLogDisplay (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
++{
++  CHAR8 ArgBuf[32];
++  CONST CHAR8 *Ptr;
++  BOOLEAN NewState;
++  EFI_STATUS Status;
++
++  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
++    FastbootFail ("Unknown command");
++    return;
++  }
++
++  if ((Arg == NULL) || (Arg[0] == '\0')) {
++    FastbootOkay (IsScreenLogDisplayEnabled () ? "log-display: 1"
++                                               : "log-display: 0");
++    return;
++  }
++
++  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
++  if (*Ptr == '\0') {
++    FastbootOkay (IsScreenLogDisplayEnabled () ? "log-display: 1"
++                                               : "log-display: 0");
++    return;
++  }
++
++  if (!AsciiStrCmp (Ptr, "1")) {
++    NewState = TRUE;
++  } else if (!AsciiStrCmp (Ptr, "0")) {
++    NewState = FALSE;
++  } else {
++    FastbootFail ("Usage: fastboot oem toggle-log-display <0|1>");
++    return;
++  }
++
++  Status = SetScreenLogDisplayEnabled (NewState);
++  if (EFI_ERROR (Status)) {
++    FastbootFail ("Failed to persist log-display setting to misc");
++    return;
++  }
++
++  AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr), NewState ? "yes" : "no");
++  FastbootOkay (NewState ? "log-display: 1 (persistent)"
++                         : "log-display: 0 (persistent)");
++}
++
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +4274,16 @@
+@@ -3458,6 +4321,16 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -9504,7 +9632,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +4354,10 @@
+@@ -3528,6 +4401,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -9515,7 +9643,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +4572,7 @@
+@@ -3742,7 +4619,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -9524,7 +9652,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3826,15 +4656,25 @@
+@@ -3826,15 +4703,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -9555,7 +9683,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +4689,12 @@
+@@ -3849,10 +4736,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -9571,12 +9699,13 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +4828,13 @@
+@@ -3986,6 +4875,14 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
 +      {"oem reboot-post-abl", CmdOemRebootPostAbl},
 +      {"oem reboot-edl", CmdOemRebootEdl},
++      {"oem toggle-log-display", CmdOemToggleLogDisplay},
 +      {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
 +      {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
 +      {"oem clearindex", CmdOemClearIndex},
@@ -9585,7 +9714,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +4843,7 @@
+@@ -3994,6 +4891,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -9593,7 +9722,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +4858,78 @@
+@@ -4008,14 +4906,81 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -9602,6 +9731,9 @@
 +  FastbootPublishVar ("max-fetch-size", MaxFetchSizeStr);
 +  FastbootPublishVar ("allow-dangerous-commands", AllowDangerousCmdsStr);
 +  FastbootPublishVar ("allow-rpmb-operations", AllowRpmbOpsStr);
++  AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
++                IsScreenLogDisplayEnabled () ? "yes" : "no");
++  FastbootPublishVar ("log-display", LogDisplayStr);
 +  FastbootPublishVar ("is-userspace", "no");
 +
 +  if (!EFI_ERROR (BoardReadLenovoUnlockSn (StrBlUnlockSn1,
@@ -9675,7 +9807,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +5040,9 @@
+@@ -4126,3 +5091,9 @@
  {
    return mState;
  }

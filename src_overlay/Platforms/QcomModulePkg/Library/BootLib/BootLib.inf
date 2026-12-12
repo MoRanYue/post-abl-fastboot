@@ -74,6 +74,7 @@
 	StackCanary
 	AvbLib
 	UbsanLib
+	SerialPortLib
 
 [Guids]
 	gEfiFileInfoGuid
