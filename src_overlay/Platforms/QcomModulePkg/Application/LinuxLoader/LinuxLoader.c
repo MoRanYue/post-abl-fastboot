@@ -325,6 +325,12 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     if (MultiSlotBoot) {
       DEBUG ((EFI_D_VERBOSE, "Multi Slot boot is supported\n"));
       FindPtnActiveSlot ();
+      Status = MarkCurrentSlotSuccessful ();
+      if (EFI_ERROR (Status)) {
+        DEBUG ((EFI_D_ERROR,
+                "LinuxLoader: MarkCurrentSlotSuccessful failed (non-fatal): %r\n",
+                Status));
+      }
     }
   }
 

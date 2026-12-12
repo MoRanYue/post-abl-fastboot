@@ -44,6 +44,7 @@
    - 在 `LinuxLoaderLib.c` 与 `DeviceInfo.c` 中恢复对 `QCOM_VERIFIEDBOOT_PROTOCOL` 的 `VBIsDeviceSecure` 与 `VBRwDeviceState (READ_CONFIG)` 调用，并在其失败或 magic 不匹配时只读回退解析 GPT `devinfo` 分区。
    - `UsbDescriptors.c` 已切换至联想原厂/标准 Fastboot USB VID/PID `0x18D1:0xD00D`（`Google` / `Android` / `fastboot`）。
    - `Board.h` / `Board.c`、`FastbootCmds.c` 与 `FastbootMenu.c` 支持从 GPT `oemowninfo` 分区动态读取联想 **GSN**（`+0x00`, 32B）与 **PSN**（`+0x21`, 32B），保留大写 GSN 作为 `serialno` 与 USB `iSerialNumber`，并额外暴露 `fastboot getvar gsn` / `psn` 及 Fastboot UI `PSN - ` 行（`oemowninfo` 不可用时自动回退）。
+6. **A/B 槽位重试计数保护（`PartitionTableUpdate`）**：恢复 `IsUpdatePartitionAttributes()` 的 GPT 属性写回开关与循环内 `MaxHandles` 重置，并在 `LinuxLoader` 启动时调用 `MarkCurrentSlotSuccessful()` 自动将当前活动槽位 `boot_a`/`boot_b` 的 LUN4 GPT 属性置为 `Successful=1`、`RetryCount=7`、`Unbootable=0`（幂等操作，已置位时不产生额外磁盘写入），避免原厂 `abl` 在多次重启后耗尽重试计数退回官方 Fastboot 或切槽。
 
 ## 构建与校验（WSL2 Ubuntu 22.04）
 ```bash

@@ -461,6 +461,13 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing Lenovo oemowninfo GSN/PSN string {s!r}"
             )
+        for s in [
+            b"MarkCurrentSlotSuccessful: Slot %s attr 0x%lx -> 0x%lx",
+            b"Error writing primary GPT header",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing A/B slot GPT persistence string {s!r}"
+            )
 
         mem_checks = {
             "Global SYNC": check_mem_pair(pei_pe, 0x82600000, 0x00100000) and b"Global SYNC" in pei_pe,

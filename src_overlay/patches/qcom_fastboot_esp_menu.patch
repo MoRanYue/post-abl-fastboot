@@ -1,7 +1,7 @@
 diff --git a/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c b/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
 old mode 100644
 new mode 100755
-index be884abd..662d8988
+index be884abd..446a4737
 --- a/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
 +++ b/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
 @@ -37,6 +37,11 @@
@@ -118,7 +118,7 @@ index be884abd..662d8988
  /**
    Linux Loader Application EntryPoint
  
-@@ -166,75 +266,84 @@ WaitForDisplayCompletion (VOID)
+@@ -166,75 +266,90 @@ WaitForDisplayCompletion (VOID)
  
   **/
  
@@ -195,6 +195,12 @@ index be884abd..662d8988
 +    if (MultiSlotBoot) {
 +      DEBUG ((EFI_D_VERBOSE, "Multi Slot boot is supported\n"));
 +      FindPtnActiveSlot ();
++      Status = MarkCurrentSlotSuccessful ();
++      if (EFI_ERROR (Status)) {
++        DEBUG ((EFI_D_ERROR,
++                "LinuxLoader: MarkCurrentSlotSuccessful failed (non-fatal): %r\n",
++                Status));
++      }
 +    }
    }
  
@@ -239,7 +245,7 @@ index be884abd..662d8988
    }
  
    switch (BootReason) {
-@@ -248,35 +357,31 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+@@ -248,35 +363,31 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
      BootReasonAlarm = TRUE;
      break;
    case DM_VERITY_ENFORCING:
@@ -282,7 +288,7 @@ index be884abd..662d8988
               BootReason));
      }
      break;
-@@ -286,56 +391,45 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+@@ -286,56 +397,45 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
    if (Status != EFI_SUCCESS)
      DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
  
@@ -453,6 +459,20 @@ index da55b460..b0819ad5
 +VOID ClearBootToEspRequest (VOID);
 +BOOLEAN IsPrimaryBootEspEnabled (VOID);
  #endif
+diff --git a/Platforms/QcomModulePkg/Include/Library/PartitionTableUpdate.h b/Platforms/QcomModulePkg/Include/Library/PartitionTableUpdate.h
+old mode 100644
+new mode 100755
+index ea9465db..b226b009
+--- a/Platforms/QcomModulePkg/Include/Library/PartitionTableUpdate.h
++++ b/Platforms/QcomModulePkg/Include/Library/PartitionTableUpdate.h
+@@ -245,6 +245,7 @@ SetActiveSlot (Slot *NewSlot, BOOLEAN ResetSuccessBit);
+ BOOLEAN IsCurrentSlotBootable (VOID);
+ EFI_STATUS HandleActiveSlotUnbootable (VOID);
+ EFI_STATUS ClearUnbootable (VOID);
++EFI_STATUS MarkCurrentSlotSuccessful (VOID);
+ BOOLEAN IsABRetryCountUpdateRequired (VOID);
+ UINT32 PartitionVerifyMibibImage (UINT8 *Image);
+ UINT64 GetPartitionSize (EFI_BLOCK_IO_PROTOCOL *BlockIo);
 diff --git a/Platforms/QcomModulePkg/Library/BootLib/Board.c b/Platforms/QcomModulePkg/Library/BootLib/Board.c
 old mode 100644
 new mode 100755
@@ -1311,6 +1331,85 @@ index ecc9d212..bd5fd829
    }
  }
  
+diff --git a/Platforms/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c b/Platforms/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c
+old mode 100644
+new mode 100755
+index d470a23e..c459cc37
+--- a/Platforms/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c
++++ b/Platforms/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c
+@@ -192,9 +192,9 @@ GetStorageHandle (INT32 Lun, HandleInfo *BlockIoHandle, UINT32 *MaxHandles)
+ 
+ STATIC BOOLEAN IsUpdatePartitionAttributes ()
+ {
+-  //if (CompareMem (PtnEntries, PtnEntriesBak, sizeof (PtnEntries))) {
+-  //  return TRUE;
+-  //}
++  if (CompareMem (PtnEntries, PtnEntriesBak, sizeof (PtnEntries))) {
++    return TRUE;
++  }
+   return FALSE;
+ }
+ 
+@@ -260,6 +260,7 @@ VOID UpdatePartitionAttributes (UINT32 UpdateType)
+ 
+   GetRootDeviceType (BootDeviceType, BOOT_DEV_NAME_SIZE_MAX);
+   for (Lun = 0; Lun < MaxLuns; Lun++) {
++    MaxHandles = MAX_HANDLEINF_LST_SIZE;
+ 
+     if (!AsciiStrnCmp (BootDeviceType, "EMMC", AsciiStrLen ("EMMC"))) {
+       Status = GetStorageHandle (NO_LUN, BlockIoHandle, &MaxHandles);
+@@ -1536,6 +1537,51 @@ EFI_STATUS ClearUnbootable (VOID)
+   return EFI_SUCCESS;
+ }
+ 
++EFI_STATUS
++MarkCurrentSlotSuccessful (VOID)
++{
++  EFI_STATUS Status = EFI_SUCCESS;
++  Slot CurrentSlot = {{0}};
++  struct PartitionEntry *BootEntry = NULL;
++  UINT64 OldAttr;
++  UINT64 NewAttr;
++
++  Status = GetActiveSlot (&CurrentSlot);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "MarkCurrentSlotSuccessful: GetActiveSlot failed: %r\n",
++            Status));
++    return Status;
++  }
++
++  BootEntry = GetBootPartitionEntry (&CurrentSlot);
++  if (BootEntry == NULL) {
++    DEBUG ((EFI_D_ERROR,
++            "MarkCurrentSlotSuccessful: No boot partition entry for slot %s\n",
++            CurrentSlot.Suffix));
++    return EFI_NOT_FOUND;
++  }
++
++  OldAttr = BootEntry->PartEntry.Attributes;
++  NewAttr = (OldAttr & ~PART_ATT_UNBOOTABLE_VAL) |
++            PART_ATT_SUCCESSFUL_VAL |
++            PART_ATT_MAX_RETRY_COUNT_VAL;
++
++  if (NewAttr != OldAttr) {
++    BootEntry->PartEntry.Attributes = NewAttr;
++    UpdatePartitionAttributes (PARTITION_ATTRIBUTES);
++    DEBUG ((EFI_D_WARN,
++            "MarkCurrentSlotSuccessful: Slot %s attr 0x%lx -> 0x%lx\n",
++            CurrentSlot.Suffix, OldAttr, NewAttr));
++  } else {
++    DEBUG ((EFI_D_INFO,
++            "MarkCurrentSlotSuccessful: Slot %s already marked successful (0x%lx)\n",
++            CurrentSlot.Suffix, OldAttr));
++  }
++
++  return EFI_SUCCESS;
++}
++
+ STATIC EFI_STATUS
+ ValidateSlotGuids (Slot *BootableSlot)
+ {
 diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 old mode 100644
 new mode 100755

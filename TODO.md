@@ -10,3 +10,6 @@
 
 ## 3. [x] 尊重联想 GSN / PSN 读取逻辑（`oemowninfo` 分区）
 - **已解决**：逆向分析联想 TB522FU 原厂 `abl_a.img`（`uefi_read_oemowninfo`，`0x82688` / `0x70d8c` / `0x70dc4` / `0x1b26c`）证实，原厂直接从裸 GPT 分区 **`oemowninfo`** 读取 **GSN**（偏移 `+0x00`，32 字节）与 **PSN**（偏移 `+0x21`，32 字节），无需对 `persist` 分区做 ext4 解析或访问 RPMB。现已在 `Board.h` / `Board.c` 中实现 `BoardReadLenovoGsn` / `BoardReadLenovoPsn` 并在 `BoardSerialNum` 中优先返回保留原始大写的 GSN（仅在 `oemowninfo` 缺失或无效时回退至 UFS/eMMC CRC32），同时在 `FastbootCmds.c` 发布 `getvar gsn` / `psn`（及 `serialno`）、在 `FastbootMenu.c` 显示 `PSN - ` 与 `Serial Number - `，并由 `UsbDescriptors.c` 自动将大写 GSN 写入 USB `iSerialNumber`。
+
+## 4. [x] 启动时自动标记当前槽位 `Successful=1` 并重置 `RetryCount=7`
+- **已解决**：上游 `mu_aloha_platforms` 的 `PartitionTableUpdate.c` 将 `IsUpdatePartitionAttributes()` 注释屏蔽为恒返回 `FALSE`，且自编译 `LinuxLoader` 启动时未设置当前活动槽位的 `PART_ATT_SUCCESSFUL_VAL`，导致每次经过原厂 `abl` 正常启动自编译 `boot` 时，原厂 `abl` 都会扣减 LUN4 GPT 的 `RetryCount`，重启 7 次后触发 `HandleActiveSlotUnbootable` 切槽或退回官方 Fastboot。现已启用 `IsUpdatePartitionAttributes()`、修复 `UpdatePartitionAttributes()` 循环内 `MaxHandles` 重置，并在 `LinuxLoader` 启动时调用 `MarkCurrentSlotSuccessful()` 幂等地写回 LUN4 主/备 GPT（`Successful=1`、`RetryCount=7`、`Unbootable=0`）。
