@@ -514,7 +514,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"deadbeef",
             b"beefdead",
             b"RPMB Region Info - %a\x00",
-            b"Oemownerinfo Region Info - %a\x00",
+            b"Oemowninfo Region Info - %a\x00",
             b"PSerialno - %a\x00",
             b"No region lock info detected in RPMB, this is abnormal!\n",
             b"imei1\x00",

@@ -4771,7 +4771,7 @@
 +     COMMON,
 +     0,
 +     NOACTION},
-+    {{"Oemownerinfo Region Info - "},
++    {{"Oemowninfo Region Info - "},
 +     COMMON_FACTOR,
 +     BGR_WHITE,
 +     BGR_BLACK,
@@ -5068,7 +5068,7 @@
 +      }
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "Oemownerinfo Region Info - %a", StrTemp);
++                   "Oemowninfo Region Info - %a", StrTemp);
        break;
      }
  

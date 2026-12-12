@@ -47,7 +47,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 
 - VerifiedBoot 与 `devinfo` 只读回退：在 `LinuxLoaderLib.c` 与 `DeviceInfo.c` 中恢复对 `QCOM_VERIFIEDBOOT_PROTOCOL` 的 `VBIsDeviceSecure` 与 `VBRwDeviceState (READ_CONFIG)` 调用；当协议调用失败或 magic 校验不匹配时，只读回退解析 GPT `devinfo` 分区（初始化阶段严格只读，绝不触发 `WRITE_CONFIG`）。
 - USB Gadget 描述符：`UsbDescriptors.c` 已切换至联想原厂 / 标准 Android Fastboot USB VID/PID `0x18D1:0xD00D`（厂商 / 产品 / 接口字符串为 `Google` / `Android` / `fastboot`），在 Windows 设备管理器中枚举为标准 `Android Bootloader Interface`。
-- 联想 `oemowninfo` 动态读取、Fastboot 暴露与内核参数对齐：`Board.h` / `Board.c`、`FastbootCmds.c`、`FastbootMenu.c` 与 `UpdateCmdLine.c` 支持从 GPT `oemowninfo` 分区只读解析联想扩展信息，保留原始大写 GSN 作为 `serialno` 与 USB `iSerialNumber`，在 Fastboot 中暴露 `getvar gserialno` / `pserialno` / `build.display.id` / `modelname` / `oemowninfo-region`、Fastboot UI 的 `PSerialno -` 与 `Oemownerinfo Region Info -` 显示行以及只读命令 `fastboot oem oemowninfo-get <field>`（支持全部 13 个原厂字段；当 `oemowninfo` 不可用时自动回退至备用序列号逻辑）。在引导 Android 内核时，`UpdateCmdLine.c` 按原厂 ABL 顺序与格式额外注入 `androidboot.lenovo.psn=`、`androidboot.lenovo.gsn=`、`androidboot.lenovo.wifiaddr=`（`+0x0126` 处 6 字节正序格式化为 `xx:xx:xx:xx:xx:xx`）、`androidboot.lenovo.btaddr=`（`+0x0105` 处 6 字节逆序格式化为 `xx:xx:xx:xx:xx:xx`）与 `androidboot.countrycode=`（`+0x00E4`），在 BootImg v4+ 下写入 bootconfig 并在开启 StockABL 透传时自动去重合并。
+- 联想 `oemowninfo` 动态读取、Fastboot 暴露与内核参数对齐：`Board.h` / `Board.c`、`FastbootCmds.c`、`FastbootMenu.c` 与 `UpdateCmdLine.c` 支持从 GPT `oemowninfo` 分区只读解析联想扩展信息，保留原始大写 GSN 作为 `serialno` 与 USB `iSerialNumber`，在 Fastboot 中暴露 `getvar gserialno` / `pserialno` / `build.display.id` / `modelname` / `oemowninfo-region`、Fastboot UI 的 `PSerialno -` 与 `Oemowninfo Region Info -` 显示行以及只读命令 `fastboot oem oemowninfo-get <field>`（支持全部 13 个原厂字段；当 `oemowninfo` 不可用时自动回退至备用序列号逻辑）。在引导 Android 内核时，`UpdateCmdLine.c` 按原厂 ABL 顺序与格式额外注入 `androidboot.lenovo.psn=`、`androidboot.lenovo.gsn=`、`androidboot.lenovo.wifiaddr=`（`+0x0126` 处 6 字节正序格式化为 `xx:xx:xx:xx:xx:xx`）、`androidboot.lenovo.btaddr=`（`+0x0105` 处 6 字节逆序格式化为 `xx:xx:xx:xx:xx:xx`）与 `androidboot.countrycode=`（`+0x00E4`），在 BootImg v4+ 下写入 bootconfig 并在开启 StockABL 透传时自动去重合并。
 
 ## 扩展 `DeviceInfo` 布局、地区锁与 Fastboot 菜单地区显示
 
@@ -84,7 +84,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 - 若字段首字节为 `0x00`/`0xFF` 但后续包含非空白残余，或存在不可打印 ASCII 字符（`< 0x20` 或 `> 0x7E`），返回 `EFI_COMPROMISED_DATA`。
 - 成功读取有效 ASCII 字符串则返回 `EFI_SUCCESS`。
 
-### Fastboot 屏幕 `RPMB Region Info` 与 `Oemownerinfo Region Info` 显示规则
+### Fastboot 屏幕 `RPMB Region Info` 与 `Oemowninfo Region Info` 显示规则
 
 `FastbootMenu.c` 在 `mFastbootCommonMsgInfo[]` 末尾追加了两行只读信息展示（格式 `<Key> - <value>`），对应变量同步通过 Fastboot `getvar` 发布（命令详见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)）：
 
@@ -92,7 +92,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
   - 返回 `EFI_NOT_FOUND`（RPMB 正常可用，但未检测到地区锁信息）：打印错误日志 `"No region lock info detected in RPMB, this is abnormal!"`，屏幕显示 `unknown`。
   - 返回其他错误（`EFI_NOT_READY` 表示 `DevInfoSource != rpmb`，`EFI_COMPROMISED_DATA` 表示魔数损坏、版本 `>= 2` 或非 3 字码）：信息不具备诊断意义，屏幕统一显示 `unavailable` 以与 `unknown` 区分。
   - 返回 `EFI_SUCCESS`：屏幕显示解析出的三字码（例如 `PRC`、`ROW`）。
-- `Oemownerinfo Region Info - <value>`：调用 `BoardReadLenovoCountryCode()`：
+- `Oemowninfo Region Info - <value>`：调用 `BoardReadLenovoCountryCode()`：
   - 返回 `EFI_NOT_FOUND`（标志位为空，如全 `\0` 或全 `0xFF`）：屏幕显示 `unknown`。
   - 返回其他错误（如找不到分区、读盘失败、字段损坏）或输出字符串为空：屏幕显示 `unavailable`。
   - 返回 `EFI_SUCCESS`：屏幕显示正常解析的 `countrycode` 字符串（例如 `CNXX`）。
