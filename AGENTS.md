@@ -22,28 +22,36 @@
 
 2. **WSL2 编译构建**
    - 日常开发修改可启用增量编译以缩短耗时（保留 WSL2 ext4 中的 `Build/PakalaPkg` 与 `BootShim.bin`）：
+
      ```bash
      wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=0 bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build_pakala.sh
      ```
+
    - 阶段性完整交付或修改核心头文件 / `.dsc` / `.fdf` 后，建议执行全量干净编译：
+
      ```bash
      wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=1 bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build_pakala.sh
      ```
+
    - 仅交付 BootImg **v4** 格式镜像：`output/uefi_tb522_nosb_v4.img`（及伴随产物 `output/SM8750_EFI_TB522_NOSB.fd`）。
 
 3. **自动化校验（必做）**
    - 每次构建完成后，必须运行校验脚本并确认输出 `ALL VERIFICATION CHECKS PASSED.`：
+
      ```powershell
      python f:\AgentTempWorkzone\self_compiled_edkii_bootloader\scripts\verify_rebuilt_images.py
      ```
+
    - 若新增/调整关键驱动补丁或行为，需同步补充 `scripts/verify_rebuilt_images.py` 的断言。
 
 4. **Windows Git 本地提交规范（默认不要推送）**
    - 统一在 Windows 仓库根目录 `f:\AgentTempWorkzone\self_compiled_edkii_bootloader` 使用 Windows `git` 执行状态检查与提交，不要在 WSL2 中单独初始化或篡改 `.git` 状态：
+
      ```powershell
      git status --short
      git add -A
      git commit -m "<type>(<scope>): <summary>"
      ```
+
    - 提交前务必确认 `git status --short` 中**不包含** `TB522_Readback_+2/`、`ramdump_900e/`、`extracted_*`、`unpacked_*`、`output/` 或 `uefi_app.img`。
    - **不要推送（`git push`）或发布 Release**，除非用户明确指令要求推送（仓库为私有状态且未明确授权前仅保留本地提交）。

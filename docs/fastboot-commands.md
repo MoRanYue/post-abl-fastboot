@@ -1,0 +1,65 @@
+# Fastboot 扩展命令与安全门控
+
+[返回 README](../README.md)
+
+本文档介绍在 `FastbootLib` 与 `FastbootCmds` 中实现的物理分区导出命令、当次启动易失性危险命令门控开关以及其他扩展 Fastboot 命令。
+
+## `fastboot fetch`（物理 GPT 分区导出）
+
+在 `FastbootLib` 中实现了标准 `fetch:<partition>[:<offset>[:<size>]]` 协议命令，并同步修复了长命令（256 字节）、长分区名 `partition-size:` 查询与 USB 断连状态机复位问题：
+
+- 报告上限：`max-fetch-size` 对外报告为 `0x30000000`（768 MiB）。
+- 流式传输：内部复用 16 MiB `gTxBuffer`，按 4 MiB 分块流式读盘发送。
+- 适用范围：可导出 UFS 上的任意物理 GPT 分区；不支持直接单独导出 `super` 内部的动态逻辑分区（`system_a` 等逻辑分区需在 `fastbootd` 下拉取，或整盘拉取 `super` 后自行解包）。
+
+使用示例：
+
+```powershell
+fastboot getvar max-fetch-size
+fastboot fetch logfs logfs.img
+fastboot fetch boot_a boot_a.img
+```
+
+## `fastboot oem allow-dangerous-commands <0|1>`（当次启动易失绕过开关）
+
+用于临时允许锁定状态下被禁止的命令，如果 `VBRwStateApp` / VerifiedBoot 读到的解锁状态有误，则这一功能将变得很有效。该开关仅保存在易失内存中，重启后自动失效。
+
+> [!WARNING]
+> 如果你设法在锁定 Bootloader 的设备上执行危险命令，可能得到无法预知的结果，**在锁定状态下误刷或擦除关键分区可能导致设备永久变砖且无法恢复**。
+>
+> 你已经被警告过了。
+
+用法与状态查询：
+
+```powershell
+fastboot oem allow-dangerous-commands 1   # 开启当次启动绕过（返回 allow-dangerous-commands: 1 (volatile)）
+fastboot oem allow-dangerous-commands 0   # 关闭绕过（返回 allow-dangerous-commands: 0）
+fastboot oem allow-dangerous-commands     # 查询当前状态
+fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem device-info 中附带显示）
+```
+
+开启后允许在锁定状态下临时执行：
+
+- `fetch:`
+- `flash:`
+- `erase:`
+- `set_active`
+- `boot`
+- `snapshot-update cancel`
+
+刻意保持真实状态不变的项目：
+
+- `getvar:unlocked`
+- `oem device-info` 中的 `Device unlocked` / `Device critical unlocked` 行
+- `flashing unlock` / `lock` / `unlock_critical` / `lock_critical` 仍校验真实状态，避免误触发状态修改或擦除操作
+
+## 其他扩展与常用命令速查
+
+| 命令 | 说明 |
+| --- | --- |
+| `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
+| `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
+| `fastboot continue` | 退出当前 Fastboot 菜单并继续引导默认启动目标 |
+| `fastboot getvar gsn` | 读取从 `oemowninfo` 解析的设备 GSN |
+| `fastboot getvar psn` | 读取从 `oemowninfo` 解析的设备 PSN |
+| `fastboot getvar serialno` | 读取用于 Fastboot 与 USB `iSerialNumber` 的序列号（优先大写 GSN） |
