@@ -461,6 +461,8 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     DEBUG ((EFI_D_ERROR, "Error finding board information (non-fatal): %r\n", Status));
   }
 
+  CaptureStockAblHandoff ();
+
   DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u, SilentBoot:%u\n",
           KeyPressed, BootReason, SilentBootMode));
   DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",

@@ -225,20 +225,27 @@ EFI_STATUS ShutdownUefiBootServices (VOID)
 #ifdef DISABLE_KERNEL_PROTOCOL
 EFI_STATUS PreparePlatformHardware (VOID)
 {
+  volatile UINTN StackMarker = 0;
+
   ArmDisableBranchPrediction ();
 
   /* ArmDisableAllExceptions */
   ArmDisableInterrupts ();
   ArmDisableAsynchronousAbort ();
 
-  WriteBackInvalidateDataCache ();
-  WriteBackDataCache ();
-  InvalidateInstructionCache ();
+  WriteBackInvalidateDataCacheRange (
+    (VOID *)(((UINTN)&StackMarker - 0x4000U) & ~(UINTN)0xFFFU),
+    0x10000U);
+  ArmInvalidateInstructionCache ();
+  ArmDataSynchronizationBarrier ();
 
   ArmDisableDataCache ();
   ArmDisableInstructionCache ();
   ArmDisableMmu ();
   ArmInvalidateTlb ();
+  ArmInvalidateInstructionCache ();
+  ArmDataSynchronizationBarrier ();
+  ArmInstructionSynchronizationBarrier ();
   return EFI_SUCCESS;
 }
 #else
@@ -247,14 +254,22 @@ EFI_STATUS PreparePlatformHardware (EFI_KERNEL_PROTOCOL *KernIntf,
     UINTN RamdiskSizeActual, VOID *DeviceTreeLoadAddr,
     UINTN DeviceTreeSizeActual, VOID *CallerStackCurrent, UINTN CallerStackBase)
 {
-  Thread *ThreadNum;
-  VOID *StackBase;
-  VOID **StackCurrent;
+  Thread *ThreadNum = NULL;
+  VOID *StackBase = NULL;
+  VOID **StackCurrent = NULL;
+  BOOLEAN HasThreadStack = FALSE;
+  volatile UINTN StackMarker = 0;
+  UINTN LocalSp = (UINTN)&StackMarker;
 
-  if (KernIntf->Version >= EFI_KERNEL_PROTOCOL_VERSION) {
+  if (KernIntf != NULL &&
+      KernIntf->Version >= EFI_KERNEL_PROTOCOL_VERSION &&
+      KernIntf->Thread != NULL) {
     ThreadNum = KernIntf->Thread->GetCurrentThread ();
-    StackCurrent = KernIntf->Thread->ThreadGetUnsafeSPCurrent (ThreadNum);
-    StackBase = KernIntf->Thread->ThreadGetUnsafeSPBase (ThreadNum);
+    if (ThreadNum != NULL) {
+      StackCurrent = KernIntf->Thread->ThreadGetUnsafeSPCurrent (ThreadNum);
+      StackBase = KernIntf->Thread->ThreadGetUnsafeSPBase (ThreadNum);
+      HasThreadStack = (StackCurrent != NULL && (UINTN)StackBase > (UINTN)StackCurrent);
+    }
   }
 
   ArmDisableBranchPrediction ();
@@ -264,23 +279,42 @@ EFI_STATUS PreparePlatformHardware (EFI_KERNEL_PROTOCOL *KernIntf,
   ArmDisableAsynchronousAbort ();
 
   // Clean, invalidate, disable data cache
-  WriteBackInvalidateDataCacheRange (KernelLoadAddr, KernelSizeActual);
-  WriteBackInvalidateDataCacheRange (RamdiskLoadAddr, RamdiskSizeActual);
-  WriteBackInvalidateDataCacheRange (DeviceTreeLoadAddr, DeviceTreeSizeActual);
-  if (KernIntf->Version >= EFI_KERNEL_PROTOCOL_VERSION) {
+  if (KernelLoadAddr != NULL && KernelSizeActual > 0) {
+    WriteBackInvalidateDataCacheRange (KernelLoadAddr, KernelSizeActual);
+  }
+  if (RamdiskLoadAddr != NULL && RamdiskSizeActual > 0) {
+    WriteBackInvalidateDataCacheRange (RamdiskLoadAddr, RamdiskSizeActual);
+  }
+  if (DeviceTreeLoadAddr != NULL && DeviceTreeSizeActual > 0) {
+    WriteBackInvalidateDataCacheRange (DeviceTreeLoadAddr, DeviceTreeSizeActual);
+  }
+  if (HasThreadStack) {
     WriteBackInvalidateDataCacheRange ((VOID *)StackCurrent,
                   (UINTN)StackBase - (UINTN)StackCurrent);
+  }
+
+  ArmInvalidateInstructionCache ();
+
+  if (CallerStackCurrent != NULL && CallerStackBase > (UINTN)CallerStackCurrent) {
     WriteBackInvalidateDataCacheRange (CallerStackCurrent,
                   CallerStackBase - (UINTN)CallerStackCurrent);
   }
+  if (CallerStackCurrent == NULL ||
+      LocalSp < (UINTN)CallerStackCurrent ||
+      LocalSp >= CallerStackBase) {
+    WriteBackInvalidateDataCacheRange (
+      (VOID *)((LocalSp - 0x4000U) & ~(UINTN)0xFFFU),
+      0x10000U);
+  }
 
-  WriteBackDataCache ();
-  InvalidateInstructionCache ();
-
+  ArmDataSynchronizationBarrier ();
   ArmDisableDataCache ();
   ArmDisableInstructionCache ();
   ArmDisableMmu ();
   ArmInvalidateTlb ();
+  ArmInvalidateInstructionCache ();
+  ArmDataSynchronizationBarrier ();
+  ArmInstructionSynchronizationBarrier ();
   return EFI_SUCCESS;
 }
 #endif

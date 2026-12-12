@@ -80,6 +80,10 @@
 #include "AutoGen.h"
 #include "BootImage.h"
 #include "BootLinux.h"
+#include <Library/ArmLib.h>
+#include <Library/CacheMaintenanceLib.h>
+#include <Library/HobLib.h>
+#include <Library/MemoryMapHelperLib.h>
 #include "BootStats.h"
 #include "UpdateDeviceTree.h"
 #include "Board.h"
@@ -102,6 +106,458 @@ STATIC BOOLEAN RecoveryHasNoKernel = FALSE;
 RamPartitionEntry UpdatedRamPartitions[NUM_NOMAP_REGIONS];
 UINT32 NumUpdPartitions;
 BOOLEAN UpdRamPartitionsAvail = FALSE;
+
+STATIC BOOLEAN mStockAblProbed = FALSE;
+STATIC UINT64 mStockAblFdtAddr = 0;
+STATIC CHAR8 *mStockAblCmdLine = NULL;
+STATIC CHAR8 *mStockAblBootConfig = NULL;
+STATIC UINT32 mStockAblBootConfigLen = 0;
+STATIC VOID *mStockAblFdtBlob = NULL;
+STATIC UINT32 mStockAblFdtSize = 0;
+STATIC UINT32 mStockAblInitrdPropLen = 8;
+
+STATIC CONST CHAR8 *mPakalaRamoopsArgs =
+    " ramoops.mem_address=0xf3000000 ramoops.mem_size=0x100000"
+    " ramoops.console_size=0x40000 ramoops.record_size=0x20000"
+    " ramoops.pmsg_size=0x0 ramoops.ftrace_size=0x0 ramoops.dump_oops=1";
+
+STATIC BOOLEAN
+IsRangeInMappedArea (
+  IN UINT64 Addr,
+  IN UINT64 Len
+  )
+{
+  CONST CHAR8 *CONST Areas[] = { "Kernel", "DXE Heap", "RSRV0" };
+  ARM_MEMORY_REGION_DESCRIPTOR_EX Region;
+  UINT64 End;
+  UINTN Idx;
+
+  if (Addr == 0 || Len == 0) {
+    return FALSE;
+  }
+  End = Addr + Len;
+  if (End < Addr) {
+    return FALSE;
+  }
+
+  for (Idx = 0; Idx < ARRAY_SIZE (Areas); Idx++) {
+    if (!EFI_ERROR (LocateMemoryMapAreaByName ((CHAR8 *)Areas[Idx], &Region)) &&
+        Region.Length > 0 &&
+        Addr >= Region.Address &&
+        End <= (Region.Address + Region.Length)) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC VOID
+DebugPrintLongString (
+  IN CONST CHAR8 *Prefix,
+  IN CONST CHAR8 *Str
+  )
+{
+  UINTN Len;
+  UINTN Offset = 0;
+  UINT32 ChunkIdx = 0;
+  CHAR8 Chunk[161];
+
+  if (Prefix == NULL || Str == NULL) {
+    return;
+  }
+
+  Len = AsciiStrLen (Str);
+  if (Len == 0) {
+    DEBUG ((EFI_D_WARN, "%a[0]: <empty>\n", Prefix));
+    return;
+  }
+
+  while (Offset < Len) {
+    UINTN CopyLen = Len - Offset;
+    if (CopyLen > 160) {
+      CopyLen = 160;
+    }
+    CopyMem (Chunk, Str + Offset, CopyLen);
+    Chunk[CopyLen] = '\0';
+    DEBUG ((EFI_D_WARN, "%a[%u]: %a\n", Prefix, ChunkIdx, Chunk));
+    Offset += CopyLen;
+    ChunkIdx++;
+  }
+}
+
+STATIC BOOLEAN
+ReadFdtAddressProp (
+  IN  CONST VOID *Fdt,
+  IN  INT32 NodeOffset,
+  IN  CONST CHAR8 *PropName,
+  OUT UINT64 *OutAddr
+  )
+{
+  CONST VOID *Prop;
+  INT32 PropLen = 0;
+
+  if (Fdt == NULL || PropName == NULL || OutAddr == NULL) {
+    return FALSE;
+  }
+
+  Prop = fdt_getprop (Fdt, NodeOffset, PropName, &PropLen);
+  if (Prop == NULL) {
+    return FALSE;
+  }
+
+  if (PropLen == sizeof (UINT32)) {
+    UINT32 Val32 = 0;
+    CopyMem (&Val32, Prop, sizeof (Val32));
+    *OutAddr = (UINT64)fdt32_to_cpu (Val32);
+    return TRUE;
+  }
+
+  if (PropLen == sizeof (UINT64)) {
+    UINT64 Val64 = 0;
+    CopyMem (&Val64, Prop, sizeof (Val64));
+    *OutAddr = fdt64_to_cpu (Val64);
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+VOID
+CaptureStockAblHandoff (
+  VOID
+  )
+{
+  EFI_HOB_GUID_TYPE *GuidHob;
+  UINT64 FdtAddr = 0;
+  CONST VOID *Fdt;
+  UINT32 TotalSize;
+  INT32 ChosenOff;
+  CONST CHAR8 *BootArgsProp;
+  INT32 BootArgsLen = 0;
+  UINT64 InitrdStart = 0;
+  UINT64 InitrdEnd = 0;
+
+  if (mStockAblProbed) {
+    return;
+  }
+  mStockAblProbed = TRUE;
+
+  GuidHob = GetFirstGuidHob (&gPakalaAblFdtHobGuid);
+  if (GuidHob == NULL || GET_GUID_HOB_DATA_SIZE (GuidHob) < sizeof (UINT64)) {
+    DEBUG ((EFI_D_WARN, "StockABL: FDT HOB not found\n"));
+    return;
+  }
+
+  CopyMem (&FdtAddr, GET_GUID_HOB_DATA (GuidHob), sizeof (FdtAddr));
+  if ((FdtAddr & 0x7ULL) != 0 || !IsRangeInMappedArea (FdtAddr, 40)) {
+    DEBUG ((EFI_D_WARN, "StockABL: invalid or unmapped FDT addr=0x%llx\n", FdtAddr));
+    return;
+  }
+
+  Fdt = (CONST VOID *)(UINTN)FdtAddr;
+  if (fdt_magic (Fdt) != FDT_MAGIC) {
+    DEBUG ((EFI_D_WARN, "StockABL: bad FDT magic at 0x%llx (0x%08x)\n",
+            FdtAddr, fdt_magic (Fdt)));
+    return;
+  }
+
+  TotalSize = fdt_totalsize (Fdt);
+  if (TotalSize < 40 || TotalSize > 0x00400000U ||
+      !IsRangeInMappedArea (FdtAddr, (UINT64)TotalSize)) {
+    DEBUG ((EFI_D_WARN, "StockABL: invalid FDT size=0x%x at 0x%llx\n",
+            TotalSize, FdtAddr));
+    return;
+  }
+
+  mStockAblFdtAddr = FdtAddr;
+  if (mStockAblFdtBlob == NULL && TotalSize < DT_SIZE_2MB) {
+    mStockAblFdtBlob = AllocatePool (TotalSize);
+    if (mStockAblFdtBlob != NULL) {
+      CopyMem (mStockAblFdtBlob, Fdt, TotalSize);
+      mStockAblFdtSize = TotalSize;
+    }
+  }
+
+  ChosenOff = fdt_path_offset (Fdt, "/chosen");
+  if (ChosenOff < 0) {
+    DEBUG ((EFI_D_WARN, "StockABL: FDT=0x%llx size=0x%x missing /chosen (%d)\n",
+            FdtAddr, TotalSize, ChosenOff));
+    return;
+  }
+
+  {
+    INT32 InitrdPropLen = 0;
+    if (fdt_getprop (Fdt, ChosenOff, "linux,initrd-start", &InitrdPropLen) != NULL &&
+        (InitrdPropLen == 4 || InitrdPropLen == 8)) {
+      mStockAblInitrdPropLen = (UINT32)InitrdPropLen;
+    }
+  }
+
+  BootArgsProp = fdt_getprop (Fdt, ChosenOff, "bootargs", &BootArgsLen);
+  if (BootArgsProp != NULL && BootArgsLen > 0) {
+    UINTN CopyLen = (UINTN)BootArgsLen;
+    if (CopyLen > 8191U) {
+      CopyLen = 8191U;
+    }
+    mStockAblCmdLine = AllocateZeroPool (CopyLen + 1);
+    if (mStockAblCmdLine != NULL) {
+      CopyMem (mStockAblCmdLine, BootArgsProp, CopyLen);
+      mStockAblCmdLine[CopyLen] = '\0';
+      CopyLen = AsciiStrLen (mStockAblCmdLine);
+      while (CopyLen > 0 &&
+             (mStockAblCmdLine[CopyLen - 1] == ' ' ||
+              mStockAblCmdLine[CopyLen - 1] == '\t' ||
+              mStockAblCmdLine[CopyLen - 1] == '\r' ||
+              mStockAblCmdLine[CopyLen - 1] == '\n')) {
+        mStockAblCmdLine[CopyLen - 1] = '\0';
+        CopyLen--;
+      }
+    }
+  }
+
+  if (ReadFdtAddressProp (Fdt, ChosenOff, "linux,initrd-start", &InitrdStart) &&
+      ReadFdtAddressProp (Fdt, ChosenOff, "linux,initrd-end", &InitrdEnd) &&
+      InitrdEnd > InitrdStart &&
+      (InitrdEnd - InitrdStart) >= 20ULL &&
+      IsRangeInMappedArea (InitrdStart, InitrdEnd - InitrdStart)) {
+    CONST UINT8 *TrailerMagic = (CONST UINT8 *)(UINTN)(InitrdEnd - 12ULL);
+    if (CompareMem (TrailerMagic, "#BOOTCONFIG\n", 12) == 0) {
+      UINT32 BcSize = 0;
+      UINT32 BcCsum = 0;
+      CopyMem (&BcSize, (CONST VOID *)(UINTN)(InitrdEnd - 20ULL), sizeof (BcSize));
+      CopyMem (&BcCsum, (CONST VOID *)(UINTN)(InitrdEnd - 16ULL), sizeof (BcCsum));
+      if (BcSize > 0 &&
+          BcSize <= 65536U &&
+          (UINT64)BcSize <= (InitrdEnd - InitrdStart - 20ULL)) {
+        CONST UINT8 *BcData = (CONST UINT8 *)(UINTN)(InitrdEnd - 20ULL - (UINT64)BcSize);
+        UINT32 Sum = 0;
+        UINT32 Iter;
+        for (Iter = 0; Iter < BcSize; Iter++) {
+          Sum += BcData[Iter];
+        }
+        if (Sum == BcCsum) {
+          UINT32 ActualLen = BcSize;
+          while (ActualLen > 0 && BcData[ActualLen - 1] == '\0') {
+            ActualLen--;
+          }
+          if (ActualLen > 0) {
+            mStockAblBootConfig = AllocateZeroPool (ActualLen + 1);
+            if (mStockAblBootConfig != NULL) {
+              CopyMem (mStockAblBootConfig, BcData, ActualLen);
+              mStockAblBootConfig[ActualLen] = '\0';
+              mStockAblBootConfigLen = ActualLen;
+            }
+          }
+        } else {
+          DEBUG ((EFI_D_WARN,
+                  "StockABL: bootconfig csum mismatch (got=0x%x exp=0x%x)\n",
+                  Sum, BcCsum));
+        }
+      }
+    }
+  }
+
+  DEBUG ((EFI_D_WARN,
+          "StockABL: FDT=0x%llx size=0x%x cmdline=%uB initrd=[0x%llx..0x%llx) bootconfig=%uB snapshot=%uB initrd-prop=%uB\n",
+          FdtAddr,
+          TotalSize,
+          (UINT32)(mStockAblCmdLine != NULL ? AsciiStrLen (mStockAblCmdLine) : 0),
+          InitrdStart,
+          InitrdEnd,
+          mStockAblBootConfigLen,
+          mStockAblFdtSize,
+          mStockAblInitrdPropLen));
+
+  if (mStockAblCmdLine != NULL && mStockAblCmdLine[0] != '\0') {
+    DebugPrintLongString ("StockABL cmdline", mStockAblCmdLine);
+  }
+  if (mStockAblBootConfig != NULL && mStockAblBootConfigLen > 0) {
+    DebugPrintLongString ("StockABL bootconfig", mStockAblBootConfig);
+  }
+}
+
+CONST CHAR8 *
+GetStockAblCmdLine (
+  VOID
+  )
+{
+  return mStockAblCmdLine;
+}
+
+CONST CHAR8 *
+GetStockAblBootConfig (
+  OUT UINT32 *Len OPTIONAL
+  )
+{
+  if (Len != NULL) {
+    *Len = mStockAblBootConfigLen;
+  }
+  return mStockAblBootConfig;
+}
+
+UINT64
+GetStockAblFdtAddr (
+  VOID
+  )
+{
+  return mStockAblFdtAddr;
+}
+
+STATIC BOOLEAN
+CmdlineHasToken (
+  IN CONST CHAR8 *Cmdline,
+  IN CONST CHAR8 *Token,
+  IN UINTN TokenLen
+  )
+{
+  CONST CHAR8 *Ptr = Cmdline;
+
+  if (Cmdline == NULL || Token == NULL || TokenLen == 0) {
+    return FALSE;
+  }
+
+  while (*Ptr != '\0') {
+    CONST CHAR8 *WordStart;
+    UINTN WordLen;
+
+    while (*Ptr == ' ' || *Ptr == '\t' || *Ptr == '\r' || *Ptr == '\n') {
+      Ptr++;
+    }
+    if (*Ptr == '\0') {
+      break;
+    }
+
+    WordStart = Ptr;
+    while (*Ptr != '\0' && *Ptr != ' ' && *Ptr != '\t' && *Ptr != '\r' && *Ptr != '\n') {
+      Ptr++;
+    }
+    WordLen = (UINTN)(Ptr - WordStart);
+    if (WordLen == TokenLen && CompareMem (WordStart, Token, TokenLen) == 0) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC VOID
+AppendBootConfigLineIfUnique (
+  IN OUT CHAR8       *Dst,
+  IN     UINTN        DstMax,
+  IN OUT UINTN       *CurLen,
+  IN     CONST CHAR8 *Line,
+  IN     UINTN        LineLen,
+  IN     BOOLEAN      SkipForceNormalBoot
+  )
+{
+  UINTN Start = 0;
+  UINTN End = LineLen;
+  UINTN KeyLen = 0;
+  UINTN Pos = 0;
+
+  if (Dst == NULL || CurLen == NULL || Line == NULL || DstMax == 0) {
+    return;
+  }
+
+  while (Start < End &&
+         (Line[Start] == ' ' || Line[Start] == '\t' ||
+          Line[Start] == '\r' || Line[Start] == '\n')) {
+    Start++;
+  }
+  while (End > Start &&
+         (Line[End - 1] == ' ' || Line[End - 1] == '\t' ||
+          Line[End - 1] == '\r' || Line[End - 1] == '\n')) {
+    End--;
+  }
+  if (End <= Start || Line[Start] == '#') {
+    return;
+  }
+
+  Line += Start;
+  LineLen = End - Start;
+
+  while (KeyLen < LineLen && Line[KeyLen] != '=' && Line[KeyLen] != ':') {
+    KeyLen++;
+  }
+  if (KeyLen == 0 || KeyLen >= LineLen) {
+    return;
+  }
+  while (KeyLen > 0 && (Line[KeyLen - 1] == ' ' || Line[KeyLen - 1] == '\t')) {
+    KeyLen--;
+  }
+  if (KeyLen == 0) {
+    return;
+  }
+
+  if (SkipForceNormalBoot &&
+      KeyLen == AsciiStrLen ("androidboot.force_normal_boot") &&
+      CompareMem (Line, "androidboot.force_normal_boot", KeyLen) == 0) {
+    return;
+  }
+
+  while (Pos < *CurLen) {
+    UINTN LineEnd = Pos;
+    UINTN ExistKeyLen = 0;
+    while (LineEnd < *CurLen && Dst[LineEnd] != '\n') {
+      LineEnd++;
+    }
+    while (Pos + ExistKeyLen < LineEnd &&
+           Dst[Pos + ExistKeyLen] != '=' &&
+           Dst[Pos + ExistKeyLen] != ':') {
+      ExistKeyLen++;
+    }
+    while (ExistKeyLen > 0 &&
+           (Dst[Pos + ExistKeyLen - 1] == ' ' || Dst[Pos + ExistKeyLen - 1] == '\t')) {
+      ExistKeyLen--;
+    }
+    if (ExistKeyLen == KeyLen && CompareMem (Dst + Pos, Line, KeyLen) == 0) {
+      return;
+    }
+    Pos = (LineEnd < *CurLen) ? (LineEnd + 1) : *CurLen;
+  }
+
+  if (*CurLen + LineLen + 2 <= DstMax) {
+    CopyMem (Dst + *CurLen, Line, LineLen);
+    *CurLen += LineLen;
+    Dst[*CurLen] = '\n';
+    (*CurLen)++;
+    Dst[*CurLen] = '\0';
+  }
+}
+
+STATIC VOID
+AppendBootConfigBlob (
+  IN OUT CHAR8       *Dst,
+  IN     UINTN        DstMax,
+  IN OUT UINTN       *CurLen,
+  IN     CONST CHAR8 *Blob,
+  IN     UINTN        BlobLen,
+  IN     BOOLEAN      SkipForceNormalBoot
+  )
+{
+  UINTN Pos = 0;
+
+  if (Blob == NULL || BlobLen == 0) {
+    return;
+  }
+
+  while (Pos < BlobLen) {
+    UINTN End = Pos;
+    while (End < BlobLen && Blob[End] != '\n' && Blob[End] != '\0') {
+      End++;
+    }
+    if (End > Pos) {
+      AppendBootConfigLineIfUnique (Dst, DstMax, CurLen,
+                                    Blob + Pos, End - Pos,
+                                    SkipForceNormalBoot);
+    }
+    if (End < BlobLen && Blob[End] == '\0') {
+      break;
+    }
+    Pos = End + 1;
+  }
+}
 
 STATIC VOID
 SetLinuxBootCpu (UINT32 BootCpu)
@@ -173,6 +629,11 @@ QueryBootParams (UINT64 *KernelLoadAddr, UINT64 *KernelSizeReserved)
   EFI_STATUS Status;
   EFI_STATUS SizeStatus;
   UINTN DataSize = 0;
+  ARM_MEMORY_REGION_DESCRIPTOR_EX KernelMem;
+
+  if (KernelLoadAddr == NULL || KernelSizeReserved == NULL) {
+    return FALSE;
+  }
 
   DataSize = sizeof (*KernelLoadAddr);
   Status = gRT->GetVariable ((CHAR16 *)L"KernelBaseAddr", &gQcomTokenSpaceGuid,
@@ -182,8 +643,34 @@ QueryBootParams (UINT64 *KernelLoadAddr, UINT64 *KernelSizeReserved)
   SizeStatus = gRT->GetVariable ((CHAR16 *)L"KernelSize", &gQcomTokenSpaceGuid,
                               NULL, &DataSize, KernelSizeReserved);
 
-  return (Status == EFI_SUCCESS &&
-          SizeStatus == EFI_SUCCESS);
+  if (Status == EFI_SUCCESS && SizeStatus == EFI_SUCCESS) {
+    return TRUE;
+  }
+
+  Status = LocateMemoryMapAreaByName ("Kernel", &KernelMem);
+  if (!EFI_ERROR (Status) &&
+      KernelMem.Address != 0 &&
+      KernelMem.Length >= 0x04000000ULL) {
+    *KernelLoadAddr = KernelMem.Address;
+    *KernelSizeReserved = KernelMem.Length;
+    gRT->SetVariable ((CHAR16 *)L"KernelBaseAddr",
+                      &gQcomTokenSpaceGuid,
+                      (EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS),
+                      sizeof (*KernelLoadAddr),
+                      KernelLoadAddr);
+    gRT->SetVariable ((CHAR16 *)L"KernelSize",
+                      &gQcomTokenSpaceGuid,
+                      (EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS),
+                      sizeof (*KernelSizeReserved),
+                      KernelSizeReserved);
+    DEBUG ((EFI_D_WARN,
+            "QueryKernelMemoryRegion: using PlatformMemoryMap Kernel=0x%llx size=0x%llx\n",
+            (UINT64)KernelMem.Address,
+            (UINT64)KernelMem.Length));
+    return TRUE;
+  }
+
+  return FALSE;
 }
 
 #ifdef ENABLE_EARLY_SERVICES
@@ -319,13 +806,22 @@ UpdateBootParams (BootParamlist *BootParamlistPtr)
      and DT maximum supported size. This allows best possible utilization
      of buffer for kernel relocation and take care of dynamic change in size
      of ramdisk. Add pagesize as a buffer space */
-  BootParamlistPtr->RamdiskLoadAddr = (BootParamlistPtr->KernelEndAddr -
-                            (LOCAL_ROUND_TO_PAGE (
-                                          BootParamlistPtr->RamdiskSize +
-                                          BootParamlistPtr->VendorRamdiskSize +
-                                          BootParamlistPtr->RecoveryRamdiskSize,
-                             BootParamlistPtr->PageSize) +
-                             BootParamlistPtr->PageSize));
+  {
+    UINT64 ExtraBootconfigSpace = 0;
+    if (BootParamlistPtr->VendorBootconfigSize > 0 || mStockAblBootConfigLen > 0) {
+      ExtraBootconfigSpace = (UINT64)BootParamlistPtr->VendorBootconfigSize +
+                             (UINT64)mStockAblBootConfigLen +
+                             0x4000ULL;
+    }
+    BootParamlistPtr->RamdiskLoadAddr = (BootParamlistPtr->KernelEndAddr -
+                              (LOCAL_ROUND_TO_PAGE (
+                                            BootParamlistPtr->RamdiskSize +
+                                            BootParamlistPtr->VendorRamdiskSize +
+                                            BootParamlistPtr->RecoveryRamdiskSize +
+                                            (UINT32)ExtraBootconfigSpace,
+                               BootParamlistPtr->PageSize) +
+                               BootParamlistPtr->PageSize));
+  }
   BootParamlistPtr->DeviceTreeLoadAddr = (BootParamlistPtr->RamdiskLoadAddr -
                                           (DT_SIZE_2MB +
                                           BootParamlistPtr->PageSize));
@@ -1202,6 +1698,8 @@ AddPakalaRamoopsReservedMemory (IN VOID *Fdt)
   INT32 Ret;
   INT32 ResvOff;
   INT32 NodeOff;
+  INT32 SubOff;
+  BOOLEAN Covered = FALSE;
   UINT64 Reg[2];
 
   if (Fdt == NULL) {
@@ -1224,6 +1722,39 @@ AddPakalaRamoopsReservedMemory (IN VOID *Fdt)
     fdt_setprop_u32 (Fdt, ResvOff, "#address-cells", 2);
     fdt_setprop_u32 (Fdt, ResvOff, "#size-cells", 2);
     fdt_setprop (Fdt, ResvOff, "ranges", NULL, 0);
+  }
+
+  for (SubOff = fdt_first_subnode (Fdt, ResvOff);
+       SubOff >= 0;
+       SubOff = fdt_next_subnode (Fdt, SubOff)) {
+    INT32 RegLen = 0;
+    CONST VOID *RegProp = fdt_getprop (Fdt, SubOff, "reg", &RegLen);
+    if (RegProp != NULL && RegLen >= 16) {
+      UINT64 RawBase = 0;
+      UINT64 RawSize = 0;
+      UINT64 Base;
+      UINT64 Size;
+      UINT64 End;
+      CopyMem (&RawBase, RegProp, sizeof (RawBase));
+      CopyMem (&RawSize, (CONST UINT8 *)RegProp + 8, sizeof (RawSize));
+      Base = fdt64_to_cpu (RawBase);
+      Size = fdt64_to_cpu (RawSize);
+      End = Base + Size;
+      if (Size > 0 && End > Base &&
+          Base < 0xF3200000ULL && End > 0xF3000000ULL) {
+        CONST CHAR8 *SubName = fdt_get_name (Fdt, SubOff, NULL);
+        DEBUG ((EFI_D_WARN,
+                "BootLinux: reserved-memory overlap existing=%a [0x%llx..0x%llx)\n",
+                SubName != NULL ? SubName : "<noname>", Base, End));
+        if (Base <= 0xF3000000ULL && End >= 0xF3200000ULL) {
+          Covered = TRUE;
+        }
+      }
+    }
+  }
+
+  if (Covered) {
+    goto PackOut;
   }
 
   NodeOff = fdt_path_offset (Fdt, "/reserved-memory/pakala_ramoops@f3000000");
@@ -1249,6 +1780,73 @@ AddPakalaRamoopsReservedMemory (IN VOID *Fdt)
 
 PackOut:
   fdt_pack (Fdt);
+}
+
+STATIC EFI_STATUS
+ApplyStockAblFdt (
+  IN VOID        *TargetFdt,
+  IN CONST CHAR8 *CmdLine,
+  IN UINT64       RamdiskStart,
+  IN UINT32       RamdiskSize
+  )
+{
+  INT32 Ret;
+  INT32 ChosenOff;
+  UINT64 RamdiskEnd = RamdiskStart + (UINT64)RamdiskSize;
+
+  if (mStockAblFdtBlob == NULL || mStockAblFdtSize == 0 ||
+      mStockAblFdtSize >= DT_SIZE_2MB || TargetFdt == NULL) {
+    return EFI_NOT_FOUND;
+  }
+
+  CopyMem (TargetFdt, mStockAblFdtBlob, mStockAblFdtSize);
+  Ret = fdt_open_into (TargetFdt, TargetFdt, DT_SIZE_2MB);
+  if (Ret != 0) {
+    DEBUG ((EFI_D_ERROR, "BootLinux: StockABL fdt_open_into failed: %d\n", Ret));
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  ChosenOff = fdt_path_offset (TargetFdt, "/chosen");
+  if (ChosenOff < 0) {
+    DEBUG ((EFI_D_ERROR, "BootLinux: StockABL FDT missing /chosen: %d\n", ChosenOff));
+    return EFI_NOT_FOUND;
+  }
+
+  if (CmdLine != NULL) {
+    Ret = fdt_setprop_string (TargetFdt, ChosenOff, "bootargs", CmdLine);
+    if (Ret != 0) {
+      DEBUG ((EFI_D_ERROR, "BootLinux: StockABL set bootargs failed: %d\n", Ret));
+      return EFI_DEVICE_ERROR;
+    }
+  }
+
+  if (mStockAblInitrdPropLen == 4 && RamdiskEnd <= 0xFFFFFFFFULL) {
+    Ret = fdt_setprop_u32 (TargetFdt, ChosenOff, "linux,initrd-start", (UINT32)RamdiskStart);
+    if (Ret == 0) {
+      Ret = fdt_setprop_u32 (TargetFdt, ChosenOff, "linux,initrd-end", (UINT32)RamdiskEnd);
+    }
+  } else {
+    UINT64 BeStart = cpu_to_fdt64 (RamdiskStart);
+    UINT64 BeEnd   = cpu_to_fdt64 (RamdiskEnd);
+    Ret = fdt_setprop (TargetFdt, ChosenOff, "linux,initrd-start", &BeStart, sizeof (BeStart));
+    if (Ret == 0) {
+      Ret = fdt_setprop (TargetFdt, ChosenOff, "linux,initrd-end", &BeEnd, sizeof (BeEnd));
+    }
+  }
+  if (Ret != 0) {
+    DEBUG ((EFI_D_ERROR, "BootLinux: StockABL set initrd failed: %d\n", Ret));
+    return EFI_DEVICE_ERROR;
+  }
+
+  fdt_pack (TargetFdt);
+  DEBUG ((EFI_D_WARN,
+          "BootLinux: using StockABL FDT (orig=0x%x -> new=0x%x, initrd=[0x%llx..0x%llx) w=%u)\n",
+          mStockAblFdtSize,
+          fdt_totalsize (TargetFdt),
+          RamdiskStart,
+          RamdiskEnd,
+          mStockAblInitrdPropLen));
+  return EFI_SUCCESS;
 }
 
 STATIC EFI_STATUS
@@ -1406,20 +2004,86 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
         VDtbSizePageAligned+
         VRamdiskTablesizePageAligned);
 
-    /*Copy the static bootconfig params to mem*/
-    gBS->CopyMem ((CHAR8 *)RamdiskLoadAddr,
-        BootconfigAddr,
-        BootParamlistPtr->VendorBootconfigSize);
+    if (mStockAblBootConfig != NULL && mStockAblBootConfigLen > 0) {
+      UINTN MaxMergedLen = (UINTN)BootParamlistPtr->VendorBootconfigSize +
+                           (UINTN)mStockAblBootConfigLen +
+                           (UINTN)BootParamlistPtr->FinalBootConfigLen +
+                           512U;
+      CHAR8 *MergedBc = AllocateZeroPool (MaxMergedLen);
+      UINTN MergedLen = 0;
 
-    /*Copy the Dynamic bootconfig params to mem*/
-    if (BootParamlistPtr->FinalBootConfig) {
-      End =  AddBootconfigParameters (BootParamlistPtr->FinalBootConfig,
-        BootParamlistPtr->FinalBootConfigLen, RamdiskLoadAddr,
-        BootParamlistPtr->VendorBootconfigSize);
+      if (MergedBc == NULL) {
+        DEBUG ((EFI_D_ERROR, "BootLinux: Failed to allocate MergedBc\n"));
+        return EFI_OUT_OF_RESOURCES;
+      }
+
+      AppendBootConfigBlob (MergedBc, MaxMergedLen, &MergedLen,
+                            (CONST CHAR8 *)BootconfigAddr,
+                            BootParamlistPtr->VendorBootconfigSize,
+                            Info->BootIntoRecovery);
+
+      if (Info->MultiSlotBoot) {
+        CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
+        CHAR8 SlotLine[64];
+        UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
+                               SlotSuffixAscii, MAX_SLOT_SUFFIX_SZ);
+        AsciiSPrint (SlotLine, sizeof (SlotLine),
+                     "androidboot.slot_suffix=%a", SlotSuffixAscii);
+        AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                      SlotLine, AsciiStrLen (SlotLine),
+                                      Info->BootIntoRecovery);
+      }
+
+      AppendBootConfigBlob (MergedBc, MaxMergedLen, &MergedLen,
+                            mStockAblBootConfig, mStockAblBootConfigLen,
+                            Info->BootIntoRecovery);
+
+      if (!Info->BootIntoRecovery) {
+        CONST CHAR8 *ForceNormal = "androidboot.force_normal_boot=1";
+        AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                      ForceNormal, AsciiStrLen (ForceNormal),
+                                      FALSE);
+      }
+
+      if (BootParamlistPtr->FinalBootConfig != NULL &&
+          BootParamlistPtr->FinalBootConfigLen > 0) {
+        AppendBootConfigBlob (MergedBc, MaxMergedLen, &MergedLen,
+                              BootParamlistPtr->FinalBootConfig,
+                              BootParamlistPtr->FinalBootConfigLen,
+                              Info->BootIntoRecovery);
+      }
+
+      if (MergedLen == 0) {
+        FreePool (MergedBc);
+        DEBUG ((EFI_D_ERROR, "BootLinux: MergedBc produced empty bootconfig\n"));
+        return EFI_BAD_BUFFER_SIZE;
+      }
+
+      gBS->CopyMem ((CHAR8 *)RamdiskLoadAddr, MergedBc, MergedLen);
+      ZeroMem ((VOID *)(RamdiskLoadAddr + MergedLen), 4);
+      End = AddBootConfigTrailer (RamdiskLoadAddr, (UINT32)MergedLen);
+      FreePool (MergedBc);
+
+      DEBUG ((EFI_D_WARN,
+              "BootLinux: using StockABL bootconfig (%uB -> trailer end +0x%llx)\n",
+              (UINT32)MergedLen,
+              (UINT64)(End ? (End - RamdiskLoadAddr) : 0)));
     } else {
-      End =  AddBootconfigParameters ("\n",
-        2, RamdiskLoadAddr,
-        BootParamlistPtr->VendorBootconfigSize);
+      /*Copy the static bootconfig params to mem*/
+      gBS->CopyMem ((CHAR8 *)RamdiskLoadAddr,
+          BootconfigAddr,
+          BootParamlistPtr->VendorBootconfigSize);
+
+      /*Copy the Dynamic bootconfig params to mem*/
+      if (BootParamlistPtr->FinalBootConfig) {
+        End =  AddBootconfigParameters (BootParamlistPtr->FinalBootConfig,
+          BootParamlistPtr->FinalBootConfigLen, RamdiskLoadAddr,
+          BootParamlistPtr->VendorBootconfigSize);
+      } else {
+        End =  AddBootconfigParameters ("\n",
+          2, RamdiskLoadAddr,
+          BootParamlistPtr->VendorBootconfigSize);
+      }
     }
 
     if (End == 0) {
@@ -1429,13 +2093,20 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
       TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
     }
   }
-  Status = UpdateDeviceTree ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr,
+  BootParamlistPtr->TotalRamdiskSize = TotalRamdiskSize;
+  Status = ApplyStockAblFdt ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr,
                              BootParamlistPtr->FinalCmdLine,
-                             (VOID *)RamdiskLoadAddrCopy, TotalRamdiskSize,
-                             BootParamlistPtr->BootingWith32BitKernel);
-  if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Device Tree update failed Status:%r\n", Status));
-    return Status;
+                             RamdiskLoadAddrCopy,
+                             TotalRamdiskSize);
+  if (EFI_ERROR (Status)) {
+    Status = UpdateDeviceTree ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr,
+                               BootParamlistPtr->FinalCmdLine,
+                               (VOID *)RamdiskLoadAddrCopy, TotalRamdiskSize,
+                               BootParamlistPtr->BootingWith32BitKernel);
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "Device Tree update failed Status:%r\n", Status));
+      return Status;
+    }
   }
 
   AddPakalaRamoopsReservedMemory ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
@@ -1609,6 +2280,54 @@ UpdateBootParamsSizeAndCmdLine (BootInfo *Info, BootParamlist *BootParamlistPtr)
   return EFI_SUCCESS;
 }
 
+STATIC VOID
+JumpToKernel64 (
+  IN UINT64 KernelEntry,
+  IN UINT64 DtbAddr
+  )
+{
+  register UINT64 EntryReg __asm__ ("x19") = KernelEntry;
+  register UINT64 DtbReg   __asm__ ("x20") = DtbAddr;
+
+  __asm__ __volatile__ (
+    "mrs   x0, CurrentEL\n"
+    "lsr   x0, x0, #2\n"
+    "cmp   x0, #2\n"
+    "b.eq  2f\n"
+    "mrs   x1, sctlr_el1\n"
+    "mov   x2, #0x1005\n"
+    "bic   x1, x1, x2\n"
+    "msr   sctlr_el1, x1\n"
+    "dsb   sy\n"
+    "isb\n"
+    "tlbi  vmalle1\n"
+    "b     3f\n"
+    "2:\n"
+    "mrs   x1, sctlr_el2\n"
+    "mov   x2, #0x1005\n"
+    "bic   x1, x1, x2\n"
+    "msr   sctlr_el2, x1\n"
+    "dsb   sy\n"
+    "isb\n"
+    "tlbi  alle2\n"
+    "3:\n"
+    "ic    iallu\n"
+    "dsb   sy\n"
+    "isb\n"
+    "mov   x0, %1\n"
+    "mov   x1, xzr\n"
+    "mov   x2, xzr\n"
+    "mov   x3, xzr\n"
+    "br    %0\n"
+    :
+    : "r" (EntryReg), "r" (DtbReg)
+    : "x0", "x1", "x2", "x3", "cc", "memory"
+  );
+
+  for (;;) {
+  }
+}
+
 EFI_STATUS
 BootLinux (BootInfo *Info)
 {
@@ -1634,9 +2353,9 @@ BootLinux (BootInfo *Info)
 
 #ifndef DISABLE_KERNEL_PROTOCOL
   UINT64 KernelSizeReserved = 0;
-  UINTN DataSize;
+  UINT64 DummyKernelBase = 0;
   EFI_KERNEL_PROTOCOL *KernIntf = NULL;
-  Thread *ThreadNum;
+  Thread *ThreadNum = NULL;
   VOID *StackBase = NULL;
   VOID **StackCurrent = NULL;
 #endif
@@ -1840,6 +2559,15 @@ BootLinux (BootInfo *Info)
   if (Status != EFI_SUCCESS) {
     return Status;
   }
+  DEBUG ((EFI_D_WARN,
+          "BootLinux: PreLoad Base=0x%llx Kernel=0x%llx..0x%llx Ramdisk=0x%llx DT=0x%llx\n",
+          (UINT64)BootParamlistPtr.BaseMemory,
+          (UINT64)BootParamlistPtr.KernelLoadAddr,
+          (UINT64)BootParamlistPtr.KernelEndAddr,
+          (UINT64)BootParamlistPtr.RamdiskLoadAddr,
+          (UINT64)BootParamlistPtr.DeviceTreeLoadAddr));
+  FlushMuRingLogToLogFs ("boot-linux-addr");
+
   SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
   Status = GZipPkgCheck (&BootParamlistPtr);
   if (Status != EFI_SUCCESS) {
@@ -1950,6 +2678,78 @@ BootLinux (BootInfo *Info)
     return Status;
   }
 
+  if (mStockAblCmdLine != NULL && mStockAblCmdLine[0] != '\0') {
+    CHAR8 BootHdrCmdLine[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE + 1];
+    UINTN StockLen = AsciiStrLen (mStockAblCmdLine);
+    UINTN BootHdrMaxLen = 0;
+    UINTN MergedMaxLen;
+    CHAR8 *MergedCmdLine;
+    CONST CHAR8 *Ptr;
+
+    ZeroMem (BootHdrCmdLine, sizeof (BootHdrCmdLine));
+    if (Info->HeaderVersion <= BOOT_HEADER_VERSION_TWO) {
+      BootHdrMaxLen = BOOT_ARGS_SIZE;
+      CopyMem (BootHdrCmdLine,
+               ((boot_img_hdr *)(BootParamlistPtr.ImageBuffer))->cmdline,
+               BootHdrMaxLen);
+    } else {
+      BootHdrMaxLen = BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE;
+      CopyMem (BootHdrCmdLine,
+               ((boot_img_hdr_v3 *)(BootParamlistPtr.ImageBuffer))->cmdline,
+               BootHdrMaxLen);
+    }
+    BootHdrCmdLine[BootHdrMaxLen] = '\0';
+
+    MergedMaxLen = StockLen + AsciiStrLen (BootHdrCmdLine) +
+                   AsciiStrLen (mPakalaRamoopsArgs) + 64U;
+    MergedCmdLine = AllocateZeroPool (MergedMaxLen);
+    if (MergedCmdLine == NULL) {
+      DEBUG ((EFI_D_ERROR, "BootLinux: Failed to allocate MergedCmdLine\n"));
+      return EFI_OUT_OF_RESOURCES;
+    }
+
+    AsciiStrCpyS (MergedCmdLine, MergedMaxLen, mStockAblCmdLine);
+
+    Ptr = BootHdrCmdLine;
+    while (*Ptr != '\0') {
+      CONST CHAR8 *TokenStart;
+      UINTN TokenLen;
+
+      while (*Ptr == ' ' || *Ptr == '\t' || *Ptr == '\r' || *Ptr == '\n') {
+        Ptr++;
+      }
+      if (*Ptr == '\0') {
+        break;
+      }
+      TokenStart = Ptr;
+      while (*Ptr != '\0' && *Ptr != ' ' && *Ptr != '\t' && *Ptr != '\r' && *Ptr != '\n') {
+        Ptr++;
+      }
+      TokenLen = (UINTN)(Ptr - TokenStart);
+      if (TokenLen > 0 && !CmdlineHasToken (MergedCmdLine, TokenStart, TokenLen)) {
+        UINTN CurLen = AsciiStrLen (MergedCmdLine);
+        if (CurLen + 1U + TokenLen < MergedMaxLen) {
+          if (CurLen > 0) {
+            MergedCmdLine[CurLen++] = ' ';
+          }
+          CopyMem (MergedCmdLine + CurLen, TokenStart, TokenLen);
+          MergedCmdLine[CurLen + TokenLen] = '\0';
+        }
+      }
+    }
+
+    if (AsciiStrStr (MergedCmdLine, "ramoops.mem_address=") == NULL) {
+      AsciiStrCatS (MergedCmdLine, MergedMaxLen, mPakalaRamoopsArgs);
+    }
+
+    if (BootParamlistPtr.FinalCmdLine != NULL) {
+      FreePool (BootParamlistPtr.FinalCmdLine);
+    }
+    BootParamlistPtr.FinalCmdLine = MergedCmdLine;
+    DEBUG ((EFI_D_WARN, "BootLinux: using StockABL cmdline (%uB)\n",
+            (UINT32)AsciiStrLen (BootParamlistPtr.FinalCmdLine)));
+  }
+
   Status = LoadAddrAndDTUpdate (Info, &BootParamlistPtr);
   if (Status != EFI_SUCCESS &&
           BoardPlatformType () != EFI_PLATFORMINFO_TYPE_RUMI) {
@@ -1957,7 +2757,7 @@ BootLinux (BootInfo *Info)
   }
 
   if (BootParamlistPtr.FinalCmdLine != NULL) {
-    DEBUG ((EFI_D_WARN, "BootLinux: Cmdline=%a\n", BootParamlistPtr.FinalCmdLine));
+    DebugPrintLongString ("BootLinux: Cmdline", BootParamlistPtr.FinalCmdLine);
   }
   FlushMuRingLogToLogFs ("boot-linux-dt");
 
@@ -1981,24 +2781,35 @@ BootLinux (BootInfo *Info)
 
   if ((Status != EFI_SUCCESS) ||
       (KernIntf == NULL)) {
-    DEBUG ((EFI_D_ERROR, "Error getting kernel stack protocol. Error %r\n",
-           Status));
-    goto Exit;
-  }
-
-  if (KernIntf->Version >= EFI_KERNEL_PROTOCOL_VERSION) {
+    DEBUG ((EFI_D_WARN,
+            "BootLinux: EFI_KERNEL_PROTOCOL unavailable (%r), proceeding without thread stack flush\n",
+            Status));
+    KernIntf = NULL;
+  } else if (KernIntf->Version >= EFI_KERNEL_PROTOCOL_VERSION &&
+             KernIntf->Thread != NULL) {
     ThreadNum = KernIntf->Thread->GetCurrentThread ();
-    StackCurrent = KernIntf->Thread->ThreadGetUnsafeSPCurrent (ThreadNum);
-    StackBase = KernIntf->Thread->ThreadGetUnsafeSPBase (ThreadNum);
+    if (ThreadNum != NULL) {
+      StackCurrent = KernIntf->Thread->ThreadGetUnsafeSPCurrent (ThreadNum);
+      StackBase = KernIntf->Thread->ThreadGetUnsafeSPBase (ThreadNum);
+    }
   }
 
-  DataSize = sizeof (KernelSizeReserved);
-  Status = gRT->GetVariable ((CHAR16 *)L"KernelSize", &gQcomTokenSpaceGuid,
-                               NULL, &DataSize, &KernelSizeReserved);
+  if (StackCurrent == NULL || (UINTN)StackBase <= (UINTN)StackCurrent) {
+    ARM_MEMORY_REGION_DESCRIPTOR_EX UefiStackArea;
+    if (!EFI_ERROR (LocateMemoryMapAreaByName ("UEFI Stack", &UefiStackArea)) &&
+        UefiStackArea.Length > 0) {
+      StackCurrent = (VOID **)(UINTN)UefiStackArea.Address;
+      StackBase = (VOID *)(UINTN)(UefiStackArea.Address + UefiStackArea.Length);
+    }
+  }
 
-  if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_INFO, "Failed to get size of kernel region\n"));
-    return Status;
+  if (!QueryBootParams (&DummyKernelBase, &KernelSizeReserved)) {
+    if (BootParamlistPtr.KernelEndAddr > BootParamlistPtr.KernelLoadAddr) {
+      KernelSizeReserved = BootParamlistPtr.KernelEndAddr - BootParamlistPtr.KernelLoadAddr;
+    } else {
+      DEBUG ((EFI_D_INFO, "Failed to get size of kernel region\n"));
+      return EFI_NOT_FOUND;
+    }
   }
 #endif
 
@@ -2006,55 +2817,127 @@ BootLinux (BootInfo *Info)
     SetLinuxBootCpu (BootCpuId);
   }
 
-  DEBUG ((EFI_D_INFO, "\nShutting Down UEFI Boot Services: %lu ms\n",
-          GetTimerCountms ()));
-  FlushMuRingLogToLogFs ("boot-linux-pre-ebs");
-  /*Shut down UEFI boot services*/
-  Status = ShutdownUefiBootServices ();
-  if (EFI_ERROR (Status)) {
-    DEBUG ((EFI_D_ERROR,
-            "ERROR: Can not shutdown UEFI boot services. Status=0x%X\n",
-            Status));
-    goto Exit;
-  }
-  BootServicesExited = TRUE;
+  {
+    ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogArea;
+    UINT64 CurEl = 0;
+    UINT64 CurSctlr = 0;
+    UINT32 KCode0 = 0;
+    UINT32 KMagic = 0;
+    UINT32 FdtSz = 0;
 
-#ifdef DISABLE_KERNEL_PROTOCOL
-  PreparePlatformHardware ();
-#else
-  PreparePlatformHardware (KernIntf, (VOID *)BootParamlistPtr.KernelLoadAddr,
-                  (UINTN)KernelSizeReserved,
-                  (VOID *)BootParamlistPtr.RamdiskLoadAddr,
-                  (UINTN)RamdiskSizeActual,
-                  (VOID *)BootParamlistPtr.DeviceTreeLoadAddr, DT_SIZE_2MB,
-                  (VOID *)StackCurrent, (UINTN)StackBase);
-#endif
-  BootStatsSetTimeStamp (BS_BL_END);
-
-  //
-  // Start the Linux Kernel
-  //
-
-  if (BootParamlistPtr.BootingWith32BitKernel) {
-    if (IsModeSwitch) {
-      Status = SwitchTo32bitModeBooting (
-                     (UINT64)BootParamlistPtr.KernelLoadAddr,
-                     (UINT64)BootParamlistPtr.DeviceTreeLoadAddr);
-      if (EFI_ERROR (Status)) {
-        goto Exit;
-      }
+    ZeroMem (&KernelLogArea, sizeof (KernelLogArea));
+    LocateMemoryMapAreaByName ("Kernel Log", &KernelLogArea);
+    __asm__ __volatile__ ("mrs %0, CurrentEL" : "=r" (CurEl));
+    CurEl = (CurEl >> 2) & 0x3ULL;
+    if (CurEl == 2) {
+      __asm__ __volatile__ ("mrs %0, sctlr_el2" : "=r" (CurSctlr));
+    } else {
+      __asm__ __volatile__ ("mrs %0, sctlr_el1" : "=r" (CurSctlr));
+    }
+    if (BootParamlistPtr.KernelLoadAddr != 0) {
+      KCode0 = *(CONST UINT32 *)(UINTN)BootParamlistPtr.KernelLoadAddr;
+      KMagic = *(CONST UINT32 *)(UINTN)(BootParamlistPtr.KernelLoadAddr + 0x38ULL);
+    }
+    if (BootParamlistPtr.DeviceTreeLoadAddr != 0) {
+      FdtSz = fdt_totalsize ((CONST VOID *)(UINTN)BootParamlistPtr.DeviceTreeLoadAddr);
     }
 
-    // Booting into 32 bit kernel.
-    LinuxKernel32 = (LINUX_KERNEL32) (UINT64)BootParamlistPtr.KernelLoadAddr;
-    LinuxKernel32 (0, 0, (UINTN)BootParamlistPtr.DeviceTreeLoadAddr);
+    gBS->SetWatchdogTimer (0, 0, 0, NULL);
 
-    // Should never reach here. After life support is not available
-    goto Exit;
+    DEBUG ((EFI_D_WARN,
+            "BootLinux: PreJump EL=%u SCTLR=0x%llx KCode0=0x%08x KMagic=0x%08x FdtSize=0x%x\n",
+            (UINT32)CurEl, CurSctlr, KCode0, KMagic, FdtSz));
+    DEBUG ((EFI_D_WARN,
+            "BootLinux: Handoff Kernel=0x%lx(0x%lx) Ramdisk=0x%lx(0x%lx) DT=0x%lx Stack=[0x%lx..0x%lx)\n",
+            (UINT64)BootParamlistPtr.KernelLoadAddr,
+            (UINT64)KernelSizeReserved,
+            (UINT64)BootParamlistPtr.RamdiskLoadAddr,
+            (UINT64)(BootParamlistPtr.TotalRamdiskSize ?
+                     BootParamlistPtr.TotalRamdiskSize : RamdiskSizeActual),
+            (UINT64)BootParamlistPtr.DeviceTreeLoadAddr,
+            (UINT64)(UINTN)StackCurrent,
+            (UINT64)(UINTN)StackBase));
+    DEBUG ((EFI_D_INFO, "\nShutting Down UEFI Boot Services: %lu ms\n",
+            GetTimerCountms ()));
+    BootStatsSetTimeStamp (BS_BL_END);
+    FlushMuRingLogToLogFs ("boot-linux-pre-ebs");
+    /*Shut down UEFI boot services*/
+    Status = ShutdownUefiBootServices ();
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR,
+              "ERROR: Can not shutdown UEFI boot services. Status=0x%X\n",
+              Status));
+      goto Exit;
+    }
+    BootServicesExited = TRUE;
+
+    //
+    // Start the Linux Kernel
+    //
+
+    if (BootParamlistPtr.BootingWith32BitKernel) {
+#ifdef DISABLE_KERNEL_PROTOCOL
+      PreparePlatformHardware ();
+#else
+      PreparePlatformHardware (KernIntf, (VOID *)BootParamlistPtr.KernelLoadAddr,
+                      (UINTN)KernelSizeReserved,
+                      (VOID *)BootParamlistPtr.RamdiskLoadAddr,
+                      (UINTN)(BootParamlistPtr.TotalRamdiskSize ?
+                              BootParamlistPtr.TotalRamdiskSize : RamdiskSizeActual),
+                      (VOID *)BootParamlistPtr.DeviceTreeLoadAddr, DT_SIZE_2MB,
+                      (VOID *)StackCurrent, (UINTN)StackBase);
+#endif
+      if (IsModeSwitch) {
+        Status = SwitchTo32bitModeBooting (
+                       (UINT64)BootParamlistPtr.KernelLoadAddr,
+                       (UINT64)BootParamlistPtr.DeviceTreeLoadAddr);
+        if (EFI_ERROR (Status)) {
+          goto Exit;
+        }
+      }
+
+      // Booting into 32 bit kernel.
+      LinuxKernel32 = (LINUX_KERNEL32) (UINT64)BootParamlistPtr.KernelLoadAddr;
+      LinuxKernel32 (0, 0, (UINTN)BootParamlistPtr.DeviceTreeLoadAddr);
+
+      // Should never reach here. After life support is not available
+      goto Exit;
+    }
+
+    {
+      UINT64 KernelEntry = (UINT64)BootParamlistPtr.KernelLoadAddr;
+      UINT64 DtbAddr     = (UINT64)BootParamlistPtr.DeviceTreeLoadAddr;
+      UINTN  RamdiskFlushSize = (UINTN)(BootParamlistPtr.TotalRamdiskSize ?
+                                        BootParamlistPtr.TotalRamdiskSize : RamdiskSizeActual);
+
+      ArmDisableBranchPrediction ();
+      ArmDisableInterrupts ();
+      ArmDisableAsynchronousAbort ();
+
+      if (KernelEntry != 0 && KernelSizeReserved > 0) {
+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelEntry,
+                                           (UINTN)KernelSizeReserved);
+      }
+      if (BootParamlistPtr.RamdiskLoadAddr != 0 && RamdiskFlushSize > 0) {
+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)BootParamlistPtr.RamdiskLoadAddr,
+                                           RamdiskFlushSize);
+      }
+      if (DtbAddr != 0) {
+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)DtbAddr, DT_SIZE_2MB);
+      }
+      if (KernelLogArea.Address != 0 && KernelLogArea.Length > 0) {
+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelLogArea.Address,
+                                           (UINTN)KernelLogArea.Length);
+      }
+      WriteBackDataCacheRange ((VOID *)(UINTN)JumpToKernel64, 4096U);
+      ArmInvalidateInstructionCache ();
+      ArmDataSynchronizationBarrier ();
+
+      JumpToKernel64 (KernelEntry, DtbAddr);
+    }
   }
 
-  LinuxKernel = (LINUX_KERNEL) (UINT64)BootParamlistPtr.KernelLoadAddr;
-  LinuxKernel ((UINT64)BootParamlistPtr.DeviceTreeLoadAddr, 0, 0, 0);
+  (VOID)LinuxKernel;
 
 // Kernel should never exit
 // After Life services are not provided

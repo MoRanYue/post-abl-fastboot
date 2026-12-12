@@ -99,6 +99,7 @@
 	gEfiUfsLU6Guid
 	gEfiUfsLU7Guid
 	gEfiNvme0Guid
+	gPakalaAblFdtHobGuid
 
 [Protocols]
 	gEfiSimpleTextInputExProtocolGuid

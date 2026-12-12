@@ -589,6 +589,40 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             f"{img_path.name}: LinuxLoader still contains legacy unparametrized GPT GUID mismatch error"
         )
 
+        abl_hob_guid_bytes = uuid.UUID("6f8e2c41-9b3a-4d7e-a51c-824f913b70e4").bytes_le
+        assert b"PrePi: ABL FDT handoff" in pei_pe, (
+            f"{img_path.name}: PeiUniCore missing ABL FDT handoff log string"
+        )
+        assert abl_hob_guid_bytes in pei_pe, (
+            f"{img_path.name}: PeiUniCore missing gPakalaAblFdtHobGuid"
+        )
+        for s in [
+            b"QueryKernelMemoryRegion: using PlatformMemoryMap Kernel",
+            b"StockABL: FDT=",
+            b"BootLinux: using StockABL cmdline",
+            b"BootLinux: using StockABL bootconfig",
+            b"GetSocDtb: selected DtbIdx=",
+            b"GetBoardDtb: selected DtboIdx=",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing Kernel/StockABL handoff symbol {s!r}"
+            )
+        cpudxe_pe = get_pe_by_guid("b8d9777e-d72a-451f-9bdb-bafb52a68415")
+        dxe_pe = get_pe("DxeCore")
+        for s in [
+            b"[EXC] Recursive exception suppressed",
+            b"[EXC] Holding 5s before warm reset",
+        ]:
+            assert s in cpudxe_pe, (
+                f"{img_path.name}: ArmCpuDxe missing hardened exception handler symbol {s!r}"
+            )
+            assert s in dxe_pe, (
+                f"{img_path.name}: DxeCore missing hardened exception handler symbol {s!r}"
+            )
+        assert b"Recursive exception occurred while dumping the CPU state" not in cpudxe_pe, (
+            f"{img_path.name}: ArmCpuDxe still contains legacy MemoryProtectionExceptionHandler string"
+        )
+
         mem_checks = {
             "Global SYNC": check_mem_pair(pei_pe, 0x82600000, 0x00100000) and b"Global SYNC" in pei_pe,
             "FD Reserved I": check_mem_pair(pei_pe, 0xA7000000, 0x00400000) and b"FD Reserved I" in pei_pe,

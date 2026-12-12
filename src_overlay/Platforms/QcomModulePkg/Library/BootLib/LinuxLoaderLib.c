@@ -1049,8 +1049,11 @@ WriteTruncatedLogFsFile (IN EFI_FILE_PROTOCOL *Dir,
     }
 
     if (ExistingSize != 0) {
-      FileInfo->Attribute &= ~((UINT64)EFI_FILE_READ_ONLY);
+      FileInfo->Attribute &= (EFI_FILE_VALID_ATTR & ~((UINT64)EFI_FILE_READ_ONLY));
       FileInfo->FileSize = 0;
+      ZeroMem (&FileInfo->CreateTime, sizeof (FileInfo->CreateTime));
+      ZeroMem (&FileInfo->LastAccessTime, sizeof (FileInfo->LastAccessTime));
+      ZeroMem (&FileInfo->ModificationTime, sizeof (FileInfo->ModificationTime));
       Status = File->SetInfo (File, &gEfiFileInfoGuid, InfoSize, FileInfo);
       if (EFI_ERROR (Status)) {
         FreePool (FileInfo);
