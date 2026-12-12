@@ -2035,11 +2035,11 @@
 -                             BootParamlistPtr->PageSize) +
 -                             BootParamlistPtr->PageSize));
 +  {
-+    UINT64 ExtraBootconfigSpace = 0;
++    UINT64 ExtraBootconfigSpace = 0x10000ULL;
 +    if (BootParamlistPtr->VendorBootconfigSize > 0 || mStockAblBootConfigLen > 0) {
-+      ExtraBootconfigSpace = (UINT64)BootParamlistPtr->VendorBootconfigSize +
-+                             (UINT64)mStockAblBootConfigLen +
-+                             0x4000ULL;
++      ExtraBootconfigSpace += (UINT64)BootParamlistPtr->VendorBootconfigSize +
++                              (UINT64)mStockAblBootConfigLen +
++                              0x4000ULL;
 +    }
 +    BootParamlistPtr->RamdiskLoadAddr = (BootParamlistPtr->KernelEndAddr -
 +                              (LOCAL_ROUND_TO_PAGE (
@@ -2062,7 +2062,7 @@
    PartitionNameLen = AsciiStrLen (PartitionNameAscii);
    if (Info->MultiSlotBoot)
      PartitionNameLen -= (MAX_SLOT_SUFFIX_SZ - 1);
-@@ -1196,6 +1692,163 @@
+@@ -1196,6 +1692,719 @@
  }
  #endif
  
@@ -2223,10 +2223,631 @@
 +  return EFI_SUCCESS;
 +}
 +
++#define LZ4_LEGACY_MAGIC          0x184C2102U
++#define LZ4_MAX_BLOCK_UNCOMP_SIZE 0x00800000U
++#define CPIO_NEWC_HEADER_SIZE     110U
++
++STATIC BOOLEAN
++ShouldStripFirstStageAvb (
++  IN BootInfo *Info
++  )
++{
++  CHAR16 VbmetaName[MAX_GPT_NAME_SIZE];
++  CHAR16 BootName[MAX_GPT_NAME_SIZE];
++
++  if (Info == NULL) {
++    return FALSE;
++  }
++
++  StrCpyS (VbmetaName, MAX_GPT_NAME_SIZE, L"vbmeta");
++  StrCpyS (BootName, MAX_GPT_NAME_SIZE, L"boot");
++  if (Info->MultiSlotBoot) {
++    CONST CHAR16 *Suffix = GetCurrentSlotSuffix ().Suffix;
++    StrCatS (VbmetaName, MAX_GPT_NAME_SIZE, Suffix);
++    StrCatS (BootName, MAX_GPT_NAME_SIZE, Suffix);
++  }
++
++  if (GetPartitionIndex (BootName) == INVALID_PTN) {
++    return FALSE;
++  }
++
++  return (BOOLEAN)(GetPartitionIndex (VbmetaName) == INVALID_PTN);
++}
++
++STATIC BOOLEAN
++ParseCpioHex32 (
++  IN  CONST CHAR8 *Hex8,
++  OUT UINT32      *OutVal
++  )
++{
++  UINT32 Val = 0;
++  UINTN Idx;
++
++  if (Hex8 == NULL || OutVal == NULL) {
++    return FALSE;
++  }
++
++  for (Idx = 0; Idx < 8; Idx++) {
++    CHAR8 C = Hex8[Idx];
++    UINT32 Digit;
++    if (C >= '0' && C <= '9') {
++      Digit = (UINT32)(C - '0');
++    } else if (C >= 'a' && C <= 'f') {
++      Digit = (UINT32)(C - 'a' + 10);
++    } else if (C >= 'A' && C <= 'F') {
++      Digit = (UINT32)(C - 'A' + 10);
++    } else {
++      return FALSE;
++    }
++    Val = (Val << 4) | Digit;
++  }
++
++  *OutVal = Val;
++  return TRUE;
++}
++
++STATIC BOOLEAN
++Lz4DecompressBlock (
++  IN  CONST UINT8 *Src,
++  IN  UINTN        SrcLen,
++  OUT UINT8       *Dst,
++  IN  UINTN        DstCap,
++  OUT UINTN       *OutLen
++  )
++{
++  UINTN In = 0;
++  UINTN Out = 0;
++
++  if (Src == NULL || Dst == NULL || OutLen == NULL) {
++    return FALSE;
++  }
++
++  while (In < SrcLen) {
++    UINT8 Token = Src[In++];
++    UINTN LitLen = (UINTN)((Token >> 4) & 0x0FU);
++    UINTN Offset;
++    UINTN MatchLen;
++    UINTN K;
++
++    if (LitLen == 15U) {
++      UINT8 B;
++      do {
++        if (In >= SrcLen) {
++          return FALSE;
++        }
++        B = Src[In++];
++        if (LitLen > MAX_UINTN - (UINTN)B) {
++          return FALSE;
++        }
++        LitLen += (UINTN)B;
++      } while (B == 255U);
++    }
++
++    if (LitLen > SrcLen - In || LitLen > DstCap - Out) {
++      return FALSE;
++    }
++
++    if (LitLen > 0) {
++      CopyMem (Dst + Out, Src + In, LitLen);
++      In += LitLen;
++      Out += LitLen;
++    }
++
++    if (In == SrcLen) {
++      break;
++    }
++
++    if (SrcLen - In < 2U) {
++      return FALSE;
++    }
++    Offset = (UINTN)Src[In] | ((UINTN)Src[In + 1U] << 8);
++    In += 2U;
++    if (Offset == 0 || Offset > Out) {
++      return FALSE;
++    }
++
++    MatchLen = (UINTN)(Token & 0x0FU) + 4U;
++    if ((Token & 0x0FU) == 15U) {
++      UINT8 B;
++      do {
++        if (In >= SrcLen) {
++          return FALSE;
++        }
++        B = Src[In++];
++        if (MatchLen > MAX_UINTN - (UINTN)B) {
++          return FALSE;
++        }
++        MatchLen += (UINTN)B;
++      } while (B == 255U);
++    }
++
++    if (MatchLen > DstCap - Out) {
++      return FALSE;
++    }
++
++    for (K = 0; K < MatchLen; K++) {
++      Dst[Out + K] = Dst[Out - Offset + K];
++    }
++    Out += MatchLen;
++  }
++
++  *OutLen = Out;
++  return TRUE;
++}
++
++STATIC BOOLEAN
++ScanCpioForFirstStageFstab (
++  IN  CONST UINT8 *Buf,
++  IN  UINTN        BufLen,
++  OUT CHAR8       *OutPath,
++  IN  UINTN        OutPathCap,
++  OUT UINT8      **OutData,
++  OUT UINTN       *OutDataLen
++  )
++{
++  UINTN Off = 0;
++
++  if (Buf == NULL || OutPath == NULL || OutPathCap < 32U ||
++      OutData == NULL || OutDataLen == NULL) {
++    return FALSE;
++  }
++
++  while (Off + CPIO_NEWC_HEADER_SIZE <= BufLen) {
++    UINT32 FileSize = 0;
++    UINT32 NameSize = 0;
++    UINTN NameOff;
++    UINTN DataOff;
++    UINTN NextOff;
++    CONST CHAR8 *Name;
++
++    if (CompareMem (Buf + Off, "070701", 6) != 0) {
++      break;
++    }
++
++    if (!ParseCpioHex32 ((CONST CHAR8 *)(Buf + Off + 54U), &FileSize) ||
++        !ParseCpioHex32 ((CONST CHAR8 *)(Buf + Off + 94U), &NameSize)) {
++      break;
++    }
++
++    NameOff = Off + CPIO_NEWC_HEADER_SIZE;
++    if (NameSize == 0 || NameSize > BufLen - NameOff) {
++      break;
++    }
++
++    DataOff = (NameOff + (UINTN)NameSize + 3U) & ~(UINTN)3U;
++    if (DataOff > BufLen || (UINTN)FileSize > BufLen - DataOff) {
++      break;
++    }
++    NextOff = (DataOff + (UINTN)FileSize + 3U) & ~(UINTN)3U;
++
++    Name = (CONST CHAR8 *)(Buf + NameOff);
++    if (AsciiStrnCmp (Name, "TRAILER!!!", 10) == 0) {
++      break;
++    }
++
++    if ((UINTN)NameSize <= OutPathCap &&
++        Name[NameSize - 1U] == '\0' &&
++        AsciiStrnCmp (Name, "first_stage_ramdisk/fstab.", 26) == 0 &&
++        FileSize > 0 &&
++        FileSize <= 65536U) {
++      UINT8 *CopyBuf = AllocatePool ((UINTN)FileSize + 1U);
++      if (CopyBuf == NULL) {
++        return FALSE;
++      }
++      CopyMem (CopyBuf, Buf + DataOff, (UINTN)FileSize);
++      CopyBuf[FileSize] = '\0';
++      AsciiStrCpyS (OutPath, OutPathCap, Name);
++      *OutData = CopyBuf;
++      *OutDataLen = (UINTN)FileSize;
++      return TRUE;
++    }
++
++    if (NextOff <= Off) {
++      break;
++    }
++    Off = NextOff;
++  }
++
++  return FALSE;
++}
++
++STATIC BOOLEAN
++ExtractFirstStageFstabFromVendorRamdisk (
++  IN  CONST UINT8 *VendorRamdisk,
++  IN  UINTN        VendorRamdiskSize,
++  OUT CHAR8       *OutPath,
++  IN  UINTN        OutPathCap,
++  OUT UINT8      **OutData,
++  OUT UINTN       *OutDataLen
++  )
++{
++  UINT8 *BlockBuf;
++  UINTN Pos;
++  UINT32 FirstMagic = 0;
++
++  if (VendorRamdisk == NULL || VendorRamdiskSize < 8U) {
++    return FALSE;
++  }
++
++  if (CompareMem (VendorRamdisk, "070701", 6) == 0) {
++    return ScanCpioForFirstStageFstab (
++             VendorRamdisk, VendorRamdiskSize,
++             OutPath, OutPathCap, OutData, OutDataLen);
++  }
++
++  CopyMem (&FirstMagic, VendorRamdisk, sizeof (FirstMagic));
++  if (FirstMagic != LZ4_LEGACY_MAGIC) {
++    return FALSE;
++  }
++
++  BlockBuf = AllocatePool (LZ4_MAX_BLOCK_UNCOMP_SIZE);
++  if (BlockBuf == NULL) {
++    return FALSE;
++  }
++
++  Pos = 4U;
++  while (Pos + 4U <= VendorRamdiskSize) {
++    UINT32 CompSize = 0;
++    UINTN OutLen = 0;
++
++    CopyMem (&CompSize, VendorRamdisk + Pos, sizeof (CompSize));
++    if (CompSize == LZ4_LEGACY_MAGIC) {
++      Pos += 4U;
++      continue;
++    }
++    if (CompSize == 0 || (UINTN)CompSize > VendorRamdiskSize - Pos - 4U) {
++      break;
++    }
++
++    if (!Lz4DecompressBlock (
++           VendorRamdisk + Pos + 4U,
++           (UINTN)CompSize,
++           BlockBuf,
++           LZ4_MAX_BLOCK_UNCOMP_SIZE,
++           &OutLen)) {
++      break;
++    }
++
++    if (ScanCpioForFirstStageFstab (
++          BlockBuf, OutLen, OutPath, OutPathCap, OutData, OutDataLen)) {
++      FreePool (BlockBuf);
++      return TRUE;
++    }
++
++    Pos += 4U + (UINTN)CompSize;
++  }
++
++  FreePool (BlockBuf);
++  return FALSE;
++}
++
++STATIC BOOLEAN
++StripAvbFromFstab (
++  IN  CONST CHAR8 *Orig,
++  IN  UINTN        OrigLen,
++  OUT CHAR8      **OutBuf,
++  OUT UINTN       *OutLen,
++  OUT UINT32      *PatchedLines,
++  OUT UINT32      *CommentedEmmc
++  )
++{
++  UINTN OutCap = OrigLen + 4096U;
++  CHAR8 *Dst;
++  UINTN DstLen = 0;
++  UINTN Pos = 0;
++
++  if (Orig == NULL || OutBuf == NULL || OutLen == NULL ||
++      PatchedLines == NULL || CommentedEmmc == NULL) {
++    return FALSE;
++  }
++
++  *PatchedLines = 0;
++  *CommentedEmmc = 0;
++  Dst = AllocateZeroPool (OutCap);
++  if (Dst == NULL) {
++    return FALSE;
++  }
++
++  while (Pos < OrigLen) {
++    UINTN LineStart = Pos;
++    UINTN LineEnd;
++    UINTN LineLen;
++    UINTN Cur;
++    CONST CHAR8 *TokStart[5];
++    UINTN TokLen[5];
++    UINTN TokCnt = 0;
++    BOOLEAN HasAvb = FALSE;
++    BOOLEAN HasFirstStage = FALSE;
++    BOOLEAN IsEmmc = FALSE;
++
++    while (Pos < OrigLen && Orig[Pos] != '\n') {
++      Pos++;
++    }
++    LineEnd = Pos;
++    if (Pos < OrigLen && Orig[Pos] == '\n') {
++      Pos++;
++    }
++    LineLen = LineEnd - LineStart;
++
++    Cur = LineStart;
++    while (Cur < LineEnd && (Orig[Cur] == ' ' || Orig[Cur] == '\t' || Orig[Cur] == '\r')) {
++      Cur++;
++    }
++
++    if (Cur < LineEnd && Orig[Cur] != '#') {
++      while (Cur < LineEnd && TokCnt < 5U) {
++        while (Cur < LineEnd && (Orig[Cur] == ' ' || Orig[Cur] == '\t' || Orig[Cur] == '\r')) {
++          Cur++;
++        }
++        if (Cur >= LineEnd) {
++          break;
++        }
++        TokStart[TokCnt] = Orig + Cur;
++        while (Cur < LineEnd && Orig[Cur] != ' ' && Orig[Cur] != '\t' && Orig[Cur] != '\r') {
++          Cur++;
++        }
++        TokLen[TokCnt] = (UINTN)((Orig + Cur) - TokStart[TokCnt]);
++        TokCnt++;
++      }
++
++      if (TokCnt >= 5U) {
++        CONST CHAR8 *Flags = TokStart[4];
++        UINTN FlagsLen = TokLen[4];
++        UINTN FCur = 0;
++
++        IsEmmc = (BOOLEAN)(TokLen[2] == 4U && AsciiStrnCmp (TokStart[2], "emmc", 4) == 0);
++        while (FCur < FlagsLen) {
++          UINTN FStart = FCur;
++          UINTN FLen;
++          while (FCur < FlagsLen && Flags[FCur] != ',') {
++            FCur++;
++          }
++          FLen = FCur - FStart;
++          if ((FLen == 3U && AsciiStrnCmp (Flags + FStart, "avb", 3) == 0) ||
++              (FLen > 4U && AsciiStrnCmp (Flags + FStart, "avb=", 4) == 0) ||
++              (FLen > 9U && AsciiStrnCmp (Flags + FStart, "avb_keys=", 9) == 0)) {
++            HasAvb = TRUE;
++          } else if (FLen == 17U &&
++                     AsciiStrnCmp (Flags + FStart, "first_stage_mount", 17) == 0) {
++            HasFirstStage = TRUE;
++          }
++          if (FCur < FlagsLen && Flags[FCur] == ',') {
++            FCur++;
++          }
++        }
++      }
++    }
++
++    if (TokCnt >= 5U && IsEmmc && HasAvb && HasFirstStage) {
++      CONST CHAR8 *Prefix = "# [no-vbmeta] ";
++      UINTN PrefLen = AsciiStrLen (Prefix);
++      if (DstLen + PrefLen + LineLen + 2U > OutCap) {
++        FreePool (Dst);
++        return FALSE;
++      }
++      CopyMem (Dst + DstLen, Prefix, PrefLen);
++      DstLen += PrefLen;
++      CopyMem (Dst + DstLen, Orig + LineStart, LineLen);
++      DstLen += LineLen;
++      Dst[DstLen++] = '\n';
++      (*CommentedEmmc)++;
++    } else if (TokCnt >= 5U && HasAvb) {
++      CHAR8 NewFlags[1024];
++      UINTN NewFlagsLen = 0;
++      CONST CHAR8 *Flags = TokStart[4];
++      UINTN FlagsLen = TokLen[4];
++      UINTN FCur = 0;
++      UINTN Idx;
++
++      while (FCur < FlagsLen) {
++        UINTN FStart = FCur;
++        UINTN FLen;
++        BOOLEAN Drop;
++        while (FCur < FlagsLen && Flags[FCur] != ',') {
++          FCur++;
++        }
++        FLen = FCur - FStart;
++        Drop = (BOOLEAN)(
++                 (FLen == 3U && AsciiStrnCmp (Flags + FStart, "avb", 3) == 0) ||
++                 (FLen > 4U && AsciiStrnCmp (Flags + FStart, "avb=", 4) == 0) ||
++                 (FLen > 9U && AsciiStrnCmp (Flags + FStart, "avb_keys=", 9) == 0));
++        if (!Drop && FLen > 0) {
++          if (NewFlagsLen + (NewFlagsLen > 0 ? 1U : 0U) + FLen >= sizeof (NewFlags)) {
++            FreePool (Dst);
++            return FALSE;
++          }
++          if (NewFlagsLen > 0) {
++            NewFlags[NewFlagsLen++] = ',';
++          }
++          CopyMem (NewFlags + NewFlagsLen, Flags + FStart, FLen);
++          NewFlagsLen += FLen;
++        }
++        if (FCur < FlagsLen && Flags[FCur] == ',') {
++          FCur++;
++        }
++      }
++      if (NewFlagsLen == 0) {
++        AsciiStrCpyS (NewFlags, sizeof (NewFlags), "defaults");
++        NewFlagsLen = 8U;
++      }
++
++      if (DstLen + TokLen[0] + TokLen[1] + TokLen[2] + TokLen[3] + NewFlagsLen + 16U > OutCap) {
++        FreePool (Dst);
++        return FALSE;
++      }
++      for (Idx = 0; Idx < 4U; Idx++) {
++        CopyMem (Dst + DstLen, TokStart[Idx], TokLen[Idx]);
++        DstLen += TokLen[Idx];
++        Dst[DstLen++] = '\t';
++      }
++      CopyMem (Dst + DstLen, NewFlags, NewFlagsLen);
++      DstLen += NewFlagsLen;
++      Dst[DstLen++] = '\n';
++      (*PatchedLines)++;
++    } else {
++      if (DstLen + LineLen + 2U > OutCap) {
++        FreePool (Dst);
++        return FALSE;
++      }
++      if (LineLen > 0) {
++        CopyMem (Dst + DstLen, Orig + LineStart, LineLen);
++        DstLen += LineLen;
++      }
++      if (Pos > LineEnd) {
++        Dst[DstLen++] = '\n';
++      }
++    }
++  }
++
++  Dst[DstLen] = '\0';
++  *OutBuf = Dst;
++  *OutLen = DstLen;
++  return TRUE;
++}
++
++STATIC UINTN
++AppendNewcEntry (
++  IN OUT UINT8      *Dst,
++  IN     UINT32      Ino,
++  IN     UINT32      Mode,
++  IN     CONST CHAR8 *Name,
++  IN     CONST UINT8 *Data,
++  IN     UINT32      FileSize
++  )
++{
++  CHAR8 Hdr[128];
++  UINT32 NameSize = (UINT32)(AsciiStrLen (Name) + 1U);
++  UINTN Off = 0;
++  UINTN NameEnd;
++  UINTN DataEnd;
++
++  AsciiSPrint (
++    Hdr, sizeof (Hdr),
++    "070701%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x",
++    Ino, Mode, 0U, 0U, 1U, 0U, FileSize, 0U, 0U, 0U, 0U, NameSize, 0U);
++  CopyMem (Dst, Hdr, CPIO_NEWC_HEADER_SIZE);
++  Off = CPIO_NEWC_HEADER_SIZE;
++  CopyMem (Dst + Off, Name, NameSize);
++  NameEnd = (Off + (UINTN)NameSize + 3U) & ~(UINTN)3U;
++  Off = NameEnd;
++  if (FileSize > 0 && Data != NULL) {
++    CopyMem (Dst + Off, Data, FileSize);
++  }
++  DataEnd = (Off + (UINTN)FileSize + 3U) & ~(UINTN)3U;
++  return DataEnd;
++}
++
++STATIC BOOLEAN
++BuildNewcCpioOverlay (
++  IN  CONST CHAR8 *RelPath,
++  IN  CONST UINT8 *FileData,
++  IN  UINTN        FileSize,
++  OUT UINT8      **OutCpio,
++  OUT UINTN       *OutCpioLen
++  )
++{
++  UINTN NameSize;
++  UINTN EntryLen;
++  UINTN TrailerLen;
++  UINTN TotalLen;
++  UINT8 *Buf;
++  UINTN Written = 0;
++
++  if (RelPath == NULL || OutCpio == NULL || OutCpioLen == NULL) {
++    return FALSE;
++  }
++
++  NameSize = AsciiStrLen (RelPath) + 1U;
++  EntryLen = ((CPIO_NEWC_HEADER_SIZE + NameSize + 3U) & ~(UINTN)3U) +
++             ((FileSize + 3U) & ~(UINTN)3U);
++  TrailerLen = (CPIO_NEWC_HEADER_SIZE + 11U + 3U) & ~(UINTN)3U;
++  TotalLen = EntryLen + TrailerLen;
++
++  Buf = AllocateZeroPool (TotalLen);
++  if (Buf == NULL) {
++    return FALSE;
++  }
++
++  Written += AppendNewcEntry (
++               Buf + Written, 0x000F4240U, 0x000081A4U,
++               RelPath, FileData, (UINT32)FileSize);
++  Written += AppendNewcEntry (
++               Buf + Written, 0U, 0U, "TRAILER!!!", NULL, 0U);
++
++  *OutCpio = Buf;
++  *OutCpioLen = Written;
++  return TRUE;
++}
++
  STATIC EFI_STATUS
  LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
  {
-@@ -1351,20 +2004,86 @@
+@@ -1285,6 +2494,64 @@
+ 
+   RamdiskLoadAddr +=BootParamlistPtr->RamdiskSize;
+ 
++  if (Info->HeaderVersion >= BOOT_HEADER_VERSION_THREE &&
++      !Info->BootIntoRecovery &&
++      ShouldStripFirstStageAvb (Info)) {
++    CHAR8 FstabPath[96];
++    UINT8 *OrigFstab = NULL;
++    UINTN OrigFstabLen = 0;
++    CHAR8 *PatchedFstab = NULL;
++    UINTN PatchedFstabLen = 0;
++    UINT32 PatchedLines = 0;
++    UINT32 CommentedEmmc = 0;
++
++    if (ExtractFirstStageFstabFromVendorRamdisk (
++          (CONST UINT8 *)(BootParamlistPtr->VendorImageBuffer +
++                          BootParamlistPtr->PageSize),
++          (UINTN)BootParamlistPtr->VendorRamdiskSize,
++          FstabPath, sizeof (FstabPath),
++          &OrigFstab, &OrigFstabLen)) {
++      if (StripAvbFromFstab (
++            (CONST CHAR8 *)OrigFstab, OrigFstabLen,
++            &PatchedFstab, &PatchedFstabLen,
++            &PatchedLines, &CommentedEmmc) &&
++          (PatchedLines > 0 || CommentedEmmc > 0)) {
++        UINT8 *CpioBuf = NULL;
++        UINTN CpioLen = 0;
++        if (BuildNewcCpioOverlay (
++              FstabPath, (CONST UINT8 *)PatchedFstab, PatchedFstabLen,
++              &CpioBuf, &CpioLen)) {
++          UINTN Pad = (4U - (UINTN)((RamdiskLoadAddr - RamdiskLoadAddrCopy) & 3ULL)) & 3U;
++          if (RamdiskLoadAddr + Pad + CpioLen + 0x4000ULL <= BootParamlistPtr->KernelEndAddr) {
++            if (Pad > 0) {
++              ZeroMem ((VOID *)RamdiskLoadAddr, Pad);
++              RamdiskLoadAddr += Pad;
++              TotalRamdiskSize += (UINT32)Pad;
++            }
++            gBS->CopyMem ((VOID *)RamdiskLoadAddr, CpioBuf, CpioLen);
++            RamdiskLoadAddr += CpioLen;
++            TotalRamdiskSize += (UINT32)CpioLen;
++            DEBUG ((EFI_D_WARN,
++                    "BootLinux: appended no-vbmeta CPIO overlay for %a (patched=%u emmc_skipped=%u cpio=%uB)\n",
++                    FstabPath, PatchedLines, CommentedEmmc, (UINT32)CpioLen));
++          } else {
++            DEBUG ((EFI_D_ERROR,
++                    "BootLinux: no room for CPIO overlay (%uB)\n",
++                    (UINT32)CpioLen));
++          }
++          FreePool (CpioBuf);
++        }
++      }
++      if (PatchedFstab != NULL) {
++        FreePool (PatchedFstab);
++      }
++      FreePool (OrigFstab);
++    } else {
++      DEBUG ((EFI_D_WARN,
++              "BootLinux: vbmeta missing, failed to extract first_stage_ramdisk fstab\n"));
++    }
++  }
++
+ #ifdef PVMFW_BCC
+   PvmFwLoadAddr = BootParamlistPtr->PvmFwLoadAddr;
+ 
+@@ -1351,20 +2618,86 @@
          VDtbSizePageAligned+
          VRamdiskTablesizePageAligned);
  
@@ -2326,7 +2947,7 @@
      }
  
      if (End == 0) {
-@@ -1374,15 +2093,24 @@
+@@ -1374,15 +2707,24 @@
        TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
      }
    }
@@ -2357,7 +2978,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -1552,6 +2280,54 @@
+@@ -1552,6 +2894,54 @@
    return EFI_SUCCESS;
  }
  
@@ -2412,7 +3033,7 @@
  EFI_STATUS
  BootLinux (BootInfo *Info)
  {
-@@ -1571,14 +2347,15 @@
+@@ -1571,14 +2961,15 @@
    /*Boot Image header information variables*/
    CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
    BOOLEAN IsModeSwitch = FALSE;
@@ -2430,7 +3051,7 @@
    VOID *StackBase = NULL;
    VOID **StackCurrent = NULL;
  #endif
-@@ -1782,6 +2559,15 @@
+@@ -1782,6 +3173,15 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
@@ -2446,7 +3067,7 @@
    SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
    Status = GZipPkgCheck (&BootParamlistPtr);
    if (Status != EFI_SUCCESS) {
-@@ -1835,6 +2621,16 @@
+@@ -1835,6 +3235,16 @@
        (EFI_D_VERBOSE, "Device Tree Load Address: 0x%x\n",
                               BootParamlistPtr.DeviceTreeLoadAddr));
  
@@ -2463,7 +3084,7 @@
    if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
      BootDevImage = TRUE;
    }
-@@ -1882,12 +2678,89 @@
+@@ -1882,12 +3292,89 @@
      return Status;
    }
  
@@ -2553,7 +3174,7 @@
  #ifdef VERFIEID_BOOT_LE
    FreeVerifiedBootResource (Info);
  #endif
-@@ -1908,24 +2781,35 @@
+@@ -1908,24 +3395,35 @@
  
    if ((Status != EFI_SUCCESS) ||
        (KernIntf == NULL)) {
@@ -2603,7 +3224,7 @@
    }
  #endif
  
-@@ -1933,58 +2817,136 @@
+@@ -1933,58 +3431,136 @@
      SetLinuxBootCpu (BootCpuId);
    }
  
@@ -2670,11 +3291,11 @@
 +      goto Exit;
 +    }
 +    BootServicesExited = TRUE;
- 
++
 +    //
 +    // Start the Linux Kernel
 +    //
-+
+ 
 +    if (BootParamlistPtr.BootingWith32BitKernel) {
  #ifdef DISABLE_KERNEL_PROTOCOL
 -  PreparePlatformHardware ();
