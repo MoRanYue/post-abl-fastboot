@@ -169,6 +169,7 @@ BootFromEsp (IN EFI_HANDLE ParentImageHandle)
   UINTN Index;
   CONST CHAR16 *EspPath = L"\\EFI\\BOOT\\BOOTAA64.EFI";
 
+  DEBUG ((EFI_D_WARN, "\f"));
   gST->ConOut->ClearScreen (gST->ConOut);
   Print (L"Pakala UEFI: Connecting block & filesystem devices...\r\n");
 

@@ -36,7 +36,7 @@
 
 ## 关键适配与修复摘要
 1. **12 GB 内存映射与 `SecProtocolFinderLib`**：对齐 TB522FU 原厂 UEFI 布局（`Global SYNC 0x82600000`、`FD Reserved I 0xA7000000`、`DBI Dump 0xB81C0000`、`DXE Heap 0xBD930000`、`Display Reserved 0xFC800000`、`UEFI FD 0xFF300000`），修复 40 字节 TE RVA 协议扫描。
-2. **`3840x2560` 帧缓冲日志与显示输出**：`FrameBufferSerialPortLib` 自适应 3 倍字体缩放、按行滚动清除及 D-Cache 回写；`SimpleFbDxe` 移除启动清屏并加入 `WriteBackDataCacheRange()`。
+2. **`3840x2560` 帧缓冲日志与显示输出**：`FrameBufferSerialPortLib` 自适应 3 倍字体缩放、按行滚动清除及 D-Cache 回写；通过共享 `FBCON_WINDOW` 在进入 Fastboot UI 后将日志输出限定在屏幕下 1/3 区域（避免遮挡 `Device Info`），退出 Fastboot 启动 ESP 时恢复全屏输出；`SimpleFbDxe` 移除启动清屏并加入 `WriteBackDataCacheRange()`。
 3. **Post-ABL DXE 二进制兼容性补丁（共 6 个驱动）**：
    - `ClockDxe.efi`（`@0x427c -> 13000014`）：跳过 `Clock_DriverInit` 末尾的 SM8750 **CESTA**（`disp_cesta` `/soc/cesta@af27000`）重初始化循环，避免清除 ABL 留下的显示硬件投票导致灰屏。
    - `SPMIDxe` / `PmicDxe` / `QcomWDogDxe` / `UFSDxe` / `UsbConfigDxe`：跳过 post-ExitBootServices 二次 IOMMU/外设初始化并保留 USB/UFS 状态（排除 `GlinkDxe`）。

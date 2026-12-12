@@ -387,6 +387,9 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         assert b"[M3/5]" not in ll_pe and b"[M4/5]" not in ll_pe and b"[M5b/5]" not in ll_pe, (
             f"{img_path.name}: LinuxLoader still contains debug milestone wait banners"
         )
+        assert b"\v[Fastboot] Log output confined to bottom 1/3" in ll_pe, (
+            f"{img_path.name}: LinuxLoader missing bottom 1/3 Fastboot log window banner"
+        )
 
         tb522_expected_patches = {
             "SPMIDxe": [

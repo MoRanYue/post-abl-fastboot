@@ -21,6 +21,14 @@
 #define MU_RING_LOG_MAGIC    0x474C554DU
 #define MU_RING_LOG_CAPACITY 0xFFF0U
 
+#define FBCON_WIN_MAGIC      0x4E495746U /* 'FWIN' */
+
+typedef struct {
+  UINT32 Magic;
+  UINT32 Reserved;
+  INTN   MinRow;
+} FBCON_WINDOW;
+
 typedef struct {
   UINT32 Magic;
   UINT32 WriteIdx;
@@ -29,8 +37,9 @@ typedef struct {
   UINT8  Data[MU_RING_LOG_CAPACITY];
 } MU_RING_LOG;
 
-STATIC volatile MU_RING_LOG *mRingLog       = NULL;
-STATIC BOOLEAN               mRingLogProbed = FALSE;
+STATIC volatile FBCON_WINDOW *p_Window      = NULL;
+STATIC volatile MU_RING_LOG  *mRingLog      = NULL;
+STATIC BOOLEAN                mRingLogProbed = FALSE;
 
 ARM_MEMORY_REGION_DESCRIPTOR_EX DisplayMemoryRegion;
 
@@ -64,6 +73,70 @@ GetFbScaleFactor(void)
   return (gWidth >= 2560) ? 3U : 2U;
 }
 
+STATIC
+INTN
+GetFbMinRow(unsigned ScaleFactor)
+{
+  INTN MinRow = 0;
+  if (p_Window != NULL && p_Window->Magic == FBCON_WIN_MAGIC) {
+    MinRow = p_Window->MinRow;
+  }
+  if (MinRow < 0 || MinRow >= m_MaxPosition.y - (INTN)ScaleFactor) {
+    MinRow = 0;
+  }
+  return MinRow;
+}
+
+STATIC
+VOID
+SetFbMinRow(INTN MinRow)
+{
+  if (p_Window == NULL) {
+    return;
+  }
+  p_Window->Magic    = FBCON_WIN_MAGIC;
+  p_Window->Reserved = 0U;
+  p_Window->MinRow   = MinRow;
+  WriteBackDataCacheRange((VOID *)(UINTN)p_Window, sizeof(FBCON_WINDOW));
+}
+
+STATIC
+VOID
+FbConClearRange(INTN StartRow)
+{
+  UINTN BytesPerPixel = gBpp / 8;
+  UINTN ScanlineBytes = gWidth * BytesPerPixel;
+  UINTN StartScanline;
+  UINTN ClearBytes;
+  UINT32 *Pixel32;
+
+  if (StartRow < 0 || BytesPerPixel == 0 || gWidth == 0 || gHeight == 0) {
+    return;
+  }
+
+  StartScanline = (UINTN)StartRow * FONT_HEIGHT;
+  if (StartScanline >= gHeight) {
+    return;
+  }
+
+  ClearBytes = (gHeight - StartScanline) * ScanlineBytes;
+  if (BytesPerPixel == 4) {
+    Pixel32 = (UINT32 *)(DisplayMemoryRegion.Address + StartScanline * ScanlineBytes);
+    for (UINTN i = 0; i < ClearBytes / 4; i++) {
+      Pixel32[i] = FB_BGRA8888_BLACK;
+    }
+  } else {
+    char *Pixels = (char *)DisplayMemoryRegion.Address + StartScanline * ScanlineBytes;
+    for (UINTN i = 0; i < ClearBytes; i++) {
+      Pixels[i] = 0;
+    }
+  }
+
+  WriteBackInvalidateDataCacheRange(
+      (VOID *)(DisplayMemoryRegion.Address + StartScanline * ScanlineBytes),
+      ClearBytes);
+}
+
 RETURN_STATUS
 EFIAPI
 SerialPortInitialize(VOID)
@@ -78,16 +151,18 @@ SerialPortInitialize(VOID)
   }
   
   p_Position = (FBCON_POSITION*)(DisplayMemoryRegion.Address + (FixedPcdGet32(PcdMipiFrameBufferWidth) * FixedPcdGet32(PcdMipiFrameBufferHeight) * FixedPcdGet32(PcdMipiFrameBufferPixelBpp) / 8));
+  p_Window   = (volatile FBCON_WINDOW *)(p_Position + 1);
 
   // Reset console
   FbConReset();
 
   if (p_Position != NULL) {
+    INTN MinRow = GetFbMinRow(GetFbScaleFactor());
     if (p_Position->x < 0 || p_Position->x >= m_MaxPosition.x) {
       p_Position->x = 0;
     }
-    if (p_Position->y < 0 || p_Position->y >= m_MaxPosition.y) {
-      p_Position->y = 0;
+    if (p_Position->y < MinRow || p_Position->y >= m_MaxPosition.y) {
+      p_Position->y = MinRow;
     }
   }
 
@@ -164,6 +239,7 @@ paint:
       intstate = ArmGetInterruptState();
       if (intstate)
         ArmDisableInterrupts();
+      SetFbMinRow(0);
       p_Position->x = 0;
       p_Position->y = 0;
       FbConClearLine(0, scale_factor);
@@ -179,8 +255,10 @@ paint:
       if (BottomThirdRow < 0 || BottomThirdRow >= m_MaxPosition.y - (INTN)scale_factor) {
         BottomThirdRow = 0;
       }
+      SetFbMinRow(BottomThirdRow);
       p_Position->x = 0;
       p_Position->y = BottomThirdRow;
+      FbConClearRange(BottomThirdRow);
       FbConClearLine(p_Position->y, scale_factor);
       if (intstate)
         ArmEnableInterrupts();
@@ -199,6 +277,15 @@ paint:
   intstate = ArmGetInterruptState();
   if (intstate)
     ArmDisableInterrupts();
+
+  {
+    INTN MinRow = GetFbMinRow(scale_factor);
+    if (p_Position->y < MinRow || p_Position->y >= m_MaxPosition.y - (INTN)scale_factor) {
+      p_Position->y = MinRow;
+      p_Position->x = 0;
+      FbConClearLine(p_Position->y, scale_factor);
+    }
+  }
 
   Pixels = (void *)DisplayMemoryRegion.Address;
   Pixels += p_Position->y * ((gBpp / 8) * FONT_HEIGHT * gWidth);
@@ -219,11 +306,12 @@ paint:
 newline:
   {
     INTN PrevRow = p_Position->y;
+    INTN MinRow  = GetFbMinRow(scale_factor);
     FbConFlushLine(PrevRow, scale_factor);
     p_Position->y += scale_factor;
     p_Position->x = 0;
-    if (p_Position->y >= m_MaxPosition.y - scale_factor) {
-      p_Position->y = 0;
+    if (p_Position->y < MinRow || p_Position->y >= m_MaxPosition.y - (INTN)scale_factor) {
+      p_Position->y = MinRow;
     }
     FbConClearLine(p_Position->y, scale_factor);
     if (intstate)

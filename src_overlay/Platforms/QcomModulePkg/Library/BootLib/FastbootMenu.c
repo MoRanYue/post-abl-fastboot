@@ -332,6 +332,7 @@ VOID DisplayFastbootMenu (VOID)
   if (IsEnableDisplayMenuFlagSupported ()) {
     OptionMenuInfo = &gMenuInfo;
     DrawMenuInit ();
+    DEBUG ((EFI_D_WARN, "\v[Fastboot] Log output confined to bottom 1/3\n"));
     OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
 
     Status = FastbootMenuShowScreen (OptionMenuInfo);

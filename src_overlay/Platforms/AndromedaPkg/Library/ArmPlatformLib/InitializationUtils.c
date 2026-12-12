@@ -30,6 +30,11 @@ VOID InitializeSharedUartBuffers(VOID)
 
   *(pFbConPosition + 0) = 0;
   *(pFbConPosition + 1) = 0;
+  /* Shared FBCON_WINDOW struct right after FBCON_POSITION: Magic='FWIN', MinRow=0 */
+  *(volatile UINT32 *)(pFbConPosition + 2) = 0x4E495746U;
+  *((volatile UINT32 *)(pFbConPosition + 2) + 1) = 0U;
+  *(pFbConPosition + 3) = 0;
+  WriteBackInvalidateDataCacheRange((VOID *)pFbConPosition, 32);
 #endif
 
   {
