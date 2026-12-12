@@ -163,8 +163,8 @@ STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
 };
 
 STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
-    {{"\nPress Volume Up or Down button to change selection\n"
-      "Press Power button to select\n\n"},
+    {{"\nPost-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series)\n"
+      "Volume up/down to browse menu, Power to select\n\n"},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -500,7 +500,15 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
     }
 
     mFastbootCommonMsgInfo[i].Location = Location;
-    Status = DrawMenu (&mFastbootCommonMsgInfo[i], &Height);
+    if (i == 0) {
+      Status = DrawMenuWithGradient (&mFastbootCommonMsgInfo[i],
+                                     "Gemini",
+                                     0x4796E3U,
+                                     0x9177C7U,
+                                     &Height);
+    } else {
+      Status = DrawMenu (&mFastbootCommonMsgInfo[i], &Height);
+    }
     if (Status != EFI_SUCCESS)
       return Status;
     Location += Height;

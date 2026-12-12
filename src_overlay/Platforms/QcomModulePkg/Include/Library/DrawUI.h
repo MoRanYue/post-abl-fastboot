@@ -203,6 +203,12 @@ SetMenuMsgInfo (MENU_MSG_INFO *MenuMsgInfo,
 EFI_STATUS
 DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *Height);
 EFI_STATUS
+DrawMenuWithGradient (MENU_MSG_INFO *TargetMenu,
+                      CONST CHAR8 *HighlightWord,
+                      UINT32 StartRgb,
+                      UINT32 EndRgb,
+                      UINT32 *Height);
+EFI_STATUS
 UpdateMsgBackground (MENU_MSG_INFO *MenuMsgInfo, UINT32 NewBgColor);
 EFI_STATUS BackUpBootLogoBltBuffer (VOID);
 VOID RestoreBootLogoBitBuffer (VOID);

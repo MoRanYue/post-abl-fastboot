@@ -595,6 +595,8 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"Warning: unable to read charger flash status (%r), bypassing check\n",
             b"PSerialno - %a\x00",
             b"PABL-FB Version - %a\x00",
+            b"\nPost-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series)\nVolume up/down to browse menu, Power to select\n\n",
+            b"Gemini\x00",
             b"No region lock info detected in RPMB, this is abnormal!\n",
             b"imei1\x00",
             b"imei2\x00",
@@ -604,6 +606,19 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing Lenovo Fastboot string {s!r}"
+            )
+        assert (
+            (has_arm64_movz_imm16(ll_pe, 0x96E3) or has_le_u32(ll_pe, 0x004796E3))
+            and (has_arm64_movz_imm16(ll_pe, 0x77C7) or has_le_u32(ll_pe, 0x009177C7))
+        ), (
+            f"{img_path.name}: LinuxLoader missing Gemini RGB gradient endpoints (#4796E3 -> #9177C7)"
+        )
+        for old_prompt in [
+            b"Press Volume Up or Down button to change selection",
+            b"Press Power button to select",
+        ]:
+            assert old_prompt not in ll_pe, (
+                f"{img_path.name}: LinuxLoader still contains legacy prompt string {old_prompt!r}"
             )
         assert has_arm64_lt_30000(ll_pe), (
             f"{img_path.name}: LinuxLoader missing 30000ms Fastboot battery refresh interval"

@@ -472,23 +472,35 @@ ManipulateMenuMsg (MENU_MSG_INFO *TargetMenu)
 }
 
 /**
-  Draw menu on the screen
-  @param[in] TargetMenu    The message info.
-  @param[in, out] pHeight  The Pointer for increased height.
-  @retval EFI_SUCCESS      The entry point is executed successfully.
-  @retval other            Some error occurs when executing this entry point.
+  Draw menu on the screen with optional per-character RGB gradient highlight
+  @param[in] TargetMenu      The message info.
+  @param[in] HighlightWord   Optional substring to overdraw with gradient.
+  @param[in] StartRgb        Start color in 0x00RRGGBB format.
+  @param[in] EndRgb          End color in 0x00RRGGBB format.
+  @param[in, out] pHeight    The Pointer for increased height.
+  @retval EFI_SUCCESS        The entry point is executed successfully.
+  @retval other              Some error occurs when executing this entry point.
 **/
-EFI_STATUS
-DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
+STATIC EFI_STATUS
+DrawMenuInternal (MENU_MSG_INFO *TargetMenu,
+                  CONST CHAR8 *HighlightWord,
+                  UINT32 StartRgb,
+                  UINT32 EndRgb,
+                  UINT32 *pHeight)
 {
   EFI_STATUS Status = EFI_SUCCESS;
   EFI_FONT_DISPLAY_INFO *FontDisplayInfo = NULL;
   EFI_IMAGE_OUTPUT *BltBuffer = NULL;
   EFI_HII_ROW_INFO *RowInfoArray = NULL;
-  UINTN RowInfoArraySize;
+  UINTN *ColumnInfoArray = NULL;
+  UINTN RowInfoArraySize = 0;
   CHAR16 FontMessage[MAX_MSG_SIZE];
   UINT32 Height = GetResolutionHeight ();
   UINT32 Width = GetResolutionWidth ();
+  UINTN MsgLen = 0;
+  UINTN MatchStart = 0;
+  UINTN MatchLen = 0;
+  BOOLEAN HasHighlight = FALSE;
 
   if (!Height || !Width) {
     Status = EFI_OUT_OF_RESOURCES;
@@ -522,6 +534,20 @@ DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
 
   ManipulateMenuMsg (TargetMenu);
   AsciiStrToUnicodeStrS (TargetMenu->Msg, FontMessage, MAX_MSG_SIZE);
+  MsgLen = StrLen (FontMessage);
+
+  if (HighlightWord != NULL && HighlightWord[0] != '\0') {
+    CONST CHAR8 *MatchPtr = AsciiStrStr (TargetMenu->Msg, HighlightWord);
+    if (MatchPtr != NULL) {
+      HasHighlight = TRUE;
+      MatchStart = (UINTN)(MatchPtr - TargetMenu->Msg);
+      MatchLen = AsciiStrLen (HighlightWord);
+    }
+  }
+
+  if (HasHighlight && MsgLen > 0) {
+    ColumnInfoArray = AllocateZeroPool ((MsgLen + 1) * sizeof (UINTN));
+  }
 
   Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
                                (VOID **) &gHiiFont);
@@ -535,7 +561,7 @@ DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
       EFI_HII_DIRECT_TO_SCREEN | EFI_HII_OUT_FLAG_WRAP, FontMessage,
       FontDisplayInfo, &BltBuffer, 0, /* BltX */
       TargetMenu->Location,           /* BltY */
-      &RowInfoArray, &RowInfoArraySize, NULL);
+      &RowInfoArray, &RowInfoArraySize, ColumnInfoArray);
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Failed to render a string to the display: %r\n",
             Status));
@@ -544,6 +570,70 @@ DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
 
   if (pHeight && RowInfoArraySize && RowInfoArray) {
     *pHeight = RowInfoArraySize * RowInfoArray[0].LineHeight;
+  }
+
+  if (HasHighlight && ColumnInfoArray != NULL &&
+      RowInfoArray != NULL && RowInfoArraySize > 0) {
+    UINTN StartR = (StartRgb >> 16) & 0xFFU;
+    UINTN StartG = (StartRgb >> 8) & 0xFFU;
+    UINTN StartB = StartRgb & 0xFFU;
+    UINTN EndR = (EndRgb >> 16) & 0xFFU;
+    UINTN EndG = (EndRgb >> 8) & 0xFFU;
+    UINTN EndB = EndRgb & 0xFFU;
+    UINTN Denom = (MatchLen > 1) ? (MatchLen - 1) : 1;
+    UINTN ColIdx = 0;
+    UINTN RowY = TargetMenu->Location;
+    UINTN RowIdx;
+
+    for (RowIdx = 0; RowIdx < RowInfoArraySize; RowIdx++) {
+      UINTN StartIdx = RowInfoArray[RowIdx].StartIndex;
+      UINTN EndIdx = RowInfoArray[RowIdx].EndIndex;
+      UINTN CharIdx;
+
+      if (RowInfoArray[RowIdx].LineWidth == 0 &&
+          StartIdx == EndIdx &&
+          StartIdx < MsgLen &&
+          FontMessage[StartIdx] != L'\n' &&
+          FontMessage[StartIdx] != L'\r') {
+        RowY += RowInfoArray[RowIdx].LineHeight;
+        continue;
+      }
+
+      for (CharIdx = StartIdx; CharIdx <= EndIdx && CharIdx < MsgLen; CharIdx++) {
+        UINTN CharX = (ColIdx < MsgLen) ? ColumnInfoArray[ColIdx] : (UINTN)~0;
+        ColIdx++;
+
+        if (CharIdx >= MatchStart && CharIdx < (MatchStart + MatchLen) &&
+            CharX != (UINTN)~0 && CharX < Width && RowY < Height) {
+          UINTN Step = CharIdx - MatchStart;
+          CHAR16 CharStr[2];
+          EFI_IMAGE_OUTPUT *CharBlt = BltBuffer;
+
+          FontDisplayInfo->ForegroundColor.Red =
+              (UINT8)((StartR * (Denom - Step) + EndR * Step + (Denom / 2)) / Denom);
+          FontDisplayInfo->ForegroundColor.Green =
+              (UINT8)((StartG * (Denom - Step) + EndG * Step + (Denom / 2)) / Denom);
+          FontDisplayInfo->ForegroundColor.Blue =
+              (UINT8)((StartB * (Denom - Step) + EndB * Step + (Denom / 2)) / Denom);
+          CharStr[0] = FontMessage[CharIdx];
+          CharStr[1] = L'\0';
+
+          gHiiFont->StringToImage (
+              gHiiFont,
+              EFI_HII_DIRECT_TO_SCREEN,
+              CharStr,
+              FontDisplayInfo,
+              &CharBlt,
+              CharX,
+              RowY,
+              NULL,
+              NULL,
+              NULL);
+        }
+      }
+
+      RowY += RowInfoArray[RowIdx].LineHeight;
+    }
   }
 
   /* For Bitmap mode, use EfiBltBufferToVideo, and set DestX,DestY as needed */
@@ -557,6 +647,11 @@ DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
                                    sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
 
 Exit:
+  if (ColumnInfoArray) {
+    FreePool (ColumnInfoArray);
+    ColumnInfoArray = NULL;
+  }
+
   if (RowInfoArray) {
     FreePool (RowInfoArray);
     RowInfoArray = NULL;
@@ -572,6 +667,39 @@ Exit:
     FontDisplayInfo = NULL;
   }
   return Status;
+}
+
+/**
+  Draw menu on the screen
+  @param[in] TargetMenu    The message info.
+  @param[in, out] pHeight  The Pointer for increased height.
+  @retval EFI_SUCCESS      The entry point is executed successfully.
+  @retval other            Some error occurs when executing this entry point.
+**/
+EFI_STATUS
+DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
+{
+  return DrawMenuInternal (TargetMenu, NULL, 0, 0, pHeight);
+}
+
+/**
+  Draw menu on the screen with a per-character RGB gradient on HighlightWord
+  @param[in] TargetMenu      The message info.
+  @param[in] HighlightWord   Substring to overdraw with gradient.
+  @param[in] StartRgb        Start color in 0x00RRGGBB format.
+  @param[in] EndRgb          End color in 0x00RRGGBB format.
+  @param[in, out] pHeight    The Pointer for increased height.
+  @retval EFI_SUCCESS        The entry point is executed successfully.
+  @retval other              Some error occurs when executing this entry point.
+**/
+EFI_STATUS
+DrawMenuWithGradient (MENU_MSG_INFO *TargetMenu,
+                      CONST CHAR8 *HighlightWord,
+                      UINT32 StartRgb,
+                      UINT32 EndRgb,
+                      UINT32 *pHeight)
+{
+  return DrawMenuInternal (TargetMenu, HighlightWord, StartRgb, EndRgb, pHeight);
 }
 
 /**

@@ -6,7 +6,7 @@
 
 ## BDS 与 Fastboot 菜单启动链路
 
-BDS 阶段移除了多余的启动项，直接引导 `LinuxLoader.efi`，进入带有 `Boot to ESP`（`\EFI\BOOT\BOOTAA64.EFI`）选项的 Fastboot UI。
+BDS 阶段移除了多余的启动项，直接引导 `LinuxLoader.efi`，进入带有 `Boot to ESP`（`\EFI\BOOT\BOOTAA64.EFI`）选项的 Fastboot UI。菜单顶部的提示语为 `Post-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series)` / `Volume up/down to browse menu, Power to select`，其中 `DrawUI.c` 通过 `DrawMenuWithGradient()` 结合 `ColumnInfoArray` 对 `Gemini` 按字符执行 `#4796E3` 到 `#9177C7` 的逐字 RGB 渐变重绘。
 
 ## 定向 `PM_PON_SOFT_SPARE`（`PMK8550 SDAM_2 0x7148`）写入
 
