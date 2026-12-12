@@ -603,10 +603,20 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"BootLinux: using StockABL bootconfig",
             b"GetSocDtb: selected DtbIdx=",
             b"GetBoardDtb: selected DtboIdx=",
+            b"androidboot.verifiedbootstate=green",
+            b"androidboot.vbmeta.device_state=locked",
+            b"androidboot.vbmeta.digest=",
+            b"pabl.erofs\x00",
+            b"init.pabl\x00",
+            b"/data/s2\x00",
+            b"pabl-init: bound /vendor/etc/fstab.qcom",
         ]:
             assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing Kernel/StockABL handoff symbol {s!r}"
+                f"{img_path.name}: LinuxLoader missing Kernel/StockABL/NO_AVB symbol {s!r}"
             )
+        assert b"androidboot.verifiedbootstate=orange" not in ll_pe, (
+            f"{img_path.name}: LinuxLoader still contains legacy verifiedbootstate=orange"
+        )
         cpudxe_pe = get_pe_by_guid("b8d9777e-d72a-451f-9bdb-bafb52a68415")
         dxe_pe = get_pe("DxeCore")
         for s in [

@@ -19,8 +19,10 @@
 │   └── patches/          # 自动导出的 QcomModulePkg git diff 补丁
 ├── scripts/
 │   ├── setup_wsl_env.sh          # WSL2 Ubuntu 22.04 编译环境与 mu_aloha_platforms 初始化
-│   ├── build_pakala.sh           # 一键同步 src_overlay、编译 BootShim 与 PakalaPkg V4 镜像
+│   ├── build_pakala.sh           # 一键同步 src_overlay、编译预初始化程序、BootShim 与 V4 镜像
+│   ├── no_avb_preinit.c          # 独立 AArch64 预初始化助手（用于 NO_AVB 场景二阶段 fstab 绑定）
 │   ├── verify_rebuilt_images.py  # 自动化校验 BootShim、MemoryMap、BDS、全部 DXE 二进制补丁
+│   ├── extract_logfs.py          # 从导出的 logfs 镜像提取启动与内核崩溃日志
 │   ├── unpack_and_extract.py     # 参考/固件解包与 DXE 提取工具
 │   └── sahara_900e_dump.py       # 900E Sahara 内存转储脚本
 ├── TODO.md

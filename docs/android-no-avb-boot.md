@@ -2,7 +2,7 @@
 
 [返回 README](../README.md)
 
-本文档说明当当前活动槽位缺失 `vbmeta` 分区时，如何通过 Post-ABL Fastboot APP（`fastboot boot`）完整引导原厂 Android 15（ZUXOS），以及当前采用 `orange` / `unlocked` bootconfig 绕过方案的实现细节与已知限制。
+本文档说明当当前活动槽位缺失 `vbmeta` 分区时，如何通过 Post-ABL Fastboot APP（`fastboot boot`）完整引导原厂 Android 15（ZUXOS），并在对齐 TEE KeyMint/SPU 与 Android `green` / `locked` 启动属性的同时正常挂载 `/dataext` 与全部 vendor 分区。
 
 ## 背景与阻塞链路
 
@@ -11,7 +11,7 @@
 1. 原厂 ABL 交接与 UEFI 退出异常：若沿用 EDK2 默认空设备树或退出 UEFI 时触发 AArch64 全缓存维护断言，会导致黑屏或死锁；若在 `ExitBootServices` 后误触栈内存，会在开启内核前崩溃。
 2. 一阶段 `first_stage_ramdisk` 等待 `vbmeta` 超时：`vendor_boot` 内置的 `first_stage_ramdisk/fstab.qcom` 带有 `avb=vbmeta` 与 `avb=vbmeta_system` 标志，一阶段 `init` 轮询 10 秒找不到 `vbmeta_a` 后直接触发内核崩溃或重启进入 900E。
 3. TEE KeyMint 与 StrongBox SPU 未初始化：`NO_AVB` 路径原本不会调用 `KeyMasterSetRotAndBootState()` 与 `SetVerifiedBootHash()`（及联动 `ShareKeyMintInfoWithSPU()`），同时也不向 `bootconfig` 写入 VerifiedBoot 参数，导致 `vold` 尝试初始化或解密 `/data` 时从 Keystore2 / KeyMint 收到 `-30`（`VERIFICATION_FAILED`）与 `-45`（`SECURE_HW_ACCESS_DENIED`），并伴随 `spss_utils` 30 秒事件等待超时，最终自动重启进入 recovery。
-4. 二阶段 `mount_all --early` 在 `/dataext` 处中止：一阶段挂载 `/vendor` 之后，二阶段 `init` 会执行 `mount_all /vendor/etc/fstab.qcom --early` 挂载只读镜像 `/vendor/etc/fstab.qcom`。该文件第 75 行的 `/dataext` 带有 `avb=vbmeta`；若 `bootconfig` 传递的是锁定状态（`verifiedbootstate=green`、`vbmeta.device_state=locked`），`libfs_avb` 会因找不到 `vbmeta_a` 而拒绝挂载并中断后续条目，致使 `persist`、`/vendor/firmware_mnt`、`/vendor/dsp`、`/vendor/bt_firmware`、`qmcs` 与 `spunvm` 全部未挂载，进而导致 ADSP/CDSP/WLAN 固件加载失败、多个 vendor HAL 反复崩溃并卡死在开机动画。
+4. 二阶段 `mount_all --early` 在 `/dataext` 处中止：一阶段挂载 `/vendor` 之后，二阶段 `init` 会执行 `mount_all /vendor/etc/fstab.qcom --early` 读取只读分区中的 `/vendor/etc/fstab.qcom`。该文件第 75 行的 `/dataext` 带有 `avb=vbmeta`；在 `verifiedbootstate=green` 与 `vbmeta.device_state=locked` 锁定态下，`libfs_avb` 会因找不到 `vbmeta_a` 而拒绝挂载并中断后续条目，致使 `persist`、`/vendor/firmware_mnt`、`/vendor/dsp`、`/vendor/bt_firmware`、`qmcs` 与 `spunvm` 全部未挂载，进而导致 ADSP/CDSP/WLAN 固件加载失败、多个 vendor HAL 反复崩溃并卡死在开机动画。
 
 ## 实现机制
 
@@ -20,44 +20,48 @@
 - 设备树与配置透传：`PrePi.c` 捕获原厂 ABL 传入的 FDT 物理地址，由 `BootLinux.c`（`CaptureStockAblHandoff` / `ApplyStockAblFdt`）快照原厂 FDT、kernel cmdline 与 `bootconfig`，并维护 `pakala_ramoops@f3000000` 保留内存区域以保留内核崩溃现场。
 - 缓存与寄存器跳转：`ShutdownServices.c` 移除在 AArch64 下会触发 `ASSERT(FALSE)` 的全缓存维护接口，改为针对栈区执行范围清刷与指令缓存无效化；`BootLinux.c` 将 `BS_BL_END` 时间戳记录移至 `ShutdownUefiBootServices()` 之前，并以纯寄存器传递参数执行 `JumpToKernel64`，避免关闭数据缓存后访问已分配栈内存。
 
-### 一阶段 `fstab` 内存 CPIO 覆写
+### 一阶段 `fstab` 与二阶段预初始化（Pre-Init + EROFS）内存 CPIO 覆写
 
-在 `BootLinux.c` 中通过 `ShouldStripFirstStageAvb()` 检测当前槽位是否缺少 `vbmeta`（如 `GetAVBVersion() == NO_AVB`）。命中时，`LoadAddrAndDTUpdate()` 在内存中解压 `vendor_boot` ramdisk 的 LZ4 legacy 块，解析 `newc` CPIO 提取 `first_stage_ramdisk/fstab.qcom`，执行以下纯内存替换后追加一个高优先级 `newc` CPIO 覆盖归档至合成 ramdisk 末尾：
+为了在不修改磁盘只读分区的前提下维持 `green` / `locked` 状态并使二阶段 `mount_all --early` 正常挂载 `/dataext` 与全部 vendor 分区，Post-ABL Fastboot 在内存中组合一阶段 CPIO 覆写与无依赖的二阶段预初始化钩子：
 
-- 剔除各逻辑分区与系统分区的 `avb=...` 及 `avb_keys=...` 挂载参数。
-- 注释带有 `avb` 的裸 `emmc` 占位分区条目（`boot`、`init_boot`、`vendor_boot`、`dtbo`、`recovery`）。
-- 全程只修改内存镜像，不改动磁盘上的 `vendor_boot_a` 或任何只读分区。
+- 一阶段 `fstab` 去 `avb` 与最小 EROFS 构建：`ShouldStripFirstStageAvb()` 命中缺失 `vbmeta` 槽位时，`LoadAddrAndDTUpdate()` 在内存中解压 `vendor_boot` ramdisk 的 LZ4 legacy 块，解析 `newc` CPIO 提取 `first_stage_ramdisk/fstab.qcom`，剔除各分区的 `avb` / `avb_keys` 参数并注释带有 `avb` 的裸 `emmc` `first_stage_mount` 占位条目。随后调用 `BuildSingleFileErofsImage()` 在内存中构造仅包含 `/fstab` 的只读 EROFS v1 镜像（`pabl.erofs`），并写入内联扩展属性 `security.selinux = u:object_r:vendor_configs_file:s0`。使用 `erofs` 而非直接绑定 `tmpfs` 文件的原因在于：Linux 6.6 内核 SELinux 对 `tmpfs` 采用 `SECURITY_FS_USE_TRANS`，在 `selinux_setup` 加载策略后会忽略策略前写入的 `security.selinux` 扩展属性并回退为 `u:object_r:tmpfs:s0`；而内核内置的 `erofs` 采用 `fs_use_xattr`，可原生保留 `u:object_r:vendor_configs_file:s0` 安全上下文。
+- 一阶段 `init` 入口改写与兼容布局：`DecompressInitRamdiskCpio()` 与 `ScanCpioLastFile()` 从 `init_boot` 解压扫描现有 `init` 与 `init.real`，`PatchFirstStageInitExecv()` 将二阶段入口字面量 `"/system/bin/init"` 替换为 `"/data/s2"`：
+  - 原厂或 GKI 布局（`stock-or-gki`）：将原 `init` 改写后另存为 `init.pabl`，由静态编译的预初始化程序占据 `/init`。
+  - KernelSU LKM 布局（`ksu-lkm`）：若 ramdisk 中同时存在 `init`（KernelSU 加载器）与 `init.real`（原厂一阶段 `init`），则保持 `init` 另存为 `init.pabl`、仅对 `init.real` 原地改写 `"/data/s2"`，保留 LKM 自身的一阶段接管逻辑。
+- 两阶段预初始化助手机制：`scripts/no_avb_preinit.c` 通过 `scripts/build_pakala.sh` 以独立无库（`-nostdlib -static -fno-pie -no-pie`）方式编译为 AArch64 ELF 并嵌入 `NoAvbPreInitBlob.h`：
+  - Stage 1（存在 `/init.pabl` 时作为 `/init` 执行）：在 `/data` 上挂载无 `MS_NOEXEC` 限制的 `tmpfs`（AOSP `FirstStageMain` 会主动将新 `tmpfs` 覆盖挂载到 `/mnt` 且带 `MS_NOEXEC`，而一阶段完全不挂载或触碰 `/data`，且 `system` 根目录已具备 `/data` 挂载点，可被 `SwitchRoot("/first_stage_ramdisk")` 与 `SwitchRoot("/system")` 的 `MS_MOVE` 完整保留），将 `/pabl.erofs` 复制到 `/data/fstab.erofs`（同时保留去 `avb` 后的 `/data/fstab.raw` 备份）、将自身复制到 `/data/s2`，移除 `/pabl.erofs` 并用 `/init.pabl` 替换还原 `/init` 后重新 `execve("/init")`。
+  - Stage 2（以 `/data/s2 selinux_setup` 参数唤醒）：通过 `/dev/loop-control`（设备号 `10:237`）分配回环设备（优先 `loop29`，冲突时回退 `LOOP_CTL_GET_FREE`），以 `LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR` 配置并只读挂载 `/data/fstab.erofs` 到 `/data/emnt`，将 `/data/emnt/fstab` bind mount 至 `/vendor/etc/fstab.qcom`（若存在 `/vendor/etc/fstab.default` 亦同步处理；仅当 EROFS 挂载失败时回退至 `/data/fstab.raw`）。随后卸载 `/data/emnt`、删除临时文件并执行 `umount2("/data", MNT_DETACH)`，使 `/data` 在二阶段 FBE 挂载用户分区前恢复完全干净的未挂载状态，最后 `execve("/system/bin/init", ...)` 继续执行 `selinux_setup`。
 
-### `NO_AVB` 路径下的 KeyMint 与 SPU 注入
+### `NO_AVB` 路径下的 KeyMint、SPU 与锁定态 `bootconfig` 对齐
 
 在 `VerifiedBoot.c` 的 `LoadImageNoAuthWrapper()` 中：
 
 - 在调用 `LoadImageNoAuth()` 覆写 `Info->Images[0].ImageSize` 为纯内核大小之前，先保存原始启动镜像缓冲区指针与完整大小 `OrigBootBuf` / `OrigBootSize`。
-- 在加载完成启动镜像后调用 `ProvisionKeyMintForNoAvb()`，从原始镜像末尾读取 64 字节 `AVBf` footer 及指向的 `AVB0` 元数据块，提取 OEM 公钥、`com.android.build.boot.os_version`、`com.android.build.boot.security_patch` 与 VBMeta SHA-256 摘要；若镜像未附带 `AVBf` footer，则依次回退至 `boot_img_hdr_v3.os_version`、预设版本号与镜像头部摘要。
-- 固定以 `Data.Color = GREEN` 与 `Data.IsUnlocked = FALSE` 调用 `KeyMasterSetRotAndBootState()` 与 `SetVerifiedBootHash()`，向 TEE Keymaster TA 注入 Root of Trust、BootState 与 VerifiedBootHash，并由 `KeymasterClient.c` 自动通过 `ShareKeyMintInfoWithSPU()`（`SPSSDxe_ShareKeyMintInfo()`）同步共享给 SPU 驱动。实机日志确认上述两次调用均返回 `Success`，使 `vold` 能够正常完成 `/data` 的 `encryptFstab` 建密钥与挂卷流程。
+- 在加载完成启动镜像后调用 `ProvisionKeyMintForNoAvb()`，从原始镜像末尾读取 64 字节 `AVBf` footer 及指向的 `AVB0` 元数据块，提取 OEM 公钥、`com.android.build.boot.os_version`、`com.android.build.boot.security_patch` 与 VBMeta SHA-256 摘要；若镜像未附带 `AVBf` footer，则依次回退至 `boot_img_hdr_v3.os_version`、预设版本号与镜像头部摘要，同时通过 `GetNoAvbProvisionedVbmetaDigest()` 导出摘要与大小。
+- 固定以 `Data.Color = GREEN` 与 `Data.IsUnlocked = FALSE` 调用 `KeyMasterSetRotAndBootState()` 与 `SetVerifiedBootHash()`，向 TEE Keymaster TA 注入 Root of Trust、BootState 与 VerifiedBootHash，并由 `KeymasterClient.c` 自动通过 `ShareKeyMintInfoWithSPU()`（`SPSSDxe_ShareKeyMintInfo()`）同步共享给 SPU 驱动。
 
 > [!CAUTION]
 > **在 `ProvisionKeyMintForNoAvb()` 中绝不可将 `Data.Color` 设为非 `GREEN` 值调用 `KeyMasterSetRotAndBootState()`；在 `efuse=1` 的安全设备上，`KeymasterClient.c` 在 `BootState->Color != GREEN` 分支会调用 `SetFuse(TZ_HLOS_IMG_TAMPER_FUSE)` 与 `SetFuse(TZ_HLOS_TAMPER_NOTIFY_FUSE)`，可能触发不可逆的硬件/安全状态篡改熔丝。**
 
-### 二阶段 `mount_all` 绕过与 `bootconfig` 注入
+在 `BootLinux.c` 构建合并 `bootconfig` 时，当 `ShouldStripFirstStageAvb()` 成立，除既有属性外同步写入以下锁定态属性与动态摘要，使内核 `bootconfig` 与 KeyMint / SPU 侧注入的 `GREEN` / `IsUnlocked=FALSE` / VBH 完全一致：
 
-当 `ShouldStripFirstStageAvb()` 成立时，`BootLinux.c` 在构建合并后的 `bootconfig` 时额外写入：
-
-- `androidboot.verifiedbootstate=orange`
+- `androidboot.verifiedbootstate=green`
 - `androidboot.keymaster=1`
-- `androidboot.vbmeta.device_state=unlocked`
+- `androidboot.vbmeta.device_state=locked`
+- `androidboot.vbmeta.avb_version=1.2`
+- `androidboot.vbmeta.hash_alg=sha256`
+- `androidboot.vbmeta.size` 与 `androidboot.vbmeta.digest`（由 `GetNoAvbProvisionedVbmetaDigest()` 动态填充与 `SetVerifiedBootHash()` 相同的 32 字节 SHA-256）
 
-二阶段 `init` 执行 `/vendor/etc/init/hw/init.target.rc` 中的 `mount_all /vendor/etc/fstab.qcom --early` 时，`libfs_avb` 依据解锁态进入跳过路径（`unlock state, skip /dataext verify`），仅跳过带 `avb=vbmeta` 且无法找到 `vbmeta_a` 的 `/dataext`，而不会中断 `mount_all` 流程，从而正常挂载 `/mnt/vendor/persist`、`/vendor/firmware_mnt`、`/vendor/dsp`、`/vendor/bt_firmware`、`/mnt/vendor/qmcs` 与 `/mnt/vendor/spunvm`，随后由 `--late` 完成 `/data` FBE 加密挂载并拉起完整桌面系统。
+在真机上，二阶段 `/vendor/etc/fstab.qcom` 会通过只读 EROFS bind mount 生效，保留 `u:object_r:vendor_configs_file:s0` 标签且已剥离 `/dataext` 上的 `avb=vbmeta`，因此 `/dataext`、`/mnt/vendor/persist`、`/vendor/firmware_mnt`、`/vendor/dsp`、`/vendor/bt_firmware`、`/mnt/vendor/qmcs`、`/mnt/vendor/spunvm` 以及 `/data` FBE 分区均可正常挂载并进入完整系统。
 
 ### `metadata` / `userdata` 清零注意事项
 
-`LinuxLoaderLib.c` 中的 `ErasePartition()` 调用块擦除协议（`EraseBlocks()`）时会返回 `EFI_SUCCESS`，但在当前 UFS 固件/驱动组合下不会真正清零 `metadata` 顶部的 F2FS 超级块。若设备此前在完整 AVB 环境下建立过 `/data` FBE 密钥，切换至 `NO_AVB` 后 `vold` 仍可能以旧密钥验证失败（`-30`）而退回 recovery；此时需通过 `fastboot flash` 向 `metadata` 与 `userdata` 写入头部全零镜像（例如 4 MiB 全零文件）以清除 F2FS 超级块，令系统按 `formattable` 规则重新格式化并初始化新的 FBE 密钥。
+`LinuxLoaderLib.c` 中的 `ErasePartition()` 调用块擦除协议（`EraseBlocks()`）时会返回 `EFI_SUCCESS`，但在当前 UFS 固件/驱动组合下不会真正清零 `metadata` 顶部的 F2FS 超级块。若设备此前在其他 AVB 密钥或状态下建立过 `/data` FBE 密钥，切换后 `vold` 仍可能以旧密钥验证失败（`-30`）而退回 recovery；此时需通过 `fastboot flash` 向 `metadata` 与 `userdata` 写入头部全零镜像（例如 4 MiB 全零文件）以清除 F2FS 超级块，令系统按 `formattable` 规则重新格式化并初始化新的 FBE 密钥。
 
-## `ORANGE` / `unlocked` 方案的限制与权衡（Drawbacks）
+## 当前方案的已知限制与权衡
 
-1. 系统属性呈现橙色解锁态：`androidboot.verifiedbootstate=orange` 与 `androidboot.vbmeta.device_state=unlocked` 会直接映射为只读属性 `ro.boot.verifiedbootstate=orange` 与 `ro.boot.vbmeta.device_state=unlocked`，向用户空间暴露未锁定状态，可能影响 Play Integrity / SafetyNet、银行或政企应用风控以及依赖设备锁态的高级别 DRM 能力。
-2. KeyMint 底层状态与 `ro.boot.*` 属性存在差异：为了避免触发篡改熔丝并维持 KeyMint 建密钥可用，TEE KeyMint / SPU 接收的是 `Color=GREEN` 与 `IsUnlocked=FALSE`，而内核/Android `bootconfig` 呈现为 `orange` / `unlocked`。同时比对 Key Attestation 硬件证明与系统启动属性的一致性检测工具将能察觉这一不匹配。
-3. `/dataext` 分区默认未挂载：只读 `/vendor` 内的 `/vendor/etc/fstab.qcom` 对 `/dataext` 声明了 `avb=vbmeta`；在当前依赖 `unlocked` 绕过的模式下，`libfs_avb` 会跳过 `/dataext` 的哈希树构建与挂载，该分区内容不会出现在 `/dataext`（若业务确实需要挂载 `/dataext`，后续需结合 `overlayfs` 在内存中另行覆写 `/vendor/etc/fstab.qcom`）。
-4. 失去只读系统分区的 dm-verity 完整性保护：一阶段内存 CPIO 移除了 `system`、`system_ext`、`product`、`vendor`、`vendor_dlkm`、`system_dlkm`、`odm` 的 `avb` 参数，二阶段跳过 `/dataext` 校验，因此系统启动期间不再验证这些分区的块级完整性。
-5. Debug Ramdisk 属性触发门控放宽：在 `ro.boot.verifiedbootstate=orange` 条件下，AOSP 一阶段 `init` 允许 ramdisk 中的 `/force_debuggable` 与 `/adb_debug.prop` 生效。正式发布的 Bootloader 构建不会注入上述调试文件，但若通过未签名镜像将调试文件注入 ramdisk，即可降低调试权限门槛。
-6. 跨 AVB 状态切换需重建用户数据加密：由于 `NO_AVB` 路径注入给 KeyMint 的 BootState / VBH 摘要与原厂完整 `vbmeta` 链存在差异，两套状态之间的 `/data` FBE 密钥通常不互通，首次从原厂环境切入或回退时需重新清空并初始化 `metadata` 与 `userdata`。
+1. 失去只读系统分区的 dm-verity 完整性保护：一阶段内存 CPIO 移除了 `system`、`system_ext`、`product`、`vendor`、`vendor_dlkm`、`system_dlkm`、`odm` 的 `avb` 参数，二阶段通过绑定覆写的 `/vendor/etc/fstab.qcom` 剥离了 `/dataext` 的 `avb=vbmeta`，因此系统启动期间不再验证这些分区的块级完整性。
+2. 依赖 `init_boot` 二进制字符串特征与特定挂载体：`PatchFirstStageInitExecv()` 需要在一阶段 `init`（或 `ksu-lkm` 模式下的 `init.real`）内匹配 `"/system/bin/init\0"` 以串接 Stage 2；若使用高度定制且不含该路径字面量的一阶段 `init`，则会自动退化为仅覆盖一阶段 `fstab`。此外 Stage 1/2 借用 `/data` 挂载临时 `tmpfs` 与只读 `erofs` 后备文件（挂载成功后对上层不可见，但 `loop29` 的 `backing_file` 内核属性仍会触发一次无害的 `vold` `getattr` SELinux 审计日志）。
+3. 保护虚拟机（pVM / AVF）在 Post-ABL 阶段不可用：原厂前期 UEFI/ABL 在移交控制权之前已推进 Gunyah Resource Manager 里程碑，Post-ABL EDK2 阶段不再注册 `RmVmProtocol`，且当前分区布局无 `pvmfw` 分区。
+4. 硬件密钥证明（Key Attestation）仍反映底层硬件熔丝与早期引导链：尽管用户空间只读属性与 TEE KeyMint 已统一为 `green` / `locked` 且摘要一致，但依赖服务端校验原厂签名链或硬件锁态熔丝的高级别远程证明仍受设备实际解锁硬件状态约束。
+5. 跨 AVB 状态切换需重建用户数据加密：由于 `NO_AVB` 路径注入给 KeyMint 的 BootState / VBH 摘要与原厂完整 `vbmeta` 链存在差异，两套状态之间的 `/data` FBE 密钥通常不互通，首次从原厂环境切入或回退时需重新清空并初始化 `metadata` 与 `userdata`。

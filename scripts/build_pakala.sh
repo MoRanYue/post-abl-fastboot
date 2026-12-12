@@ -79,6 +79,53 @@ sync_qcom_clo_baseline() {
     printf '%s\n' "${CLO_ABL_TAG}" > Platforms/QcomModulePkg/.clo_tag
 }
 
+echo "[0.5/6] Building freestanding AArch64 no_avb_preinit helper..."
+PREINIT_SRC="${REPO_WIN}/scripts/no_avb_preinit.c"
+PREINIT_ELF="${WORK_DIR}/no_avb_preinit.elf"
+PREINIT_HDR_TMP="${WORK_DIR}/NoAvbPreInitBlob.h.tmp"
+PREINIT_HDR_DST="${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h"
+aarch64-linux-gnu-gcc -nostdlib -static -Os -ffreestanding -fno-builtin \
+    -fno-pie -no-pie -fno-stack-protector -fno-ident \
+    -fno-asynchronous-unwind-tables -fno-unwind-tables \
+    -Wl,-e,_start,-z,max-page-size=4096,--build-id=none,-s \
+    -o "${PREINIT_ELF}" "${PREINIT_SRC}"
+UNDEF_SYMS="$(aarch64-linux-gnu-nm -u "${PREINIT_ELF}" | wc -l)"
+if [ "${UNDEF_SYMS}" -ne 0 ]; then
+    echo "ERROR: ${PREINIT_ELF} has ${UNDEF_SYMS} undefined symbols!" >&2
+    aarch64-linux-gnu-nm -u "${PREINIT_ELF}" >&2
+    exit 1
+fi
+python3 - "${PREINIT_ELF}" "${PREINIT_HDR_TMP}" <<'EOF'
+import sys
+elf_path, hdr_path = sys.argv[1], sys.argv[2]
+data = open(elf_path, "rb").read()
+lines = [
+    "/* Auto-generated from scripts/no_avb_preinit.c - DO NOT EDIT BY HAND */",
+    "#ifndef __NO_AVB_PREINIT_BLOB_H__",
+    "#define __NO_AVB_PREINIT_BLOB_H__",
+    "",
+    f"STATIC CONST UINT8 mNoAvbPreInitElf[{len(data)}] = {{",
+]
+for i in range(0, len(data), 12):
+    chunk = ", ".join(f"0x{b:02X}" for b in data[i:i + 12])
+    comma = "," if (i + 12) < len(data) else ""
+    lines.append(f"  {chunk}{comma}")
+lines.extend([
+    "};",
+    "",
+    "#endif /* __NO_AVB_PREINIT_BLOB_H__ */",
+    "",
+])
+with open(hdr_path, "wb") as f:
+    f.write("\n".join(lines).encode("ascii"))
+EOF
+if [ ! -f "${PREINIT_HDR_DST}" ] || ! cmp -s "${PREINIT_HDR_TMP}" "${PREINIT_HDR_DST}"; then
+    cp -f "${PREINIT_HDR_TMP}" "${PREINIT_HDR_DST}"
+    echo "      Updated NoAvbPreInitBlob.h ($(wc -c < "${PREINIT_ELF}") bytes)."
+else
+    echo "      NoAvbPreInitBlob.h unchanged ($(wc -c < "${PREINIT_ELF}") bytes)."
+fi
+
 if [ "${NEED_CLEAN}" -eq 1 ]; then
     echo "[1/6] Clean sync: Silicon/QC/Sm8750, PakalaPkg, QcomModulePkg (${CLO_ABL_TAG}), Build/PakalaPkg, and src_overlay..."
     rm -rf Silicon/QC/Sm8750/QcomPkg Platforms/PakalaPkg Build/PakalaPkg

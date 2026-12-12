@@ -706,6 +706,10 @@ ReadBe64 (CONST UINT8 *Buf)
          ((UINT64)Buf[6] << 8)  | ((UINT64)Buf[7]);
 }
 
+STATIC UINT8 mNoAvbVbhDigest[AVB_SHA256_DIGEST_SIZE];
+STATIC UINT32 mNoAvbVbmetaSize = 0;
+STATIC BOOLEAN mNoAvbVbhValid = FALSE;
+
 STATIC VOID
 ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
 {
@@ -725,6 +729,8 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
 
   ZeroMem (&Data, sizeof (Data));
   ZeroMem (VbhDigest, sizeof (VbhDigest));
+  mNoAvbVbhValid = FALSE;
+  mNoAvbVbmetaSize = 0;
   /* Never pass Color != GREEN to avoid triggering SetFuse in KeyMasterSetRotAndBootState. */
   Data.Color = GREEN;
   Data.IsUnlocked = FALSE;
@@ -778,6 +784,7 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
           avb_sha256_init (&VbhCtx);
           avb_sha256_update (&VbhCtx, (CONST uint8_t *)Vbm, (size_t)VbmetaSize);
           CopyMem (VbhDigest, avb_sha256_final (&VbhCtx), AVB_SHA256_DIGEST_SIZE);
+          mNoAvbVbmetaSize = (UINT32)VbmetaSize;
           HaveVbh = TRUE;
           HaveAvbFtr = TRUE;
         }
@@ -823,7 +830,13 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
                        (CONST uint8_t *)Info->Images[0].ImageBuffer,
                        HashLen);
     CopyMem (VbhDigest, avb_sha256_final (&VbhCtx), AVB_SHA256_DIGEST_SIZE);
+    mNoAvbVbmetaSize = (UINT32)HashLen;
     HaveVbh = TRUE;
+  }
+
+  if (HaveVbh) {
+    CopyMem (mNoAvbVbhDigest, VbhDigest, AVB_SHA256_DIGEST_SIZE);
+    mNoAvbVbhValid = TRUE;
   }
 
   DEBUG ((EFI_D_ERROR,
@@ -836,6 +849,22 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
 
   VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
+}
+
+BOOLEAN
+GetNoAvbProvisionedVbmetaDigest (
+  OUT UINT8  *OutDigest32,
+  OUT UINT32 *OutVbmetaSize
+  )
+{
+  if (!mNoAvbVbhValid || OutDigest32 == NULL) {
+    return FALSE;
+  }
+  CopyMem (OutDigest32, mNoAvbVbhDigest, AVB_SHA256_DIGEST_SIZE);
+  if (OutVbmetaSize != NULL) {
+    *OutVbmetaSize = mNoAvbVbmetaSize;
+  }
+  return TRUE;
 }
 
 STATIC EFI_STATUS

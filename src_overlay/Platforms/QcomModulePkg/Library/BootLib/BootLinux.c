@@ -91,6 +91,13 @@
 #include "libfdt.h"
 #include "Bootconfig.h"
 #include <ufdt_overlay.h>
+#include "NoAvbPreInitBlob.h"
+
+extern BOOLEAN
+GetNoAvbProvisionedVbmetaDigest (
+  OUT UINT8  *OutDigest32,
+  OUT UINT32 *OutVbmetaSize
+  );
 
 #ifndef DISABLE_KERNEL_PROTOCOL
 #include <Protocol/EFIKernelInterface.h>
@@ -807,7 +814,7 @@ UpdateBootParams (BootParamlist *BootParamlistPtr)
      of buffer for kernel relocation and take care of dynamic change in size
      of ramdisk. Add pagesize as a buffer space */
   {
-    UINT64 ExtraBootconfigSpace = 0x10000ULL;
+    UINT64 ExtraBootconfigSpace = 0x800000ULL;
     if (BootParamlistPtr->VendorBootconfigSize > 0 || mStockAblBootConfigLen > 0) {
       ExtraBootconfigSpace += (UINT64)BootParamlistPtr->VendorBootconfigSize +
                               (UINT64)mStockAblBootConfigLen +
@@ -2363,46 +2370,379 @@ AppendNewcEntry (
   return DataEnd;
 }
 
+typedef struct {
+  CONST CHAR8 *Path;
+  CONST UINT8 *Data;
+  UINTN        Size;
+  UINT32       Mode;
+} CPIO_OVERLAY_ENTRY;
+
 STATIC BOOLEAN
-BuildNewcCpioOverlay (
-  IN  CONST CHAR8 *RelPath,
-  IN  CONST UINT8 *FileData,
-  IN  UINTN        FileSize,
-  OUT UINT8      **OutCpio,
-  OUT UINTN       *OutCpioLen
+BuildMultiNewcCpioOverlay (
+  IN  CONST CPIO_OVERLAY_ENTRY *Entries,
+  IN  UINTN                     EntryCount,
+  OUT UINT8                   **OutCpio,
+  OUT UINTN                    *OutCpioLen
   )
 {
-  UINTN NameSize;
-  UINTN EntryLen;
   UINTN TrailerLen;
-  UINTN TotalLen;
+  UINTN TotalLen = 0;
   UINT8 *Buf;
   UINTN Written = 0;
+  UINTN Idx;
 
-  if (RelPath == NULL || OutCpio == NULL || OutCpioLen == NULL) {
+  if (Entries == NULL || EntryCount == 0 || OutCpio == NULL || OutCpioLen == NULL) {
     return FALSE;
   }
 
-  NameSize = AsciiStrLen (RelPath) + 1U;
-  EntryLen = ((CPIO_NEWC_HEADER_SIZE + NameSize + 3U) & ~(UINTN)3U) +
-             ((FileSize + 3U) & ~(UINTN)3U);
+  for (Idx = 0; Idx < EntryCount; Idx++) {
+    UINTN NameSize;
+    if (Entries[Idx].Path == NULL) {
+      return FALSE;
+    }
+    NameSize = AsciiStrLen (Entries[Idx].Path) + 1U;
+    TotalLen += ((CPIO_NEWC_HEADER_SIZE + NameSize + 3U) & ~(UINTN)3U) +
+                ((Entries[Idx].Size + 3U) & ~(UINTN)3U);
+  }
   TrailerLen = (CPIO_NEWC_HEADER_SIZE + 11U + 3U) & ~(UINTN)3U;
-  TotalLen = EntryLen + TrailerLen;
+  TotalLen += TrailerLen;
 
   Buf = AllocateZeroPool (TotalLen);
   if (Buf == NULL) {
     return FALSE;
   }
 
-  Written += AppendNewcEntry (
-               Buf + Written, 0x000F4240U, 0x000081A4U,
-               RelPath, FileData, (UINT32)FileSize);
+  for (Idx = 0; Idx < EntryCount; Idx++) {
+    Written += AppendNewcEntry (
+                 Buf + Written,
+                 0x000F4240U + (UINT32)Idx,
+                 Entries[Idx].Mode,
+                 Entries[Idx].Path,
+                 Entries[Idx].Data,
+                 (UINT32)Entries[Idx].Size);
+  }
   Written += AppendNewcEntry (
                Buf + Written, 0U, 0U, "TRAILER!!!", NULL, 0U);
 
   *OutCpio = Buf;
   *OutCpioLen = Written;
   return TRUE;
+}
+
+STATIC BOOLEAN
+DecompressInitRamdiskCpio (
+  IN  CONST UINT8 *CompBuf,
+  IN  UINTN        CompSize,
+  OUT UINT8      **OutCpio,
+  OUT UINTN       *OutCpioLen,
+  OUT BOOLEAN     *OutAllocated
+  )
+{
+  CONST UINTN OutCap = 24U * 1024U * 1024U;
+  UINT8 *OutBuf;
+  UINT8 *BlockBuf;
+  UINTN Pos;
+  UINTN TotalOut = 0;
+  UINT32 FirstMagic = 0;
+
+  if (CompBuf == NULL || CompSize < 8U || OutCpio == NULL ||
+      OutCpioLen == NULL || OutAllocated == NULL) {
+    return FALSE;
+  }
+
+  *OutCpio = NULL;
+  *OutCpioLen = 0;
+  *OutAllocated = FALSE;
+
+  if (CompareMem (CompBuf, "070701", 6) == 0) {
+    *OutCpio = (UINT8 *)CompBuf;
+    *OutCpioLen = CompSize;
+    *OutAllocated = FALSE;
+    return TRUE;
+  }
+
+  CopyMem (&FirstMagic, CompBuf, sizeof (FirstMagic));
+  if (FirstMagic != LZ4_LEGACY_MAGIC) {
+    return FALSE;
+  }
+
+  OutBuf = AllocatePool (OutCap);
+  if (OutBuf == NULL) {
+    return FALSE;
+  }
+  BlockBuf = AllocatePool (LZ4_MAX_BLOCK_UNCOMP_SIZE);
+  if (BlockBuf == NULL) {
+    FreePool (OutBuf);
+    return FALSE;
+  }
+
+  Pos = 4U;
+  while (Pos + 4U <= CompSize) {
+    UINT32 CompBlockSize = 0;
+    UINTN BlockOutLen = 0;
+
+    CopyMem (&CompBlockSize, CompBuf + Pos, sizeof (CompBlockSize));
+    if (CompBlockSize == LZ4_LEGACY_MAGIC) {
+      Pos += 4U;
+      continue;
+    }
+    if (CompBlockSize == 0 || (UINTN)CompBlockSize > CompSize - Pos - 4U) {
+      break;
+    }
+
+    if (!Lz4DecompressBlock (
+           CompBuf + Pos + 4U,
+           (UINTN)CompBlockSize,
+           BlockBuf,
+           LZ4_MAX_BLOCK_UNCOMP_SIZE,
+           &BlockOutLen)) {
+      break;
+    }
+
+    if (BlockOutLen > OutCap - TotalOut) {
+      FreePool (BlockBuf);
+      FreePool (OutBuf);
+      return FALSE;
+    }
+
+    if (BlockOutLen > 0) {
+      CopyMem (OutBuf + TotalOut, BlockBuf, BlockOutLen);
+      TotalOut += BlockOutLen;
+    }
+    Pos += 4U + (UINTN)CompBlockSize;
+  }
+
+  FreePool (BlockBuf);
+  if (TotalOut == 0) {
+    FreePool (OutBuf);
+    return FALSE;
+  }
+
+  *OutCpio = OutBuf;
+  *OutCpioLen = TotalOut;
+  *OutAllocated = TRUE;
+  return TRUE;
+}
+
+STATIC BOOLEAN
+ScanCpioLastFile (
+  IN  CONST UINT8  *CpioBuf,
+  IN  UINTN         CpioLen,
+  IN  CONST CHAR8  *TargetName,
+  OUT CONST UINT8 **OutData,
+  OUT UINTN        *OutSize
+  )
+{
+  UINTN Off = 0;
+  BOOLEAN Found = FALSE;
+
+  if (CpioBuf == NULL || TargetName == NULL ||
+      OutData == NULL || OutSize == NULL) {
+    return FALSE;
+  }
+
+  *OutData = NULL;
+  *OutSize = 0;
+
+  while (Off + CPIO_NEWC_HEADER_SIZE <= CpioLen) {
+    UINT32 FileSize = 0;
+    UINT32 NameSize = 0;
+    UINTN NameOff;
+    UINTN DataOff;
+    UINTN NextOff;
+    CONST CHAR8 *Name;
+    CONST CHAR8 *CmpName;
+
+    if (CompareMem (CpioBuf + Off, "070701", 6) != 0) {
+      break;
+    }
+
+    if (!ParseCpioHex32 ((CONST CHAR8 *)(CpioBuf + Off + 54U), &FileSize) ||
+        !ParseCpioHex32 ((CONST CHAR8 *)(CpioBuf + Off + 94U), &NameSize)) {
+      break;
+    }
+
+    NameOff = Off + CPIO_NEWC_HEADER_SIZE;
+    if (NameSize == 0 || NameSize > CpioLen - NameOff) {
+      break;
+    }
+
+    DataOff = (NameOff + (UINTN)NameSize + 3U) & ~(UINTN)3U;
+    if (DataOff > CpioLen || (UINTN)FileSize > CpioLen - DataOff) {
+      break;
+    }
+    NextOff = (DataOff + (UINTN)FileSize + 3U) & ~(UINTN)3U;
+
+    Name = (CONST CHAR8 *)(CpioBuf + NameOff);
+    if (AsciiStrnCmp (Name, "TRAILER!!!", 10) == 0) {
+      UINTN Scan = NextOff;
+      while (Scan < CpioLen && CpioBuf[Scan] == 0) {
+        Scan++;
+      }
+      if (Scan + CPIO_NEWC_HEADER_SIZE <= CpioLen &&
+          CompareMem (CpioBuf + Scan, "070701", 6) == 0) {
+        Off = Scan;
+        continue;
+      }
+      break;
+    }
+
+    CmpName = (Name[0] == '/') ? (Name + 1) : Name;
+    if (Name[NameSize - 1U] == '\0' && AsciiStrCmp (CmpName, TargetName) == 0) {
+      *OutData = CpioBuf + DataOff;
+      *OutSize = (UINTN)FileSize;
+      Found = TRUE;
+    }
+
+    if (NextOff <= Off) {
+      break;
+    }
+    Off = NextOff;
+  }
+
+  return Found;
+}
+
+STATIC VOID
+WriteLe16 (
+  OUT UINT8  *Dst,
+  IN  UINT16  Val
+  )
+{
+  Dst[0] = (UINT8)(Val & 0xFFU);
+  Dst[1] = (UINT8)((Val >> 8) & 0xFFU);
+}
+
+STATIC VOID
+WriteLe32 (
+  OUT UINT8  *Dst,
+  IN  UINT32  Val
+  )
+{
+  Dst[0] = (UINT8)(Val & 0xFFU);
+  Dst[1] = (UINT8)((Val >> 8) & 0xFFU);
+  Dst[2] = (UINT8)((Val >> 16) & 0xFFU);
+  Dst[3] = (UINT8)((Val >> 24) & 0xFFU);
+}
+
+STATIC VOID
+WriteLe64 (
+  OUT UINT8  *Dst,
+  IN  UINT64  Val
+  )
+{
+  WriteLe32 (Dst, (UINT32)(Val & 0xFFFFFFFFULL));
+  WriteLe32 (Dst + 4, (UINT32)(Val >> 32));
+}
+
+STATIC BOOLEAN
+BuildSingleFileErofsImage (
+  IN  CONST UINT8 *Payload,
+  IN  UINTN        PayloadLen,
+  OUT UINT8      **OutImg,
+  OUT UINTN       *OutImgLen
+  )
+{
+  STATIC CONST CHAR8 SelinuxCtx[] = "u:object_r:vendor_configs_file:s0";
+  CONST UINTN CtxLen = sizeof (SelinuxCtx) - 1U;
+  UINTN DataBlocks;
+  UINTN TotalBlocks;
+  UINTN ImgSize;
+  UINT8 *Img;
+  UINT8 Xattr[56];
+
+  if (OutImg == NULL || OutImgLen == NULL || PayloadLen > 0xFFFFFFFFU) {
+    return FALSE;
+  }
+
+  DataBlocks = (PayloadLen == 0) ? 1U : ((PayloadLen + 4095U) / 4096U);
+  TotalBlocks = 1U + DataBlocks;
+  ImgSize = TotalBlocks * 4096U;
+  Img = AllocateZeroPool (ImgSize);
+  if (Img == NULL) {
+    return FALSE;
+  }
+
+  /* EROFS superblock at 0x400 */
+  WriteLe32 (Img + 0x400U, 0xE0F5E1E2U);
+  Img[0x40CU] = 12U;
+  Img[0x40DU] = 0U;
+  WriteLe16 (Img + 0x40EU, 36U);
+  WriteLe64 (Img + 0x410U, 2ULL);
+  WriteLe32 (Img + 0x424U, (UINT32)TotalBlocks);
+
+  /* Shared 56-byte inline security.selinux xattr block (icount = 12) */
+  ZeroMem (Xattr, sizeof (Xattr));
+  Xattr[12] = 7U;
+  Xattr[13] = 6U; /* EROFS_XATTR_INDEX_SECURITY */
+  WriteLe16 (Xattr + 14U, (UINT16)CtxLen);
+  CopyMem (Xattr + 16U, "selinux", 7U);
+  CopyMem (Xattr + 23U, SelinuxCtx, CtxLen);
+
+  /* Root directory compact inode at 0x480 (nid 36) */
+  WriteLe16 (Img + 0x480U, 0x0004U); /* FLAT_INLINE, compact */
+  WriteLe16 (Img + 0x482U, 12U);
+  WriteLe16 (Img + 0x484U, 0x41EDU); /* 0040755 */
+  WriteLe16 (Img + 0x486U, 2U);
+  WriteLe32 (Img + 0x488U, 44U);
+  WriteLe32 (Img + 0x490U, 0xFFFFFFFFU);
+  WriteLe32 (Img + 0x494U, 1U);
+  CopyMem (Img + 0x4A0U, Xattr, sizeof (Xattr));
+
+  /* Three directory entries at 0x4D8 followed by "...fstab" at 0x4FC */
+  WriteLe64 (Img + 0x4D8U, 36ULL);
+  WriteLe16 (Img + 0x4E0U, 36U);
+  Img[0x4E2U] = 2U; /* FT_DIR */
+  WriteLe64 (Img + 0x4E4U, 36ULL);
+  WriteLe16 (Img + 0x4ECU, 37U);
+  Img[0x4EEU] = 2U; /* FT_DIR */
+  WriteLe64 (Img + 0x4F0U, 41ULL);
+  WriteLe16 (Img + 0x4F8U, 39U);
+  Img[0x4FAU] = 1U; /* FT_REG_FILE */
+  CopyMem (Img + 0x4FCU, "...fstab", 8U);
+
+  /* Regular file compact inode at 0x520 (nid 41) */
+  WriteLe16 (Img + 0x520U, 0x0000U); /* FLAT_PLAIN, compact */
+  WriteLe16 (Img + 0x522U, 12U);
+  WriteLe16 (Img + 0x524U, 0x81A4U); /* 0100644 */
+  WriteLe16 (Img + 0x526U, 1U);
+  WriteLe32 (Img + 0x528U, (UINT32)PayloadLen);
+  WriteLe32 (Img + 0x530U, 1U); /* raw_blkaddr = 1 */
+  WriteLe32 (Img + 0x534U, 2U);
+  CopyMem (Img + 0x540U, Xattr, sizeof (Xattr));
+
+  if (Payload != NULL && PayloadLen > 0) {
+    CopyMem (Img + 0x1000U, Payload, PayloadLen);
+  }
+
+  *OutImg = Img;
+  *OutImgLen = ImgSize;
+  return TRUE;
+}
+
+STATIC UINT32
+PatchFirstStageInitExecv (
+  IN OUT UINT8 *Buf,
+  IN     UINTN  Len
+  )
+{
+  STATIC CONST CHAR8 OrigStr[17] = "/system/bin/init";
+  STATIC CONST CHAR8 NewStr[17]  = "/data/s2\0\0\0\0\0\0\0\0";
+  UINT32 Hits = 0;
+  UINTN Idx;
+
+  if (Buf == NULL || Len < sizeof (OrigStr)) {
+    return 0;
+  }
+
+  for (Idx = 0; Idx <= Len - sizeof (OrigStr); Idx++) {
+    if (Buf[Idx] == '/' &&
+        CompareMem (Buf + Idx, OrigStr, sizeof (OrigStr)) == 0) {
+      CopyMem (Buf + Idx, NewStr, sizeof (NewStr));
+      Hits++;
+    }
+  }
+  return Hits;
 }
 
 STATIC EFI_STATUS
@@ -2516,11 +2856,112 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
             &PatchedFstab, &PatchedFstabLen,
             &PatchedLines, &CommentedEmmc) &&
           (PatchedLines > 0 || CommentedEmmc > 0)) {
+        CPIO_OVERLAY_ENTRY Entries[5];
+        UINTN EntryCount = 0;
+        UINT8 *InitCpioBuf = NULL;
+        UINTN InitCpioLen = 0;
+        BOOLEAN InitCpioAllocated = FALSE;
+        UINT8 *PatchedInitBuf = NULL;
+        UINT8 *ErofsImg = NULL;
+        UINTN ErofsImgLen = 0;
+        CONST CHAR8 *InitHookMode = "fstab-only";
+        UINT32 InitExecvHits = 0;
         UINT8 *CpioBuf = NULL;
         UINTN CpioLen = 0;
-        if (BuildNewcCpioOverlay (
-              FstabPath, (CONST UINT8 *)PatchedFstab, PatchedFstabLen,
-              &CpioBuf, &CpioLen)) {
+
+        Entries[EntryCount].Path = FstabPath;
+        Entries[EntryCount].Data = (CONST UINT8 *)PatchedFstab;
+        Entries[EntryCount].Size = PatchedFstabLen;
+        Entries[EntryCount].Mode = 0x000081A4U;
+        EntryCount++;
+
+        if (DecompressInitRamdiskCpio (
+              (CONST UINT8 *)(RamdiskImageBuffer + BootParamlistPtr->RamdiskOffset),
+              (UINTN)BootParamlistPtr->RamdiskSize,
+              &InitCpioBuf, &InitCpioLen, &InitCpioAllocated)) {
+          CONST UINT8 *OrigInit = NULL;
+          UINTN OrigInitSize = 0;
+          CONST UINT8 *OrigRealInit = NULL;
+          UINTN OrigRealInitSize = 0;
+          BOOLEAN HaveInit = ScanCpioLastFile (
+                               InitCpioBuf, InitCpioLen, "init",
+                               &OrigInit, &OrigInitSize);
+          BOOLEAN HaveRealInit = ScanCpioLastFile (
+                                   InitCpioBuf, InitCpioLen, "init.real",
+                                   &OrigRealInit, &OrigRealInitSize);
+
+          if (HaveRealInit && OrigRealInitSize > 0 && HaveInit && OrigInitSize > 0) {
+            PatchedInitBuf = AllocatePool (OrigRealInitSize);
+            if (PatchedInitBuf != NULL) {
+              CopyMem (PatchedInitBuf, OrigRealInit, OrigRealInitSize);
+              InitExecvHits = PatchFirstStageInitExecv (PatchedInitBuf, OrigRealInitSize);
+              if (InitExecvHits > 0) {
+                Entries[EntryCount].Path = "init.real";
+                Entries[EntryCount].Data = PatchedInitBuf;
+                Entries[EntryCount].Size = OrigRealInitSize;
+                Entries[EntryCount].Mode = 0x000081EDU;
+                EntryCount++;
+
+                Entries[EntryCount].Path = "init.pabl";
+                Entries[EntryCount].Data = OrigInit;
+                Entries[EntryCount].Size = OrigInitSize;
+                Entries[EntryCount].Mode = 0x000081EDU;
+                EntryCount++;
+
+                Entries[EntryCount].Path = "init";
+                Entries[EntryCount].Data = mNoAvbPreInitElf;
+                Entries[EntryCount].Size = sizeof (mNoAvbPreInitElf);
+                Entries[EntryCount].Mode = 0x000081EDU;
+                EntryCount++;
+                InitHookMode = "ksu-lkm";
+              } else {
+                FreePool (PatchedInitBuf);
+                PatchedInitBuf = NULL;
+              }
+            }
+          } else if (HaveInit && OrigInitSize > 0) {
+            PatchedInitBuf = AllocatePool (OrigInitSize);
+            if (PatchedInitBuf != NULL) {
+              CopyMem (PatchedInitBuf, OrigInit, OrigInitSize);
+              InitExecvHits = PatchFirstStageInitExecv (PatchedInitBuf, OrigInitSize);
+              if (InitExecvHits > 0) {
+                Entries[EntryCount].Path = "init.pabl";
+                Entries[EntryCount].Data = PatchedInitBuf;
+                Entries[EntryCount].Size = OrigInitSize;
+                Entries[EntryCount].Mode = 0x000081EDU;
+                EntryCount++;
+
+                Entries[EntryCount].Path = "init";
+                Entries[EntryCount].Data = mNoAvbPreInitElf;
+                Entries[EntryCount].Size = sizeof (mNoAvbPreInitElf);
+                Entries[EntryCount].Mode = 0x000081EDU;
+                EntryCount++;
+                InitHookMode = "stock-or-gki";
+              } else {
+                FreePool (PatchedInitBuf);
+                PatchedInitBuf = NULL;
+              }
+            }
+          }
+        }
+
+        if (InitExecvHits > 0 &&
+            BuildSingleFileErofsImage (
+              (CONST UINT8 *)PatchedFstab, PatchedFstabLen,
+              &ErofsImg, &ErofsImgLen)) {
+          Entries[EntryCount].Path = "pabl.erofs";
+          Entries[EntryCount].Data = ErofsImg;
+          Entries[EntryCount].Size = ErofsImgLen;
+          Entries[EntryCount].Mode = 0x000081A4U;
+          EntryCount++;
+        }
+
+        if (AsciiStrCmp (InitHookMode, "fstab-only") == 0) {
+          DEBUG ((EFI_D_WARN,
+                  "BootLinux: no /system/bin/init execv found in init_boot, fstab bind skipped\n"));
+        }
+
+        if (BuildMultiNewcCpioOverlay (Entries, EntryCount, &CpioBuf, &CpioLen)) {
           UINTN Pad = (4U - (UINTN)((RamdiskLoadAddr - RamdiskLoadAddrCopy) & 3ULL)) & 3U;
           if (RamdiskLoadAddr + Pad + CpioLen + 0x4000ULL <= BootParamlistPtr->KernelEndAddr) {
             if (Pad > 0) {
@@ -2532,14 +2973,23 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
             RamdiskLoadAddr += CpioLen;
             TotalRamdiskSize += (UINT32)CpioLen;
             DEBUG ((EFI_D_WARN,
-                    "BootLinux: appended no-vbmeta CPIO overlay for %a (patched=%u emmc_skipped=%u cpio=%uB)\n",
-                    FstabPath, PatchedLines, CommentedEmmc, (UINT32)CpioLen));
+                    "BootLinux: appended no-vbmeta CPIO overlay for %a (patched=%u emmc_skipped=%u mode=%a execv=%u erofs=%uB cpio=%uB)\n",
+                    FstabPath, PatchedLines, CommentedEmmc, InitHookMode, InitExecvHits, (UINT32)ErofsImgLen, (UINT32)CpioLen));
           } else {
             DEBUG ((EFI_D_ERROR,
                     "BootLinux: no room for CPIO overlay (%uB)\n",
                     (UINT32)CpioLen));
           }
           FreePool (CpioBuf);
+        }
+        if (ErofsImg != NULL) {
+          FreePool (ErofsImg);
+        }
+        if (PatchedInitBuf != NULL) {
+          FreePool (PatchedInitBuf);
+        }
+        if (InitCpioAllocated && InitCpioBuf != NULL) {
+          FreePool (InitCpioBuf);
         }
       }
       if (PatchedFstab != NULL) {
@@ -2622,7 +3072,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
       UINTN MaxMergedLen = (UINTN)BootParamlistPtr->VendorBootconfigSize +
                            (UINTN)mStockAblBootConfigLen +
                            (UINTN)BootParamlistPtr->FinalBootConfigLen +
-                           512U;
+                           1024U;
       CHAR8 *MergedBc = AllocateZeroPool (MaxMergedLen);
       UINTN MergedLen = 0;
 
@@ -2661,15 +3111,42 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
 
       if (ShouldStripFirstStageAvb (Info)) {
         STATIC CONST CHAR8 * CONST NoAvbVbProps[] = {
-          "androidboot.verifiedbootstate=orange",
+          "androidboot.verifiedbootstate=green",
           "androidboot.keymaster=1",
-          "androidboot.vbmeta.device_state=unlocked",
+          "androidboot.vbmeta.device_state=locked",
+          "androidboot.vbmeta.avb_version=1.2",
+          "androidboot.vbmeta.hash_alg=sha256",
         };
+        UINT8 VbhDigest[32];
+        UINT32 VbmetaSize = 0;
+
         for (UINTN Idx = 0; Idx < ARRAY_SIZE (NoAvbVbProps); Idx++) {
           AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
                                         NoAvbVbProps[Idx],
                                         AsciiStrLen (NoAvbVbProps[Idx]),
                                         FALSE);
+        }
+
+        if (GetNoAvbProvisionedVbmetaDigest (VbhDigest, &VbmetaSize)) {
+          CHAR8 SizeLine[64];
+          CHAR8 DigestLine[128];
+          UINTN CurPos;
+
+          AsciiSPrint (SizeLine, sizeof (SizeLine),
+                       "androidboot.vbmeta.size=%u", VbmetaSize);
+          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                        SizeLine, AsciiStrLen (SizeLine), FALSE);
+
+          AsciiSPrint (DigestLine, sizeof (DigestLine),
+                       "androidboot.vbmeta.digest=");
+          CurPos = AsciiStrLen (DigestLine);
+          for (UINTN Idx = 0; Idx < sizeof (VbhDigest) && (CurPos + 3U) <= sizeof (DigestLine); Idx++) {
+            AsciiSPrint (DigestLine + CurPos, sizeof (DigestLine) - CurPos,
+                         "%02x", VbhDigest[Idx]);
+            CurPos += 2U;
+          }
+          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                        DigestLine, AsciiStrLen (DigestLine), FALSE);
         }
       }
 
