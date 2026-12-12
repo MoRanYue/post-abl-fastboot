@@ -63,6 +63,10 @@
  */
 
 #include "AutoGen.h"
+#include "FastbootVersionInfo.h"
+#ifndef PABL_FB_VERSION_STR
+#define PABL_FB_VERSION_STR __DATE__
+#endif
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
@@ -187,7 +191,7 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      COMMON,
      0,
      NOACTION},
-    {{"Bootloader Version - "},
+    {{"PABL-FB Version - "},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -400,11 +404,9 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                    "Variant - %a %a", StrTemp, StrTemp1);
       break;
     case 4:
-      ZeroMem (VersionTemp, sizeof (VersionTemp));
-      GetBootloaderVersion (VersionTemp, sizeof (VersionTemp));
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Bootloader Version - %a", VersionTemp);
+                   "PABL-FB Version - %a", PABL_FB_VERSION_STR);
       break;
     case 5:
       ZeroMem (VersionTemp, sizeof (VersionTemp));

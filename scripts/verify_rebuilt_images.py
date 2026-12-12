@@ -568,6 +568,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"Battery Voltage - unavailable\x00",
             b"Warning: unable to read charger flash status (%r), bypassing check\n",
             b"PSerialno - %a\x00",
+            b"PABL-FB Version - %a\x00",
             b"No region lock info detected in RPMB, this is abnormal!\n",
             b"imei1\x00",
             b"imei2\x00",

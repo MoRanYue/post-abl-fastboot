@@ -4584,7 +4584,18 @@
                                 (VOID **) &gHiiFont);
 --- a/QcomModulePkg/Library/BootLib/FastbootMenu.c
 +++ b/QcomModulePkg/Library/BootLib/FastbootMenu.c
-@@ -72,13 +72,24 @@
+@@ -63,6 +63,10 @@
+  */
+ 
+ #include "AutoGen.h"
++#include "FastbootVersionInfo.h"
++#ifndef PABL_FB_VERSION_STR
++#define PABL_FB_VERSION_STR __DATE__
++#endif
+ #include <Library/BaseLib.h>
+ #include <Library/BaseMemoryLib.h>
+ #include <Library/DebugLib.h>
+@@ -72,13 +76,24 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
@@ -4609,7 +4620,7 @@
  
  STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
      {{"START"},
-@@ -88,7 +99,28 @@
+@@ -88,7 +103,28 @@
       OPTION_ITEM,
       0,
       RESTART},
@@ -4639,7 +4650,7 @@
       BIG_FACTOR,
       BGR_RED,
       BGR_BLACK,
-@@ -102,6 +134,13 @@
+@@ -102,6 +138,13 @@
       OPTION_ITEM,
       0,
       RECOVER},
@@ -4653,7 +4664,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +149,172 @@
+@@ -110,144 +153,172 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -4718,7 +4729,7 @@
       0,
       NOACTION},
 -    {{"VARIANT - "},
-+    {{"Bootloader Version - "},
++    {{"PABL-FB Version - "},
       COMMON_FACTOR,
       BGR_WHITE,
       BGR_BLACK,
@@ -4850,14 +4861,14 @@
 -  if (MessageLen > sizeof (MessageInfo->Msg)) {
 -    DEBUG ((EFI_D_ERROR, "Invalid message length: %d\n", MessageLen));
 -    return EFI_OUT_OF_RESOURCES;
+-  }
+-  for (Count = 0; Count < MessageLen; Count++) {
+-    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
 +  Status = ChgDetectProtocol->GetBatteryVoltage (&BattVoltage);
 +  if (!EFI_ERROR (Status)) {
 +    AsciiSPrint (Msg, MsgSize, "Battery Voltage - %u mV", BattVoltage);
 +    *FgColor = BGR_WHITE;
    }
--  for (Count = 0; Count < MessageLen; Count++) {
--    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
--  }
 -
 -  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
 -                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
@@ -4889,7 +4900,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +330,6 @@
+@@ -263,7 +334,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -4897,7 +4908,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +341,7 @@
+@@ -275,38 +345,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -4937,7 +4948,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,16 +353,11 @@
+@@ -318,16 +357,11 @@
    return Status;
  }
  
@@ -4955,7 +4966,7 @@
    UINT32 Location = 0;
    UINT32 OptionItem = 0;
    UINT32 Height = 0;
-@@ -335,19 +365,12 @@
+@@ -335,19 +369,12 @@
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
    CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
@@ -4977,7 +4988,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,68 +379,117 @@
+@@ -356,68 +383,115 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -4994,16 +5005,8 @@
        break;
      case 2:
 -      /* Get variant value */
-+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "Product Name - %a",
-+                   (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct));
-+      break;
-+    case 3:
-+      ZeroMem (StrTemp, sizeof (StrTemp));
-+      ZeroMem (StrTemp1, sizeof (StrTemp1));
-       BoardHwPlatformName (StrTemp, sizeof (StrTemp));
-       GetRootDeviceType (StrTemp1, sizeof (StrTemp1));
+-      BoardHwPlatformName (StrTemp, sizeof (StrTemp));
+-      GetRootDeviceType (StrTemp1, sizeof (StrTemp1));
 -
 -      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
 -                     sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp,
@@ -5016,22 +5019,29 @@
 -                     sizeof (StrTemp1));
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "Variant - %a %a", StrTemp, StrTemp1);
++                   "Product Name - %a",
++                   (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct));
        break;
--    case 3:
+     case 3:
 -      /* Get bootloader version */
-+    case 4:
-+      ZeroMem (VersionTemp, sizeof (VersionTemp));
-       GetBootloaderVersion (VersionTemp, sizeof (VersionTemp));
+-      GetBootloaderVersion (VersionTemp, sizeof (VersionTemp));
 -      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
 -                     sizeof (mFastbootCommonMsgInfo[i].Msg), VersionTemp,
 -                     sizeof (VersionTemp));
++      ZeroMem (StrTemp, sizeof (StrTemp));
++      ZeroMem (StrTemp1, sizeof (StrTemp1));
++      BoardHwPlatformName (StrTemp, sizeof (StrTemp));
++      GetRootDeviceType (StrTemp1, sizeof (StrTemp1));
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "Bootloader Version - %a", VersionTemp);
++                   "Variant - %a %a", StrTemp, StrTemp1);
        break;
--    case 4:
+     case 4:
 -      /* Get baseband version */
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "PABL-FB Version - %a", PABL_FB_VERSION_STR);
++      break;
 +    case 5:
        ZeroMem (VersionTemp, sizeof (VersionTemp));
        GetRadioVersion (VersionTemp, sizeof (VersionTemp));
@@ -5139,7 +5149,7 @@
        break;
      }
  
-@@ -429,12 +501,49 @@
+@@ -429,12 +503,49 @@
    }
  
    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
@@ -5191,7 +5201,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +552,7 @@
+@@ -443,6 +554,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -5199,7 +5209,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +564,5 @@
+@@ -454,7 +566,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -5207,6 +5217,16 @@
 -    DEBUG ((EFI_D_INFO, "Display menu is not enabled!\n"));
    }
  }
+--- a/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h
++++ b/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h
+@@ -0,0 +1,7 @@
++/* Auto-generated by scripts/build_pakala.sh - DO NOT EDIT BY HAND */
++#ifndef __FASTBOOT_VERSION_INFO_H__
++#define __FASTBOOT_VERSION_INFO_H__
++
++#define PABL_FB_VERSION_STR "3ecd18a (2026-12-13)"
++
++#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
 +++ b/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
 @@ -64,7 +64,11 @@
