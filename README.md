@@ -10,7 +10,6 @@
 - **SoC / 平台**：Qualcomm SM8750 (`Pakala`)
 - **内存 / 存储**：12 GB LPDDR5X + UFS
 - **显示面板**：`3840x2560` BOE NT36536E Dual-DSI Video-Mode LCD（`Panel_mojito_boe_nt36536e_38_dvt2.xml` 等）
-- **接口约束**：机身仅配备**单个 USB-C 接口**
 - **Boot 镜像格式**：Android Boot Image **v4**（携带 `BootShim` 与 LZMA 压缩的 `SM8750_EFI.fd`）
 
 ## 目录结构
@@ -58,11 +57,18 @@ bash scripts/build_pakala.sh
 python3 scripts/verify_rebuilt_images.py
 ```
 
-## 启动测试
-设备处于已解锁 Bootloader 的原厂 Fastboot 时，可通过以下命令临时内存启动（不会刷写本地分区）：
-```bash
-fastboot boot output/uefi_tb522_nosb_v4.img
+## 刷入与测试
+> [!IMPORTANT]
+> 本设备原厂 Bootloader **不支持 `fastboot boot` 临时引导命令**，且在常规 Fastboot 模式下**屏蔽了 `fastboot flash` 写入**。因此必须通过 **`fastbootd`** 或 **EDL（9008）** 刷入 `output/uefi_tb522_nosb_v4.img`（联想官方支持 EDL 刷机；操作前建议先备份当前槽位原厂 `boot` 镜像）。
+
+### 方式一：通过 `fastbootd` 刷入（需已解锁 Bootloader）
+```powershell
+adb reboot fastboot
+fastboot flash boot output/uefi_tb522_nosb_v4.img
 ```
+
+### 方式二：通过 EDL（9008）刷入
+进入高通 9008 下载模式后，使用联想官方支持的 EDL 刷机工具将 `output/uefi_tb522_nosb_v4.img` 写入当前活动槽位的 `boot_a` 或 `boot_b` 分区即可。
 
 > [!NOTE]
 > 本镜像的 Fastboot USB Gadget 描述符已对齐联想原厂 `abl_a.img`（`VID_18D1&PID_D00D`，厂商/产品/接口字符串为 `Google` / `Android` / `fastboot`），在 Windows 设备管理器中会枚举为标准 **`Android Bootloader Interface`**，可正常响应 `fastboot devices` 与各类 `fastboot` 命令。更多待办与已知局限请见 [TODO.md](TODO.md)。
