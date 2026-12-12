@@ -48,6 +48,7 @@
    - `Board.h` / `Board.c`、`FastbootCmds.c` 与 `FastbootMenu.c` 支持从 GPT `oemowninfo` 分区动态读取联想 **GSN**（`+0x00`, 32B）与 **PSN**（`+0x21`, 32B），保留大写 GSN 作为 `serialno` 与 USB `iSerialNumber`，并额外暴露 `fastboot getvar gsn` / `psn` 及 Fastboot UI `PSN - ` 行（`oemowninfo` 不可用时自动回退）。
 6. **A/B 槽位重试计数保护（`PartitionTableUpdate`）**：恢复 `IsUpdatePartitionAttributes()` 的 GPT 属性写回开关与循环内 `MaxHandles` 重置，并在 `LinuxLoader` 启动时调用 `MarkCurrentSlotSuccessful()` 自动将当前活动槽位 `boot_a`/`boot_b` 的 LUN4 GPT 属性置为 `Successful=1`、`RetryCount=7`、`Unbootable=0`（幂等操作，已置位时不产生额外磁盘写入），避免原厂 `abl` 在多次重启后耗尽重试计数退回官方 Fastboot 或切槽。
 7. **`logfs` 日志持久化、崩溃镜像与内核 `ramoops` 归档**：复用 LUN4 `logfs` FAT12 分区安全保存自编译 UEFI / `fastboot boot` 启动日志、UEFI 异常寄存器转储与内核早期 `ramoops` 日志（保留 ≥ 1 MiB 空闲空间且不触碰根目录原厂 `UefiLog0..9.txt`），并向内核注入 `ramoops` 命令行参数与 DTB `no-map` 保留内存节点。
+8. **Bootloader 级 `fastboot fetch` 与易失性危险命令门控**：在 `FastbootLib` 中实现标准 `fetch:` 协议命令（对外报告 `max-fetch-size: 0x30000000`，即 768 MiB，内部复用 16 MiB `gTxBuffer` 按 4 MiB 流式读盘发送）、长命令（256 字节）与长分区名 `partition-size:` 查询修复、USB 断连状态机复位，以及当次启动纯内存易失的 `oem allow-dangerous-commands <0|1>` 临时绕过开关。
 
 ## 日志持久化与排障（`logfs`）
 
@@ -78,7 +79,36 @@
   1. `FrameBufferSerialPortLib.c` 每次 `MuRingLogWrite` 同步写入 `UEFI RESV` 与 `LIVE_RING` 并回写 D-Cache；新启动检测到 `UEFI RESV` 被 XBL 清零时，先将上一轮 `LIVE_RING` 冻结至 `PREV_RING`。
   2. `LinuxLoader.c` 在初始化完成后先调用 `FlushPrevLogsToLogFs()` 归档 `PREV_RING` 与内核 `ramoops`，再调用 `FlushMuRingLogToLogFs("fastboot-init")`。
   3. 后续关键路径按需追加刷盘：`cmd-boot-start` / `cmd-boot-auth` / `cmd-boot-fail`（`FastbootCmds.c`）、`boot-linux-addr` / `boot-linux-dt` / `boot-linux-pre-ebs` / `boot-linux-exit`（`BootLinux.c`）、`boot-esp`（`LinuxLoader.c`）、`exit-bs` / `reboot` / `shutdown`（`ShutdownServices.c`）。
-* **导出日志**：热重启回到本 Fastboot 后，直接执行 `fastboot fetch logfs logfs.img` 拉取完整分区镜像并从 FAT12 中提取 `\FASTBOOT\` 与 `\KERNEL\` 文件即可。
+* **导出日志**：热重启回到本 Fastboot 后，直接执行 `fastboot fetch logfs logfs.img` 拉取完整分区镜像并从 FAT12 中提取 `\FASTBOOT\` 与 `\KERNEL\` 文件即可（若当前设备被判定为锁定态，可先执行 `fastboot oem allow-dangerous-commands 1` 再拉取）。
+
+## Fastboot 扩展命令与安全门控
+
+### 1. `fastboot fetch`（物理 GPT 分区导出）
+* **协议与分块大小**：在 `FastbootCmds.c` / `FastbootCmds.h` 中注册 `fetch:` 命令并发布 `getvar:max-fetch-size`（`0x30000000`，即 **768 MiB** / 805,306,368 字节，与 TB522 的 `max-download-size` 对齐，显著减少大分区拉取时的主机端刷屏）。设备端无需整块分配内存，内部以 `FASTBOOT_FETCH_IO_CHUNK_SIZE`（4 MiB）对齐流式读盘并通过现有 16 MiB DMA-safe `gTxBuffer` 发送。
+* **语法与特性**：支持标准 `fetch:<partition>[:<offset>[:<size>]]`：
+  * `offset` 与 `size` 同时支持 `0x` 十六进制与十进制，并在发包前完成边界与溢出校验；支持非 `4 KiB` 对齐的任意偏移与切片长度。
+  * 自动兼容 A/B 活动槽位回退（例如 `boot` 自动解析至当前活动槽位 `boot_a`/`boot_b`）。
+  * 修复了长命令截断（`MAX_FASTBOOT_COMMAND_SIZE` 放宽至 256 字节）、USB 断连状态机卡死（`FastbootResetState` 与 `WaitForTxComplete`）以及长分区名 `partition-size:` 动态回退查询（`MAX_GET_VAR_KEY_SIZE` 扩至 64 字节并在 `CmdGetVar` 补充 `GetPartitionSizeViaName` 回退）。
+* **适用范围边界**：运行在 UEFI Bootloader 模式（`is-userspace: no`），可导出 UFS 上的任意物理 GPT 分区（如 `boot_a`、`vendor_boot_a`、`logfs`、`super` 等）；不支持直接单独导出 `super` 内部的动态逻辑分区（`system_a` 等需在 `fastbootd` 下拉取，或整盘拉取 `super` 后解包）。
+* **使用示例**：
+  ```powershell
+  fastboot getvar max-fetch-size
+  fastboot fetch logfs logfs.img
+  fastboot fetch boot_a boot_a.img
+  ```
+
+### 2. `fastboot oem allow-dangerous-commands <0|1>`（当次启动易失绕过开关）
+* **定位与易失性**：在 `FastbootCmds.c` 中维护纯内存静态标志 `mAllowDangerousCommands`（在 `FastbootCmdsInit()` 中初始化为 `FALSE`），**不会写入 `devinfo`、UFS 或 NVRAM**，重启后自动失效，用于在解锁状态读取不稳定时临时允许单次会话执行受锁状态保护的命令。
+* **用法与状态查询**：
+  ```powershell
+  fastboot oem allow-dangerous-commands 1   # 开启当次启动绕过（返回 allow-dangerous-commands: 1 (volatile)）
+  fastboot oem allow-dangerous-commands 0   # 关闭绕过（返回 allow-dangerous-commands: 0）
+  fastboot oem allow-dangerous-commands     # 查询当前状态
+  fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem device-info 中附带显示）
+  ```
+* **门控范围与保留项**：
+  * 开启后允许在锁定状态下临时执行：`fetch:`、`flash:`、`erase:`、`set_active`、`boot`、`snapshot-update cancel` 以及 Critical 分区写入/擦除检查（`IsUnlocked () || mAllowDangerousCommands` / `IsUnlockCritical () || mAllowDangerousCommands`）。
+  * **刻意保持真实状态不变的项目**：`getvar:unlocked`、`oem device-info` 中的 `Device unlocked` / `Device critical unlocked` 行仍如实反映底层 `IsUnlocked()` / `IsUnlockCritical()` 读取结果；`flashing unlock` / `lock` / `unlock_critical` / `lock_critical` 仍校验真实状态，避免误触发状态修改或擦除操作。
 
 ## 构建与校验（WSL2 Ubuntu 22.04）
 ```bash
