@@ -91,7 +91,7 @@
 #define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 
 STATIC OPTION_MENU_INFO gMenuInfo;
-STATIC CHAR8 mLastBatteryRawMsg[MAX_RSP_SIZE];
+STATIC CHAR8 mLastBatteryRawMsg[MAX_MSG_SIZE];
 STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 STATIC UINT64 mLastBatteryRefreshMs;
 STATIC BOOLEAN mBatteryRefreshInitialized;
@@ -296,11 +296,12 @@ FormatFastbootBatteryInfo (OUT CHAR8 *Msg,
     if (!EFI_ERROR (Status)) {
       BOOLEAN IsOk = FlashInfo.bCanFlash &&
                      (FlashInfo.BattCurrVoltage >= FlashInfo.BattRequiredVoltage);
-      AsciiSPrint (Msg, MsgSize,
-                   "Battery Voltage - %u mV (Critical: %u mV, %a)",
-                   FlashInfo.BattCurrVoltage,
-                   FlashInfo.BattRequiredVoltage,
-                   IsOk ? "OK" : "LOW");
+      AsciiSPrint (
+          Msg, MsgSize,
+          "Battery Voltage - %u mV (Critical: %u mV, %a)",
+          FlashInfo.BattCurrVoltage,
+          FlashInfo.BattRequiredVoltage,
+          IsOk ? "OK" : "LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately");
       *FgColor = IsOk ? BGR_GREEN : BGR_RED;
       return;
     }
@@ -369,6 +370,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   UINT32 i = 0;
   CHAR8 StrTemp[MAX_RSP_SIZE] = "";
   CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
+  CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
   CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
   CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
 
@@ -486,11 +488,11 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                    "Oemowninfo Region Info - %a", StrTemp);
       break;
     case FASTBOOT_BATTERY_INFO_INDEX:
-      FormatFastbootBatteryInfo (StrTemp, sizeof (StrTemp),
+      FormatFastbootBatteryInfo (BatteryMsg, sizeof (BatteryMsg),
                                  &mFastbootCommonMsgInfo[i].FgColor);
       AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
-                    sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp);
-      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), StrTemp);
+                    sizeof (mFastbootCommonMsgInfo[i].Msg), BatteryMsg);
+      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), BatteryMsg);
       mLastBatteryFgColor = mFastbootCommonMsgInfo[i].FgColor;
       mLastBatteryRefreshMs = GetTimerCountms ();
       mBatteryRefreshInitialized = TRUE;
@@ -516,7 +518,7 @@ VOID RefreshFastbootDeviceInfo (VOID)
   UINT64 NowMs;
   UINT32 Height = 0;
   UINT32 FgColor = BGR_WHITE;
-  CHAR8 RawMsg[MAX_RSP_SIZE] = "";
+  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
 
   if (!IsEnableDisplayMenuFlagSupported () ||
       !mBatteryRefreshInitialized ||

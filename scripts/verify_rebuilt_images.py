@@ -590,6 +590,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"RPMB Region Info - %a\x00",
             b"Oemowninfo Region Info - %a\x00",
             b"Battery Voltage - %u mV (Critical: %u mV, %a)\x00",
+            b"LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately\x00",
             b"Battery Voltage - unavailable\x00",
             b"Warning: unable to read charger flash status (%r), bypassing check\n",
             b"PSerialno - %a\x00",

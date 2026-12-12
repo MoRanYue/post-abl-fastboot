@@ -4614,7 +4614,7 @@
 +#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 +
  STATIC OPTION_MENU_INFO gMenuInfo;
-+STATIC CHAR8 mLastBatteryRawMsg[MAX_RSP_SIZE];
++STATIC CHAR8 mLastBatteryRawMsg[MAX_MSG_SIZE];
 +STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 +STATIC UINT64 mLastBatteryRefreshMs;
 +STATIC BOOLEAN mBatteryRefreshInitialized;
@@ -4665,7 +4665,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +154,172 @@
+@@ -110,144 +154,173 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -4849,11 +4849,12 @@
 +    if (!EFI_ERROR (Status)) {
 +      BOOLEAN IsOk = FlashInfo.bCanFlash &&
 +                     (FlashInfo.BattCurrVoltage >= FlashInfo.BattRequiredVoltage);
-+      AsciiSPrint (Msg, MsgSize,
-+                   "Battery Voltage - %u mV (Critical: %u mV, %a)",
-+                   FlashInfo.BattCurrVoltage,
-+                   FlashInfo.BattRequiredVoltage,
-+                   IsOk ? "OK" : "LOW");
++      AsciiSPrint (
++          Msg, MsgSize,
++          "Battery Voltage - %u mV (Critical: %u mV, %a)",
++          FlashInfo.BattCurrVoltage,
++          FlashInfo.BattRequiredVoltage,
++          IsOk ? "OK" : "LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately");
 +      *FgColor = IsOk ? BGR_GREEN : BGR_RED;
 +      return;
 +    }
@@ -4901,7 +4902,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +335,6 @@
+@@ -263,7 +336,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -4909,7 +4910,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +346,7 @@
+@@ -275,38 +347,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -4949,7 +4950,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,16 +358,11 @@
+@@ -318,36 +359,25 @@
    return Status;
  }
  
@@ -4967,9 +4968,10 @@
    UINT32 Location = 0;
    UINT32 OptionItem = 0;
    UINT32 Height = 0;
-@@ -335,19 +370,12 @@
+   UINT32 i = 0;
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
++  CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
    CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
 -  UINT32 OptionTotal = ARRAY_SIZE (mFastbootOptionTitle);
 +  CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
@@ -4989,7 +4991,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,68 +384,116 @@
+@@ -356,68 +386,116 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -5140,18 +5142,18 @@
 +                   "Oemowninfo Region Info - %a", StrTemp);
 +      break;
 +    case FASTBOOT_BATTERY_INFO_INDEX:
-+      FormatFastbootBatteryInfo (StrTemp, sizeof (StrTemp),
++      FormatFastbootBatteryInfo (BatteryMsg, sizeof (BatteryMsg),
 +                                 &mFastbootCommonMsgInfo[i].FgColor);
 +      AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
-+                    sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp);
-+      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), StrTemp);
++                    sizeof (mFastbootCommonMsgInfo[i].Msg), BatteryMsg);
++      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), BatteryMsg);
 +      mLastBatteryFgColor = mFastbootCommonMsgInfo[i].FgColor;
 +      mLastBatteryRefreshMs = GetTimerCountms ();
 +      mBatteryRefreshInitialized = TRUE;
        break;
      }
  
-@@ -429,12 +505,50 @@
+@@ -429,12 +507,50 @@
    }
  
    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
@@ -5168,7 +5170,7 @@
 +  UINT64 NowMs;
 +  UINT32 Height = 0;
 +  UINT32 FgColor = BGR_WHITE;
-+  CHAR8 RawMsg[MAX_RSP_SIZE] = "";
++  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
 +
 +  if (!IsEnableDisplayMenuFlagSupported () ||
 +      !mBatteryRefreshInitialized ||
@@ -5204,7 +5206,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +557,7 @@
+@@ -443,6 +559,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -5212,7 +5214,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +569,5 @@
+@@ -454,7 +571,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -5227,7 +5229,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "02c78b2 (2026-12-13)"
++#define PABL_FB_VERSION_STR "db146a0 (2026-12-13)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
