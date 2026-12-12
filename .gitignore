@@ -5,7 +5,8 @@
 /extracted_rm10/
 /unpacked_uefi_app/
 /uefi_app.img
-
+*.img
+/logfs_out
 # Generated build artifacts
 /output/
 

@@ -37,5 +37,10 @@
 
 ## 4. 导出日志与 900E 内存转储
 
-- 导出 `logfs` 日志：热重启回到本 Fastboot 后，执行 `fastboot fetch logfs logfs.img` 拉取完整分区镜像并从 FAT12 中提取 `\FASTBOOT\` 与 `\KERNEL\` 文件即可。如果当前设备被判定为锁定状态，可参考 [Fastboot 扩展命令与安全门控](fastboot-commands.md) 先执行 `fastboot oem allow-dangerous-commands 1` 再拉取。
+- 导出 `logfs` 日志：热重启回到本 Fastboot 后，执行 `fastboot fetch logfs logfs.img` 拉取完整分区镜像。如果当前设备被判定为锁定状态，可参考 [Fastboot 扩展命令与安全门控](fastboot-commands.md) 先执行 `fastboot oem allow-dangerous-commands 1` 再拉取。拉取完成后，可使用 [scripts/extract_logfs.py](../scripts/extract_logfs.py) 解析 FAT12 镜像并提取其中的 `\FASTBOOT\` 与 `\KERNEL\` 等日志目录（默认读取 `logfs.img` 并输出至 `logfs_out`，也可通过位置参数和 `-o` / `--output` 指定输入镜像与输出目录）：
+
+  ```powershell
+  python scripts/extract_logfs.py
+  python scripts/extract_logfs.py path/to/logfs.img -o path/to/out_dir
+  ```
 - 900E 内存转储：若设备进入高通 900E Sahara 转储模式，可使用 `scripts/sahara_900e_dump.py` 配合排障收集内存转储。
