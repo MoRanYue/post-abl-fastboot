@@ -3410,6 +3410,109 @@ CmdOemAllowDangerousCommands (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 }
 
+typedef struct {
+  CONST CHAR8 *Name;
+  UINT32 Offset;
+  UINT32 Length;
+} LENOVO_OEMOWNINFO_ITEM;
+
+STATIC CONST LENOVO_OEMOWNINFO_ITEM mLenovoOemOwnInfoTable[] = {
+    {"sn",           LENOVO_OEMOWNINFO_GSN_OFFSET,              LENOVO_OEMOWNINFO_GSN_LEN},
+    {"psn",          LENOVO_OEMOWNINFO_PSN_OFFSET,              LENOVO_OEMOWNINFO_PSN_LEN},
+    {"skuid",        LENOVO_OEMOWNINFO_SKUID_OFFSET,            LENOVO_OEMOWNINFO_SKUID_LEN},
+    {"fingerprint",  LENOVO_OEMOWNINFO_FINGERPRINT_OFFSET,      LENOVO_OEMOWNINFO_FINGERPRINT_LEN},
+    {"countrycode",  LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET,      LENOVO_OEMOWNINFO_COUNTRYCODE_LEN},
+    {"btmac",        LENOVO_OEMOWNINFO_BTMAC_OFFSET,            LENOVO_OEMOWNINFO_BTMAC_LEN},
+    {"wifimac",      LENOVO_OEMOWNINFO_WIFIMAC_OFFSET,          LENOVO_OEMOWNINFO_WIFIMAC_LEN},
+    {"usbdebugflag", LENOVO_OEMOWNINFO_USBDEBUGFLAG_OFFSET,     LENOVO_OEMOWNINFO_USBDEBUGFLAG_LEN},
+    {"vibcalil",     LENOVO_OEMOWNINFO_VIBCALIL_OFFSET,         LENOVO_OEMOWNINFO_VIBCALIL_LEN},
+    {"vibcalir",     LENOVO_OEMOWNINFO_VIBCALIR_OFFSET,         LENOVO_OEMOWNINFO_VIBCALIR_LEN},
+    {"displayid",    LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET, LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN},
+    {"model",        LENOVO_OEMOWNINFO_MODELNAME_OFFSET,        LENOVO_OEMOWNINFO_MODELNAME_LEN},
+    {"channelid",    LENOVO_OEMOWNINFO_CHANNELID_OFFSET,        LENOVO_OEMOWNINFO_CHANNELID_LEN},
+};
+
+STATIC VOID
+CmdOemOwnInfoGet (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CONST CHAR8 *Ptr;
+  CHAR8 FieldName[64];
+  UINTN Len;
+  UINTN i;
+  CONST LENOVO_OEMOWNINFO_ITEM *Item = NULL;
+  CHAR8 ReadBuf[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
+  EFI_STATUS Status;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    FastbootFail ("No arg input,please check");
+    return;
+  }
+
+  Ptr = Arg + 1;
+  while (*Ptr == ' ') {
+    Ptr++;
+  }
+
+  Len = AsciiStrLen (Ptr);
+  while ((Len > 0) &&
+         ((Ptr[Len - 1] == ' ') ||
+          (Ptr[Len - 1] == '\r') ||
+          (Ptr[Len - 1] == '\n'))) {
+    Len--;
+  }
+
+  if (Len == 0) {
+    FastbootFail ("No arg input,please check");
+    return;
+  }
+
+  if (Len >= sizeof (FieldName)) {
+    FastbootInfo ("\tnull");
+    WaitForTransferComplete ();
+    FastbootOkay ("");
+    return;
+  }
+
+  CopyMem (FieldName, Ptr, Len);
+  FieldName[Len] = '\0';
+
+  for (i = 0; i < ARRAY_SIZE (mLenovoOemOwnInfoTable); i++) {
+    if (AsciiStrCmp (mLenovoOemOwnInfoTable[i].Name, FieldName) == 0) {
+      Item = &mLenovoOemOwnInfoTable[i];
+      break;
+    }
+  }
+
+  if (Item == NULL) {
+    FastbootInfo ("\tnull");
+    WaitForTransferComplete ();
+    FastbootOkay ("");
+    return;
+  }
+
+  if (Item->Length >= sizeof (ReadBuf)) {
+    FastbootFail ("Error reading oemowninfo partition");
+    return;
+  }
+
+  ZeroMem (ReadBuf, sizeof (ReadBuf));
+  Status = BoardReadLenovoOemOwnInfoRaw (Item->Offset, Item->Length, ReadBuf);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Error reading oemowninfo partition");
+    return;
+  }
+
+  ReadBuf[Item->Length] = '\0';
+  FastbootInfo (ReadBuf);
+  WaitForTransferComplete ();
+  FastbootOkay ("");
+}
+
 STATIC VOID
 CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
@@ -4438,6 +4541,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem reboot-post-abl", CmdOemRebootPostAbl},
       {"oem reboot-edl", CmdOemRebootEdl},
       {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
+      {"oem oemowninfo-get", CmdOemOwnInfoGet},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
 #endif

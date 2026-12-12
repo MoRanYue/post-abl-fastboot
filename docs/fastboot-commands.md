@@ -59,15 +59,40 @@ fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem devi
 | --- | --- |
 | `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot to EDL` 触发，锁定态与解锁态均可用） |
+| `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
 | `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
 | `fastboot continue` | 退出当前 Fastboot 菜单并继续引导默认启动目标 |
-| `fastboot getvar gsn` | 读取从 `oemowninfo` 解析的设备 GSN |
-| `fastboot getvar psn` | 读取从 `oemowninfo` 解析的设备 PSN |
+| `fastboot getvar gserialno` | 读取从 `oemowninfo` 解析的设备 GSN |
+| `fastboot getvar pserialno` | 读取从 `oemowninfo` 解析的设备 PSN |
 | `fastboot getvar serialno` | 读取用于 Fastboot 与 USB `iSerialNumber` 的序列号（优先大写 GSN） |
+| `fastboot getvar build.display.id` | 读取 `oemowninfo` 中的系统显示版本号（`displayid`） |
+| `fastboot getvar modelname` | 读取 `oemowninfo` 中的设备型号名称（`model`） |
+| `fastboot getvar hwboardid` | 读取 `BoardIdDxe` 提供的硬件板号（`GetProjectHwID`） |
+| `fastboot getvar BL_UNLOCK_SN1` / `BL_UNLOCK_SN2` | 读取由 SoC 序列号与 UFS 产品序列号 SHA-256 派生的两部分解锁校验串 |
 | `fastboot getvar devinfo-source` | 读取当前 `DeviceInfo` 的实际数据源：`rpmb`、`devinfo-part` 或 `defaults` |
 | `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |
 | `fastboot getvar oemowninfo-region` | 只读读取 `oemowninfo` 分区 `+0x00E4` 的 `countrycode` 字段（例如 `CNXX`） |
 | `fastboot getvar rollback-index:0` ~ `31` | 只读输出 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable` |
+
+### `oem oemowninfo-get` 支持字段表
+
+该命令仅执行只读 `BlkIo->ReadBlocks`，支持原厂 ABL 的全部 13 个字段（命令名为 `oemowninfo-get`，与 GPT 分区名 `oemowninfo` 一致）：
+
+| 字段名 | 偏移 | 长度（字节） | 说明 |
+| --- | --- | --- | --- |
+| `sn` | `0x0000` | 32 | 设备 GSN |
+| `psn` | `0x0021` | 32 | 设备 PSN |
+| `skuid` | `0x0042` | 32 | 联想 SKU 标识 |
+| `fingerprint` | `0x0063` | 128 | 联想指纹信息 |
+| `countrycode` | `0x00E4` | 32 | 国家 / 地区码（如 `CNXX`） |
+| `btmac` | `0x0105` | 32 | 蓝牙 MAC 原始槽位（前 6 字节按逆序存放） |
+| `wifimac` | `0x0126` | 32 | Wi-Fi MAC 原始槽位（前 6 字节按正序存放） |
+| `usbdebugflag` | `0x0147` | 32 | USB 调试标志 |
+| `vibcalil` | `0x0168` | 16 | 左振动马达校准数据 |
+| `vibcalir` | `0x0179` | 16 | 右振动马达校准数据 |
+| `displayid` | `0x018A` | 128 | 系统显示版本号 |
+| `model` | `0x020B` | 32 | 设备型号名称 |
+| `channelid` | `0x022E` | 1 | 渠道标识字节 |
 
 ## RPMB 状态与回滚索引说明
 

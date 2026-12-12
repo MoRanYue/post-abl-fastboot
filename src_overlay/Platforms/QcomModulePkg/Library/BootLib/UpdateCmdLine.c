@@ -107,6 +107,29 @@ STATIC CONST CHAR8 *DynamicBootDeviceCmdLine =
 STATIC CONST CHAR8 *BootDeviceCmdLine = " androidboot.bootdevice=";
 
 STATIC CONST CHAR8 *UsbSerialCmdLine = " androidboot.serialno=";
+
+STATIC CHAR8 mLenovoPsnBuf[LENOVO_OEMOWNINFO_PSN_LEN + 1];
+STATIC CHAR8 mLenovoGsnBuf[LENOVO_OEMOWNINFO_GSN_LEN + 1];
+STATIC CHAR8 mLenovoWifiAddrBuf[LENOVO_OEMOWNINFO_MAC_STR_LEN];
+STATIC CHAR8 mLenovoBtAddrBuf[LENOVO_OEMOWNINFO_MAC_STR_LEN];
+STATIC CHAR8 mLenovoCountryCodeBuf[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
+
+typedef EFI_STATUS (*LENOVO_FIELD_READER) (CHAR8 *Buf, UINT32 Len);
+
+typedef struct {
+  CONST CHAR8 *Key;
+  CHAR8 *Buf;
+  UINT32 BufSize;
+  LENOVO_FIELD_READER Reader;
+} LENOVO_BOOT_PARAM_ENTRY;
+
+STATIC CONST LENOVO_BOOT_PARAM_ENTRY mLenovoBootParams[] = {
+    {" androidboot.lenovo.psn=",      mLenovoPsnBuf,         sizeof (mLenovoPsnBuf),         BoardReadLenovoPsn},
+    {" androidboot.lenovo.gsn=",      mLenovoGsnBuf,         sizeof (mLenovoGsnBuf),         BoardReadLenovoGsn},
+    {" androidboot.lenovo.wifiaddr=", mLenovoWifiAddrBuf,    sizeof (mLenovoWifiAddrBuf),    BoardReadLenovoWifiMac},
+    {" androidboot.lenovo.btaddr=",   mLenovoBtAddrBuf,      sizeof (mLenovoBtAddrBuf),      BoardReadLenovoBtMac},
+    {" androidboot.countrycode=",     mLenovoCountryCodeBuf, sizeof (mLenovoCountryCodeBuf), BoardReadLenovoCountryCode},
+};
 STATIC CONST CHAR8 *AndroidBootMode = " androidboot.mode=";
 STATIC CONST CHAR8 *LogLevel = " quite";
 STATIC CONST CHAR8 *BatteryChgPause = " androidboot.mode=charger";
@@ -799,10 +822,22 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
   }
 
   if (Param->HeaderVersion <= BOOT_HEADER_VERSION_THREE) {
+    UINTN i;
+
     Src = Param->UsbSerialCmdLine;
     AsciiStrCatS (Dst, MaxCmdLineLen, Src);
     Src = Param->StrSerialNum;
     AsciiStrCatS (Dst, MaxCmdLineLen, Src);
+
+    for (i = 0; i < ARRAY_SIZE (mLenovoBootParams); i++) {
+      CONST CHAR8 *Key = mLenovoBootParams[i].Key;
+      CONST CHAR8 *Val = mLenovoBootParams[i].Buf;
+      if ((Val[0] != '\0') &&
+          (AsciiStrLen (Dst) + AsciiStrLen (Key) + AsciiStrLen (Val) < MaxCmdLineLen)) {
+        AsciiStrCatS (Dst, MaxCmdLineLen, Key);
+        AsciiStrCatS (Dst, MaxCmdLineLen, Val);
+      }
+    }
   }
   if (Param->FfbmStr &&
       (Param->FfbmStr[0] != '\0')) {
@@ -1270,6 +1305,29 @@ Update_PartialGoods_Bootconfig (UINT32 HeaderVersion,
   return EFI_SUCCESS;
 }
 #endif
+STATIC VOID
+AddLenovoBootParam (CONST CHAR8 *ParamKey,
+                    CONST CHAR8 *ParamValue,
+                    UINT32 HeaderVersion,
+                    UINT32 *CmdLineLen,
+                    UINT32 *BootConfigLen)
+{
+  UINT32 KeyLen;
+  UINT32 ValLen;
+  BOOLEAN BootConfigFlag;
+
+  if ((ParamKey == NULL) || (ParamValue == NULL) || (ParamValue[0] == '\0')) {
+    return;
+  }
+  KeyLen = AsciiStrLen (ParamKey);
+  ValLen = AsciiStrLen (ParamValue);
+  BootConfigFlag = IsAndroidBootParam (ParamKey, KeyLen, HeaderVersion);
+  ADD_PARAM_LEN (BootConfigFlag, KeyLen, *CmdLineLen, *BootConfigLen);
+  AddtoBootConfigList (BootConfigFlag, ParamKey, ParamValue,
+                       BootConfigListHead, KeyLen, ValLen);
+  ADD_PARAM_LEN (BootConfigFlag, ValLen, *CmdLineLen, *BootConfigLen);
+}
+
 /*Update command line: appends boot information to the original commandline
  *that is taken from boot image header*/
 EFI_STATUS
@@ -1407,6 +1465,25 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
                      BootConfigListHead, ParamLen, AsciiStrLen (StrSerialNum));
   ADD_PARAM_LEN (BootConfigFlag, AsciiStrLen (StrSerialNum), CmdLineLen,
                                        BootConfigLen);
+
+  {
+    UINTN i;
+
+    for (i = 0; i < ARRAY_SIZE (mLenovoBootParams); i++) {
+      ZeroMem (mLenovoBootParams[i].Buf, mLenovoBootParams[i].BufSize);
+      Status = mLenovoBootParams[i].Reader (mLenovoBootParams[i].Buf,
+                                            mLenovoBootParams[i].BufSize);
+      if (!EFI_ERROR (Status) && (mLenovoBootParams[i].Buf[0] != '\0')) {
+        AddLenovoBootParam (mLenovoBootParams[i].Key,
+                            mLenovoBootParams[i].Buf,
+                            HeaderVersion,
+                            &CmdLineLen,
+                            &BootConfigLen);
+      } else {
+        mLenovoBootParams[i].Buf[0] = '\0';
+      }
+    }
+  }
 
   /* Ignore the EFI_STATUS return value as the default Battery Status = 0 and is
    * not fatal */

@@ -502,6 +502,14 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"devinfo-source\x00",
             b"rpmb-region\x00",
             b"oemowninfo-region\x00",
+            b"oem oemowninfo-get\x00",
+            b"No arg input,please check\x00",
+            b"channelid\x00",
+            b" androidboot.lenovo.psn=\x00",
+            b" androidboot.lenovo.gsn=\x00",
+            b" androidboot.lenovo.wifiaddr=\x00",
+            b" androidboot.lenovo.btaddr=\x00",
+            b" androidboot.countrycode=\x00",
             b"rollback-index:%u\x00",
             b"deadbeef",
             b"beefdead",
@@ -517,7 +525,9 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing Lenovo Fastboot string {s!r}"
             )
-        for old_s in [b"\x00gsn\x00", b"\x00psn\x00"]:
+        # "psn" is legitimately present as a stock `oem oemowninfo-get` field name;
+        # Fastboot getvar uses pserialno/gserialno (asserted above).
+        for old_s in [b"\x00gsn\x00"]:
             assert old_s not in ll_pe, (
                 f"{img_path.name}: LinuxLoader still contains legacy variable {old_s!r}"
             )

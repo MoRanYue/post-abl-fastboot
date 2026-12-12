@@ -742,11 +742,10 @@ GetMemCardInfo (VOID **MemCardInfo)
   return Status;
 }
 
-STATIC EFI_STATUS
-ReadLenovoOemOwnInfoField (UINT32 Offset,
-                           UINT32 FieldLen,
-                           CHAR8 *OutBuf,
-                           UINT32 OutBufLen)
+EFI_STATUS
+BoardReadLenovoOemOwnInfoRaw (UINT32 Offset,
+                              UINT32 FieldLen,
+                              VOID *OutBuf)
 {
   EFI_STATUS Status;
   EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
@@ -756,19 +755,13 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
   CHAR16 OemOwnInfoLabel[] = LENOVO_OEMOWNINFO_PARTITION_LABEL;
   UINT32 BlockSize;
   UINT64 RequiredBytes;
+  EFI_LBA StartLba;
+  UINT32 OffsetInBlock;
   UINTN AlignedSize;
   UINT8 *Buf = NULL;
-  UINT32 CopyLen;
-  UINT32 OutLen = 0;
-  UINT32 i;
 
-  if ((OutBuf == NULL) || (OutBufLen == 0) || (FieldLen == 0)) {
+  if ((OutBuf == NULL) || (FieldLen == 0)) {
     return EFI_INVALID_PARAMETER;
-  }
-
-  OutBuf[0] = '\0';
-  if (OutBufLen < 2) {
-    return EFI_BUFFER_TOO_SMALL;
   }
 
   ZeroMem (&PartiSelectFilter, sizeof (PartiSelectFilter));
@@ -794,17 +787,56 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
     return EFI_DEVICE_ERROR;
   }
 
-  AlignedSize = (UINTN)(((RequiredBytes + BlockSize - 1) / BlockSize) *
-                        BlockSize);
+  StartLba = (EFI_LBA)(Offset / BlockSize);
+  OffsetInBlock = Offset % BlockSize;
+  AlignedSize = (UINTN)(((UINT64)OffsetInBlock + (UINT64)FieldLen +
+                         BlockSize - 1) / BlockSize) * BlockSize;
   Buf = AllocateZeroPool (AlignedSize);
   if (Buf == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
 
-  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, 0, AlignedSize,
-                              Buf);
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, StartLba,
+                              AlignedSize, Buf);
   if (EFI_ERROR (Status)) {
     FreePool (Buf);
+    return Status;
+  }
+
+  CopyMem (OutBuf, Buf + OffsetInBlock, FieldLen);
+  FreePool (Buf);
+  return EFI_SUCCESS;
+}
+
+STATIC EFI_STATUS
+ReadLenovoOemOwnInfoField (UINT32 Offset,
+                           UINT32 FieldLen,
+                           CHAR8 *OutBuf,
+                           UINT32 OutBufLen)
+{
+  EFI_STATUS Status;
+  UINT8 *RawBuf = NULL;
+  UINT32 CopyLen;
+  UINT32 OutLen = 0;
+  UINT32 i;
+
+  if ((OutBuf == NULL) || (OutBufLen == 0) || (FieldLen == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  OutBuf[0] = '\0';
+  if (OutBufLen < 2) {
+    return EFI_BUFFER_TOO_SMALL;
+  }
+
+  RawBuf = AllocateZeroPool (FieldLen);
+  if (RawBuf == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = BoardReadLenovoOemOwnInfoRaw (Offset, FieldLen, RawBuf);
+  if (EFI_ERROR (Status)) {
+    FreePool (RawBuf);
     return Status;
   }
 
@@ -814,7 +846,7 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
     BOOLEAN AllBlank = TRUE;
 
     for (i = 0; i < FieldLen; i++) {
-      UINT8 Byte = Buf[Offset + i];
+      UINT8 Byte = RawBuf[i];
       if (Byte != 0x00) {
         AllZero = FALSE;
       }
@@ -828,13 +860,13 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
     }
 
     if (AllZero || AllFf) {
-      FreePool (Buf);
+      FreePool (RawBuf);
       return EFI_NOT_FOUND;
     }
 
     CopyLen = MIN (FieldLen, OutBufLen - 1);
     for (i = 0; i < CopyLen; i++) {
-      UINT8 Byte = Buf[Offset + i];
+      UINT8 Byte = RawBuf[i];
       if ((Byte == '\0') || (Byte == 0xFF)) {
         break;
       }
@@ -850,7 +882,7 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
     }
 
     if (OutLen == 0) {
-      FreePool (Buf);
+      FreePool (RawBuf);
       return AllBlank ? EFI_NOT_FOUND : EFI_COMPROMISED_DATA;
     }
   }
@@ -859,12 +891,12 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
     UINT8 Byte = (UINT8)OutBuf[i];
     if ((Byte < 0x20) || (Byte > 0x7E)) {
       OutBuf[0] = '\0';
-      FreePool (Buf);
+      FreePool (RawBuf);
       return EFI_COMPROMISED_DATA;
     }
   }
 
-  FreePool (Buf);
+  FreePool (RawBuf);
   return EFI_SUCCESS;
 }
 
@@ -911,6 +943,60 @@ BoardReadLenovoCountryCode (CHAR8 *StrCountryCode, UINT32 Len)
                                     LENOVO_OEMOWNINFO_COUNTRYCODE_LEN,
                                     StrCountryCode,
                                     Len);
+}
+
+EFI_STATUS
+BoardReadLenovoWifiMac (CHAR8 *StrWifiMac, UINT32 Len)
+{
+  EFI_STATUS Status;
+  UINT8 Raw[LENOVO_OEMOWNINFO_MAC_RAW_LEN];
+
+  if ((StrWifiMac == NULL) || (Len == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  StrWifiMac[0] = '\0';
+  if (Len < LENOVO_OEMOWNINFO_MAC_STR_LEN) {
+    return EFI_BUFFER_TOO_SMALL;
+  }
+
+  Status = BoardReadLenovoOemOwnInfoRaw (LENOVO_OEMOWNINFO_WIFIMAC_OFFSET,
+                                         sizeof (Raw),
+                                         Raw);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  AsciiSPrint (StrWifiMac, Len, "%02x:%02x:%02x:%02x:%02x:%02x",
+               Raw[0], Raw[1], Raw[2], Raw[3], Raw[4], Raw[5]);
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+BoardReadLenovoBtMac (CHAR8 *StrBtMac, UINT32 Len)
+{
+  EFI_STATUS Status;
+  UINT8 Raw[LENOVO_OEMOWNINFO_MAC_RAW_LEN];
+
+  if ((StrBtMac == NULL) || (Len == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  StrBtMac[0] = '\0';
+  if (Len < LENOVO_OEMOWNINFO_MAC_STR_LEN) {
+    return EFI_BUFFER_TOO_SMALL;
+  }
+
+  Status = BoardReadLenovoOemOwnInfoRaw (LENOVO_OEMOWNINFO_BTMAC_OFFSET,
+                                         sizeof (Raw),
+                                         Raw);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  AsciiSPrint (StrBtMac, Len, "%02x:%02x:%02x:%02x:%02x:%02x",
+               Raw[5], Raw[4], Raw[3], Raw[2], Raw[1], Raw[0]);
+  return EFI_SUCCESS;
 }
 
 STATIC EFI_GUID mQcomBoardIdProtocolGuid = {
