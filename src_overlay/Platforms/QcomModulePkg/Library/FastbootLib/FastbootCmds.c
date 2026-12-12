@@ -1798,6 +1798,9 @@ ReenumeratePartTable (VOID)
 }
 
 
+STATIC VOID
+WaitForTransferComplete (VOID);
+
 STATIC BOOLEAN
 IsDualSlotAbTarget (IN CONST CHAR16 *PartitionName,
                     OUT CHAR16 *SlotAName,
@@ -2158,6 +2161,7 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "Flash %s success",
                    SlotNames[SlotIdx]);
       FastbootInfo (FlashResultStr);
+      WaitForTransferComplete ();
     }
     FastbootOkay ("");
   } else {

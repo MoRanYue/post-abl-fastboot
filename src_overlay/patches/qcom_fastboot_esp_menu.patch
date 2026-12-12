@@ -7559,13 +7559,15 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1779,28 +1798,210 @@
+@@ -1779,28 +1798,213 @@
  }
  
  
 -/* Handle Flash Command */
--STATIC VOID
+ STATIC VOID
 -CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
++WaitForTransferComplete (VOID);
++
 +STATIC BOOLEAN
 +IsDualSlotAbTarget (IN CONST CHAR16 *PartitionName,
 +                    OUT CHAR16 *SlotAName,
@@ -7777,7 +7779,7 @@
    VirtualAbMergeStatus SnapshotMergeStatus;
  
    ExchangeFlashAndUsbDataBuf ();
-@@ -1814,17 +2015,17 @@
+@@ -1814,17 +2018,17 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -7798,7 +7800,7 @@
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return;
      }
-@@ -1934,126 +2135,34 @@
+@@ -1934,126 +2138,35 @@
      goto out;
    }
  
@@ -7884,6 +7886,7 @@
 +      AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "Flash %s success",
 +                   SlotNames[SlotIdx]);
 +      FastbootInfo (FlashResultStr);
++      WaitForTransferComplete ();
      }
 -
 -    if (EFI_ERROR (Status) ||
@@ -7947,7 +7950,7 @@
    }
  
  out:
-@@ -2089,18 +2198,18 @@
+@@ -2089,18 +2202,18 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -7969,7 +7972,7 @@
        FastbootFail ("Erase is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2193,7 +2302,7 @@
+@@ -2193,7 +2306,7 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -7978,7 +7981,7 @@
      FastbootFail ("Slot Change is not allowed in Lock State\n");
      return;
    }
-@@ -2224,12 +2333,12 @@
+@@ -2224,12 +2337,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -7993,7 +7996,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2368,7 @@
+@@ -2259,7 +2372,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -8002,7 +8005,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2335,7 +2444,7 @@
+@@ -2335,7 +2448,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -8011,7 +8014,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2463,10 @@
+@@ -2354,10 +2467,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -8025,7 +8028,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2481,7 @@
+@@ -2372,7 +2485,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -8034,7 +8037,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2403,7 +2512,7 @@
+@@ -2403,7 +2516,7 @@
  /* Fatal error during fastboot */
  BOOLEAN FastbootFatal (VOID)
  {
@@ -8043,7 +8046,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +2522,22 @@
+@@ -2413,17 +2526,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -8069,7 +8072,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +2715,11 @@
+@@ -2601,6 +2719,11 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -8081,7 +8084,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,7 +2878,7 @@
+@@ -2759,7 +2882,7 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -8090,7 +8093,7 @@
          FastbootFail ("Snapshot Cancel is not allowed in Lock State");
          return;
        }
-@@ -2785,31 +2904,15 @@
+@@ -2785,31 +2908,15 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -8128,7 +8131,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2828,35 +2931,68 @@
+@@ -2828,35 +2935,68 @@
                 IsChargingScreenEnable ());
  }
  
@@ -8205,7 +8208,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3008,10 @@
+@@ -2872,8 +3012,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -8217,7 +8220,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3020,16 @@
+@@ -2882,8 +3024,16 @@
      return;
    }
  
@@ -8235,7 +8238,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3037,39 @@
+@@ -2891,26 +3041,39 @@
          return;
        }
  
@@ -8282,7 +8285,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,7 +3101,7 @@
+@@ -2942,7 +3105,7 @@
        return;
      }
    }
@@ -8291,7 +8294,7 @@
      FastbootFail (
            "Fastboot boot command is not available in locked device");
        return;
-@@ -2958,6 +3117,10 @@
+@@ -2958,6 +3121,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -8302,7 +8305,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3162,447 @@
+@@ -2999,20 +3166,447 @@
      goto out;
    }
  
@@ -8751,7 +8754,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +3614,41 @@
+@@ -3024,6 +3618,41 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -8793,7 +8796,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +4083,11 @@
+@@ -3458,6 +4087,11 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -8805,7 +8808,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3742,7 +4372,7 @@
+@@ -3742,7 +4376,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -8814,7 +8817,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3826,15 +4456,25 @@
+@@ -3826,15 +4460,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -8845,7 +8848,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +4489,12 @@
+@@ -3849,10 +4493,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -8861,7 +8864,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +4628,10 @@
+@@ -3986,6 +4632,10 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -8872,7 +8875,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +4640,7 @@
+@@ -3994,6 +4644,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -8880,7 +8883,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +4655,77 @@
+@@ -4008,14 +4659,77 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -8961,7 +8964,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +4836,9 @@
+@@ -4126,3 +4840,9 @@
  {
    return mState;
  }
