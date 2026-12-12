@@ -44,8 +44,8 @@
 
    - 若新增/调整关键驱动补丁或行为，需同步补充 `scripts/verify_rebuilt_images.py` 的断言。
 
-4. **Windows Git 本地提交规范（默认不要推送）**
-   - 统一在 Windows 仓库根目录 `f:\AgentTempWorkzone\self_compiled_edkii_bootloader` 使用 Windows `git` 执行状态检查与提交，不要在 WSL2 中单独初始化或篡改 `.git` 状态：
+4. **Windows Git 本地提交规范（每次交付必做，默认不要推送）**
+   - **每次交付更改后必须提交代码**：无论本次更改是否已经完全正常工作（包括阶段性进展、半成品或仍存在已知问题的调试改动），在向用户交付结果前都**必须**在 Windows 仓库根目录 `f:\AgentTempWorkzone\self_compiled_edkii_bootloader` 使用 Windows `git` 执行本地提交，禁止因“尚未完全修好”而跳过提交；不要在 WSL2 中单独初始化或篡改 `.git` 状态：
 
      ```powershell
      git status --short
@@ -53,6 +53,7 @@
      git commit -m "<type>(<scope>): <summary>"
      ```
 
+   - 若本次交付的代码尚不能完全正常工作，须在 commit message 中如实标注（如 `wip` 或在提交说明中注明当前验证状态与未解决问题），以便后续追溯与回滚。
    - 提交前务必确认 `git status --short` 中**不包含** `TB522_Readback_+2/`、`ramdump_900e/`、`extracted_*`、`unpacked_*`、`output/` 或 `uefi_app.img`。
    - **不要推送（`git push`）或发布 Release**，除非用户明确指令要求推送（仓库为私有状态且未明确授权前仅保留本地提交）。
 
@@ -66,3 +67,4 @@
    - 所有底层技术细节（内存映射、DXE 补丁、启动与分区机制、Fastboot 扩展命令、`logfs` / `ramoops` 排障、详细编译与刷机指引等）按类别放入 `docs/` 目录新建或更新独立文档；新增文档时同步更新 `README.md` 的文档索引，保持双向相对链接有效。
    - **严格粗体规范**：`docs/` 下的技术细节文档中，**只有可能永久损坏设备或导致不可逆变砖的操作/警告才打粗体标记**；严禁对普通列表项前缀、技术名词或一般性提示使用粗体。
    - 所有文档文件必须保持纯 LF（`\n`）换行，且不得出现个人设备的真实 GSN / PSN 序列号。
+   - 每次交付代码并提交后，若引入了面向用户的新功能、命令或流程变更，应同步检查并更新 `README.md` 与 `docs/`；若暂未补全对应技术文档，需在交付回复中向用户明确指出缺乏文档的技术部分。

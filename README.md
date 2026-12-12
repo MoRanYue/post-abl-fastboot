@@ -15,11 +15,11 @@
 
 ## 主要功能
 
-- 图形化 Fastboot 菜单与双目标切换：支持在进入 UEFI ESP 引导（例如启动其他 UEFI 系统）与停留 Fastboot 菜单之间持久化切换默认启动项，也支持按住音量减或命令行临时回到 Fastboot 菜单。
-- 原生体验的 USB Fastboot 与设备信息：在 Windows 中识别为标准 `Android Bootloader Interface`，支持正常读取解锁状态以及联想设备 GSN / PSN 序列号，并支持冷重启回到原厂 ABL Fastboot。
+- 图形化 Fastboot 菜单与双目标切换：支持在进入 UEFI ESP 引导（例如启动其他 UEFI 系统）与停留 Fastboot 菜单之间持久化切换默认启动项，支持按住音量减或命令行临时回到 Fastboot 菜单，并在菜单内直接展示设备序列号与区域锁信息，提供一键重启至原厂 ABL Fastboot 或高通 9008（EDL）模式的入口。
+- 原生体验的 USB Fastboot 与设备信息：在 Windows 中识别为标准 `Android Bootloader Interface`，支持只读查询解锁状态、联想设备 GSN / PSN 序列号、区域锁状态（RPMB 与 `oemowninfo` 区域信息）及各分区回滚索引，并支持冷重启回到原厂 ABL Fastboot 或暖重启进入 EDL（9008）模式。
 - 分区导出与排障命令：支持通过 `fastboot fetch` 导出设备上的物理分区，并提供用于排障的易失性解锁门控开关（重启即失效）。
 - 防意外切槽与自动日志留存：启动时自动维护当前 A/B 槽位健康状态，防止多次重启后被动切槽；同时自动把启动与内核异常日志留存到内置日志分区，方便事后导出排查。
-- 支持无 vbmeta 槽位下的 Android 引导：在当前槽位缺少 `vbmeta` 时仍可通过 `fastboot boot` 临时引导并完整拉起原厂 Android 系统。
+- 支持无 vbmeta 槽位下的 Android 引导：在当前槽位缺少 `vbmeta` 时仍可通过 `fastboot boot` 临时引导并完整拉起原厂 Android 系统，并对齐硬件密钥服务与安全启动状态。
 
 ## 快速开始（刷入）
 
@@ -62,7 +62,7 @@ python3 scripts/verify_rebuilt_images.py
 - [平台适配与底层补丁](docs/platform-adaptation.md)：12 GB 内存映射、高分屏帧缓冲适配与 Post-ABL DXE 驱动兼容性补丁说明。
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot/GSN/PSN 读取与 A/B 槽位保护。
 - [NO_AVB 场景下的 Android 引导实现与限制](docs/android-no-avb-boot.md)：无 `vbmeta` 槽位下通过 `fastboot boot` 拉起 Android、对齐 `green` / `locked` 状态的实现链路与已知限制说明。
-- [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：`fastboot fetch` 分区导出、`oem allow-dangerous-commands` 易失性开关及常用扩展命令速查。
+- [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：`fastboot fetch` 分区导出、`oem allow-dangerous-commands` 易失性开关、`oem reboot-edl` 以及只读 RPMB 区域锁/回滚索引查询速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程与多种刷入方式详解。
 - [TODO.md](TODO.md)：当前阶段开发进度与已解决问题记录。
