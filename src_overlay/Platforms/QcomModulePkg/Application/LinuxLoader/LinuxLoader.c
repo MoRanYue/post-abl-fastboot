@@ -236,6 +236,7 @@ BootFromEsp (IN EFI_HANDLE ParentImageHandle)
                                    &ChildHandle);
           gBS->FreePool (FilePath);
           if (!EFI_ERROR (Status) && ChildHandle != NULL) {
+            FlushMuRingLogToLogFs ("boot-esp");
             Status = gBS->StartImage (ChildHandle, NULL, NULL);
           } else {
             Print (L"LoadImage failed: %r\r\n", Status);
@@ -406,6 +407,8 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u\n", KeyPressed, BootReason));
   DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
                                           BootIntoFastboot, BootIntoRecovery));
+
+  FlushMuRingLogToLogFs ("fastboot-init");
 
   if (!BootIntoFastboot && IsPrimaryBootEspEnabled () && !BootIntoRecovery) {
     Status = BootFromEsp (ImageHandle);

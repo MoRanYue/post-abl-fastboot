@@ -501,6 +501,21 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
                 f"{img_path.name}: LinuxLoader missing A/B slot GPT persistence string {s!r}"
             )
 
+        logfs_guid_bytes = uuid.UUID("BC0330EB-3410-4951-A617-03898DBE3372").bytes_le
+        assert logfs_guid_bytes in ll_pe, (
+            f"{img_path.name}: LinuxLoader missing gEfiLogFSPartitionGuid"
+        )
+        for s in [
+            "logfs".encode("utf-16le"),
+            "FASTBOOT".encode("utf-16le"),
+            "INDEX.TXT".encode("utf-16le"),
+            "FBLOG%u.TXT".encode("utf-16le"),
+            b"=== Pakala MU_RING_LOG",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing MU_RING_LOG logfs persistence symbol {s!r}"
+            )
+
         mem_checks = {
             "Global SYNC": check_mem_pair(pei_pe, 0x82600000, 0x00100000) and b"Global SYNC" in pei_pe,
             "FD Reserved I": check_mem_pair(pei_pe, 0xA7000000, 0x00400000) and b"FD Reserved I" in pei_pe,

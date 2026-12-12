@@ -28,7 +28,11 @@
 
 #include "LinuxLoaderLib.h"
 #include "AutoGen.h"
+#include <Guid/FileInfo.h>
+#include <Guid/FileSystemInfo.h>
+#include <Library/ArmLib.h>
 #include <Library/BootLinux.h>
+#include <Library/MemoryMapHelperLib.h>
 #include <FastbootLib/FastbootCmds.h>
 
 /* Volume Label size 11 chars, round off to 16 */
@@ -921,6 +925,411 @@ IsMdtpActive (BOOLEAN *MdtpActive)
 
   *MdtpActive = ((MdtpState != MDTP_STATE_DISABLED) &&
                  (MdtpState != MDTP_STATE_INACTIVE));
+
+  return Status;
+}
+
+#define LOGFS_MU_RING_LOG_MAGIC     0x474C554DU /* 'MULG' */
+#define LOGFS_MU_RING_LOG_CAPACITY  0xFFF0U
+#define LOGFS_FASTBOOT_DIR          L"FASTBOOT"
+#define LOGFS_INDEX_FILE            L"INDEX.TXT"
+#define LOGFS_SLOT_NAME_FMT         L"FBLOG%u.TXT"
+#define LOGFS_MAX_SLOTS             8U
+#define LOGFS_MIN_FREE_RESERVE      (1024ULL * 1024ULL)
+#define LOGFS_HEADER_MAX_BYTES      160U
+
+typedef struct {
+  UINT32 Magic;
+  UINT32 WriteIdx;
+  UINT32 TotalWritten;
+  UINT32 Capacity;
+  UINT8  Data[LOGFS_MU_RING_LOG_CAPACITY];
+} LOGFS_MU_RING_LOG;
+
+STATIC BOOLEAN mLogFsFlushing = FALSE;
+STATIC INT32   mLogFsBootSlot = -1;
+STATIC UINT32  mLogFsLastTotalWritten = 0;
+
+STATIC EFI_STATUS
+LocateLogFsVolume (IN BOOLEAN AllowConnect,
+                   OUT EFI_SIMPLE_FILE_SYSTEM_PROTOCOL **OutFs)
+{
+  EFI_STATUS Status;
+  PartiSelectFilter FilterData;
+  HandleInfo HandleInfoList[1];
+  UINT32 MaxHandles = 1;
+  UINT32 BaseAttrib = BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
+                      BLK_IO_SEL_PARTITIONED_GPT |
+                      BLK_IO_SEL_MATCH_PARTITION_TYPE_GUID |
+                      BLK_IO_SEL_MATCH_PARTITION_LABEL;
+
+  if (OutFs == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  *OutFs = NULL;
+
+  ZeroMem (&FilterData, sizeof (FilterData));
+  FilterData.PartitionType = &gEfiLogFSPartitionGuid;
+  FilterData.PartitionLabel = (CHAR16 *)L"logfs";
+
+  Status = GetBlkIOHandles (BaseAttrib | BLK_IO_SEL_SELECT_MOUNTED_FILESYSTEM,
+                            &FilterData, HandleInfoList, &MaxHandles);
+  if ((EFI_ERROR (Status) || MaxHandles == 0) && AllowConnect) {
+    MaxHandles = 1;
+    Status = GetBlkIOHandles (BaseAttrib, &FilterData, HandleInfoList, &MaxHandles);
+    if (!EFI_ERROR (Status) && MaxHandles > 0 && HandleInfoList[0].Handle != NULL) {
+      gBS->ConnectController ((EFI_HANDLE)HandleInfoList[0].Handle, NULL, NULL, TRUE);
+    }
+  }
+
+  if (EFI_ERROR (Status) || MaxHandles == 0 || HandleInfoList[0].Handle == NULL) {
+    return EFI_NOT_FOUND;
+  }
+
+  return gBS->HandleProtocol ((EFI_HANDLE)HandleInfoList[0].Handle,
+                              &gEfiSimpleFileSystemProtocolGuid,
+                              (VOID **)OutFs);
+}
+
+STATIC EFI_STATUS
+WriteTruncatedLogFsFile (IN EFI_FILE_PROTOCOL *Dir,
+                         IN CHAR16 *FileName,
+                         IN CONST VOID *Data,
+                         IN UINTN DataSize,
+                         IN OUT UINT64 *FreeSpace)
+{
+  EFI_STATUS Status;
+  EFI_FILE_PROTOCOL *File = NULL;
+  EFI_FILE_INFO *FileInfo = NULL;
+  UINTN InfoSize = 0;
+  UINT64 ExistingSize = 0;
+  UINTN Offset = 0;
+
+  if (Dir == NULL || FileName == NULL || Data == NULL || FreeSpace == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = Dir->Open (Dir, &File, FileName,
+                      EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, 0);
+  if (!EFI_ERROR (Status) && File != NULL) {
+    Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, NULL);
+    if (Status == EFI_BUFFER_TOO_SMALL && InfoSize >= sizeof (EFI_FILE_INFO)) {
+      FileInfo = AllocateZeroPool (InfoSize);
+      if (FileInfo != NULL) {
+        Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, FileInfo);
+      } else {
+        Status = EFI_OUT_OF_RESOURCES;
+      }
+    } else if (!EFI_ERROR (Status)) {
+      Status = EFI_DEVICE_ERROR;
+    }
+
+    if (EFI_ERROR (Status) || FileInfo == NULL) {
+      if (FileInfo != NULL) {
+        FreePool (FileInfo);
+      }
+      File->Close (File);
+      return Status;
+    }
+
+    ExistingSize = FileInfo->FileSize;
+    if (*FreeSpace + ExistingSize < (UINT64)DataSize + LOGFS_MIN_FREE_RESERVE) {
+      FreePool (FileInfo);
+      File->Close (File);
+      return EFI_VOLUME_FULL;
+    }
+
+    if (ExistingSize != 0) {
+      FileInfo->Attribute &= ~((UINT64)EFI_FILE_READ_ONLY);
+      FileInfo->FileSize = 0;
+      Status = File->SetInfo (File, &gEfiFileInfoGuid, InfoSize, FileInfo);
+      if (EFI_ERROR (Status)) {
+        FreePool (FileInfo);
+        File->Close (File);
+        return Status;
+      }
+      Status = File->SetPosition (File, 0);
+      if (EFI_ERROR (Status)) {
+        FreePool (FileInfo);
+        File->Close (File);
+        return Status;
+      }
+    }
+    FreePool (FileInfo);
+  } else if (Status == EFI_NOT_FOUND) {
+    if (*FreeSpace < (UINT64)DataSize + LOGFS_MIN_FREE_RESERVE) {
+      return EFI_VOLUME_FULL;
+    }
+    Status = Dir->Open (Dir, &File, FileName,
+                        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                        0);
+    if (EFI_ERROR (Status) || File == NULL) {
+      return EFI_ERROR (Status) ? Status : EFI_DEVICE_ERROR;
+    }
+  } else {
+    return Status;
+  }
+
+  while (Offset < DataSize) {
+    UINTN Chunk = DataSize - Offset;
+    Status = File->Write (File, &Chunk, (VOID *)((CONST UINT8 *)Data + Offset));
+    if (EFI_ERROR (Status) || Chunk == 0) {
+      if (!EFI_ERROR (Status)) {
+        Status = EFI_DEVICE_ERROR;
+      }
+      File->Close (File);
+      return Status;
+    }
+    Offset += Chunk;
+  }
+
+  File->Flush (File);
+  File->Close (File);
+
+  if ((UINT64)DataSize > ExistingSize) {
+    UINT64 Delta = (UINT64)DataSize - ExistingSize;
+    *FreeSpace = (*FreeSpace > Delta) ? (*FreeSpace - Delta) : 0ULL;
+  }
+
+  return EFI_SUCCESS;
+}
+
+STATIC VOID
+ReadLogFsLastSlot (IN EFI_FILE_PROTOCOL *Dir, OUT UINT32 *LastSlot)
+{
+  EFI_STATUS Status;
+  EFI_FILE_PROTOCOL *File = NULL;
+  CHAR8 Buf[16];
+  UINTN ReadSize = sizeof (Buf) - 1;
+  UINT32 Val = 0;
+  BOOLEAN HasDigit = FALSE;
+
+  *LastSlot = LOGFS_MAX_SLOTS - 1U;
+  Status = Dir->Open (Dir, &File, LOGFS_INDEX_FILE, EFI_FILE_MODE_READ, 0);
+  if (EFI_ERROR (Status) || File == NULL) {
+    return;
+  }
+
+  ZeroMem (Buf, sizeof (Buf));
+  Status = File->Read (File, &ReadSize, Buf);
+  File->Close (File);
+  if (EFI_ERROR (Status) || ReadSize == 0) {
+    return;
+  }
+
+  for (UINTN i = 0; i < ReadSize; i++) {
+    if (Buf[i] >= '0' && Buf[i] <= '9') {
+      HasDigit = TRUE;
+      Val = Val * 10U + (UINT32)(Buf[i] - '0');
+      if (Val >= LOGFS_MAX_SLOTS) {
+        return;
+      }
+    } else {
+      break;
+    }
+  }
+
+  if (HasDigit && Val < LOGFS_MAX_SLOTS) {
+    *LastSlot = Val;
+  }
+}
+
+EFI_STATUS
+FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  EFI_TPL CurrentTpl;
+  BOOLEAN AllowConnect;
+  ARM_MEMORY_REGION_DESCRIPTOR_EX ResvRegion;
+  CONST volatile LOGFS_MU_RING_LOG *Ring;
+  UINT8 *SnapBuf = NULL;
+  UINT8 *PayloadBuf = NULL;
+  UINTN PayloadLen = 0;
+  UINT32 TotalWritten = 0;
+  UINT32 WriteIdx = 0;
+  BOOLEAN Wrapped = FALSE;
+  BOOLEAN IntState;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
+  EFI_FILE_PROTOCOL *Root = NULL;
+  EFI_FILE_PROTOCOL *Dir = NULL;
+  EFI_FILE_SYSTEM_INFO *FsInfo = NULL;
+  UINTN FsInfoSize = 0;
+  UINT64 FreeSpace = 0;
+  UINT32 Slot = 0;
+  BOOLEAN NeedUpdateIndex = FALSE;
+  CHAR8 HeaderBuf[LOGFS_HEADER_MAX_BYTES];
+  UINTN HeaderLen;
+  UINT8 *WriteStart;
+  UINTN TotalOut = 0;
+  CHAR16 SlotFileName[24];
+  CHAR8 IdxBuf[8];
+  UINTN IdxLen;
+
+  if (gBS == NULL || mLogFsFlushing) {
+    return EFI_SUCCESS;
+  }
+
+  CurrentTpl = gBS->RaiseTPL (TPL_HIGH_LEVEL);
+  gBS->RestoreTPL (CurrentTpl);
+  if (CurrentTpl > TPL_CALLBACK) {
+    return EFI_UNSUPPORTED;
+  }
+  AllowConnect = (CurrentTpl == TPL_APPLICATION);
+
+  mLogFsFlushing = TRUE;
+
+  Status = LocateMemoryMapAreaByName ("UEFI RESV", &ResvRegion);
+  if (EFI_ERROR (Status) || ResvRegion.Address == 0 ||
+      ResvRegion.Length < sizeof (LOGFS_MU_RING_LOG)) {
+    Status = EFI_NOT_FOUND;
+    goto Cleanup;
+  }
+
+  SnapBuf = AllocatePool (LOGFS_HEADER_MAX_BYTES + LOGFS_MU_RING_LOG_CAPACITY);
+  if (SnapBuf == NULL) {
+    Status = EFI_OUT_OF_RESOURCES;
+    goto Cleanup;
+  }
+  PayloadBuf = SnapBuf + LOGFS_HEADER_MAX_BYTES;
+
+  Ring = (CONST volatile LOGFS_MU_RING_LOG *)(UINTN)ResvRegion.Address;
+  IntState = ArmGetInterruptState ();
+  if (IntState) {
+    ArmDisableInterrupts ();
+  }
+
+  if (Ring->Magic != LOGFS_MU_RING_LOG_MAGIC ||
+      Ring->Capacity != LOGFS_MU_RING_LOG_CAPACITY ||
+      Ring->WriteIdx >= LOGFS_MU_RING_LOG_CAPACITY) {
+    if (IntState) {
+      ArmEnableInterrupts ();
+    }
+    Status = EFI_NOT_FOUND;
+    goto Cleanup;
+  }
+
+  TotalWritten = Ring->TotalWritten;
+  WriteIdx = Ring->WriteIdx;
+
+  if (TotalWritten == 0 || TotalWritten == mLogFsLastTotalWritten) {
+    if (IntState) {
+      ArmEnableInterrupts ();
+    }
+    Status = EFI_SUCCESS;
+    goto Cleanup;
+  }
+
+  if (TotalWritten <= LOGFS_MU_RING_LOG_CAPACITY) {
+    PayloadLen = (UINTN)TotalWritten;
+    Wrapped = FALSE;
+    CopyMem (PayloadBuf, (CONST VOID *)(UINTN)Ring->Data, PayloadLen);
+  } else {
+    UINTN TailLen = (UINTN)LOGFS_MU_RING_LOG_CAPACITY - (UINTN)WriteIdx;
+    Wrapped = TRUE;
+    CopyMem (PayloadBuf, (CONST VOID *)(UINTN)&Ring->Data[WriteIdx], TailLen);
+    if (WriteIdx > 0) {
+      CopyMem (PayloadBuf + TailLen, (CONST VOID *)(UINTN)Ring->Data, (UINTN)WriteIdx);
+    }
+    PayloadLen = LOGFS_MU_RING_LOG_CAPACITY;
+  }
+
+  if (IntState) {
+    ArmEnableInterrupts ();
+  }
+
+  Status = LocateLogFsVolume (AllowConnect, &Fs);
+  if (EFI_ERROR (Status) || Fs == NULL) {
+    goto Cleanup;
+  }
+
+  Status = Fs->OpenVolume (Fs, &Root);
+  if (EFI_ERROR (Status) || Root == NULL) {
+    goto Cleanup;
+  }
+
+  Status = Root->GetInfo (Root, &gEfiFileSystemInfoGuid, &FsInfoSize, NULL);
+  if (Status == EFI_BUFFER_TOO_SMALL && FsInfoSize >= sizeof (EFI_FILE_SYSTEM_INFO)) {
+    FsInfo = AllocateZeroPool (FsInfoSize);
+    if (FsInfo != NULL) {
+      Status = Root->GetInfo (Root, &gEfiFileSystemInfoGuid, &FsInfoSize, FsInfo);
+    } else {
+      Status = EFI_OUT_OF_RESOURCES;
+    }
+  } else if (!EFI_ERROR (Status)) {
+    Status = EFI_DEVICE_ERROR;
+  }
+  if (EFI_ERROR (Status) || FsInfo == NULL) {
+    goto Cleanup;
+  }
+  FreeSpace = FsInfo->FreeSpace;
+
+  Status = Root->Open (Root, &Dir, LOGFS_FASTBOOT_DIR,
+                       EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                       EFI_FILE_DIRECTORY);
+  if (EFI_ERROR (Status) || Dir == NULL) {
+    goto Cleanup;
+  }
+
+  if (mLogFsBootSlot < 0) {
+    UINT32 LastSlot = LOGFS_MAX_SLOTS - 1U;
+    ReadLogFsLastSlot (Dir, &LastSlot);
+    Slot = (LastSlot + 1U) % LOGFS_MAX_SLOTS;
+    NeedUpdateIndex = TRUE;
+  } else {
+    Slot = (UINT32)mLogFsBootSlot;
+  }
+
+  HeaderLen = AsciiSPrint (
+      HeaderBuf, sizeof (HeaderBuf),
+      "=== Pakala MU_RING_LOG (slot=%u, stage=%a, total=%u, bytes=%u, wrapped=%u) ===\n",
+      Slot,
+      (StageTag != NULL) ? StageTag : "unknown",
+      TotalWritten,
+      (UINT32)PayloadLen,
+      Wrapped ? 1U : 0U);
+  if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
+    HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
+  }
+  WriteStart = PayloadBuf - HeaderLen;
+  CopyMem (WriteStart, HeaderBuf, HeaderLen);
+  TotalOut = HeaderLen + PayloadLen;
+
+  UnicodeSPrint (SlotFileName, sizeof (SlotFileName), LOGFS_SLOT_NAME_FMT, Slot);
+  Status = WriteTruncatedLogFsFile (Dir, SlotFileName, WriteStart, TotalOut, &FreeSpace);
+  if (!EFI_ERROR (Status)) {
+    if (NeedUpdateIndex) {
+      IdxLen = AsciiSPrint (IdxBuf, sizeof (IdxBuf), "%u\n", Slot);
+      WriteTruncatedLogFsFile (Dir, LOGFS_INDEX_FILE, IdxBuf, IdxLen, &FreeSpace);
+    }
+    mLogFsBootSlot = (INT32)Slot;
+    mLogFsLastTotalWritten = TotalWritten;
+  }
+
+Cleanup:
+  if (Dir != NULL) {
+    Dir->Flush (Dir);
+    Dir->Close (Dir);
+  }
+  if (Root != NULL) {
+    Root->Flush (Root);
+    Root->Close (Root);
+  }
+  if (FsInfo != NULL) {
+    FreePool (FsInfo);
+  }
+  if (SnapBuf != NULL) {
+    FreePool (SnapBuf);
+  }
+  mLogFsFlushing = FALSE;
+
+  if (EFI_ERROR (Status) && Status != EFI_NOT_FOUND) {
+    DEBUG ((EFI_D_ERROR, "LogFs: FlushMuRingLogToLogFs(%a) failed: %r\n",
+            (StageTag != NULL) ? StageTag : "unknown", Status));
+  } else if (!EFI_ERROR (Status) && NeedUpdateIndex && TotalOut > 0) {
+    DEBUG ((EFI_D_INFO,
+            "LogFs: saved MU_RING_LOG -> \\FASTBOOT\\FBLOG%u.TXT (%u bytes, stage=%a)\n",
+            Slot, (UINT32)TotalOut, (StageTag != NULL) ? StageTag : "unknown"));
+  }
 
   return Status;
 }
