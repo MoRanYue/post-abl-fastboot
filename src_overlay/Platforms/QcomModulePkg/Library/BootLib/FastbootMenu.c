@@ -200,7 +200,7 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      COMMON,
      0,
      NOACTION},
-    {{"PSN - "},
+    {{"PSerialno - "},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -371,7 +371,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
       }
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "PSN - %a", StrTemp);
+                   "PSerialno - %a", StrTemp);
       break;
     case 8:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
