@@ -2,6 +2,6 @@
 #ifndef __FASTBOOT_VERSION_INFO_H__
 #define __FASTBOOT_VERSION_INFO_H__
 
-#define PABL_FB_VERSION_STR "3ecd18a (2026-12-13)"
+#define PABL_FB_VERSION_STR "02c78b2 (2026-12-13)"
 
 #endif /* __FASTBOOT_VERSION_INFO_H__ */

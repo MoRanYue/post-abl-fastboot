@@ -4595,7 +4595,7 @@
  #include <Library/BaseLib.h>
  #include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
-@@ -72,13 +76,24 @@
+@@ -72,13 +76,25 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
@@ -4611,16 +4611,17 @@
  #include <Uefi.h>
  
 +#define FASTBOOT_BATTERY_INFO_INDEX 14
-+#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 2000
++#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 +
  STATIC OPTION_MENU_INFO gMenuInfo;
 +STATIC CHAR8 mLastBatteryRawMsg[MAX_RSP_SIZE];
 +STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 +STATIC UINT64 mLastBatteryRefreshMs;
++STATIC BOOLEAN mBatteryRefreshInitialized;
  
  STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
      {{"START"},
-@@ -88,7 +103,28 @@
+@@ -88,7 +104,28 @@
       OPTION_ITEM,
       0,
       RESTART},
@@ -4650,7 +4651,7 @@
       BIG_FACTOR,
       BGR_RED,
       BGR_BLACK,
-@@ -102,6 +138,13 @@
+@@ -102,6 +139,13 @@
       OPTION_ITEM,
       0,
       RECOVER},
@@ -4664,7 +4665,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +153,172 @@
+@@ -110,144 +154,172 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -4900,7 +4901,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +334,6 @@
+@@ -263,7 +335,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -4908,7 +4909,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +345,7 @@
+@@ -275,38 +346,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -4948,7 +4949,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,16 +357,11 @@
+@@ -318,16 +358,11 @@
    return Status;
  }
  
@@ -4966,7 +4967,7 @@
    UINT32 Location = 0;
    UINT32 OptionItem = 0;
    UINT32 Height = 0;
-@@ -335,19 +369,12 @@
+@@ -335,19 +370,12 @@
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
    CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
@@ -4988,7 +4989,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,68 +383,115 @@
+@@ -356,68 +384,116 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -5146,10 +5147,11 @@
 +      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), StrTemp);
 +      mLastBatteryFgColor = mFastbootCommonMsgInfo[i].FgColor;
 +      mLastBatteryRefreshMs = GetTimerCountms ();
++      mBatteryRefreshInitialized = TRUE;
        break;
      }
  
-@@ -429,12 +503,49 @@
+@@ -429,12 +505,50 @@
    }
  
    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
@@ -5169,13 +5171,14 @@
 +  CHAR8 RawMsg[MAX_RSP_SIZE] = "";
 +
 +  if (!IsEnableDisplayMenuFlagSupported () ||
++      !mBatteryRefreshInitialized ||
 +      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
 +      (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Location == 0)) {
 +    return;
 +  }
 +
 +  NowMs = GetTimerCountms ();
-+  if ((mLastBatteryRefreshMs != 0) &&
++  if ((NowMs >= mLastBatteryRefreshMs) &&
 +      ((NowMs - mLastBatteryRefreshMs) < FASTBOOT_BATTERY_REFRESH_INTERVAL_MS)) {
 +    return;
 +  }
@@ -5201,7 +5204,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +554,7 @@
+@@ -443,6 +557,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -5209,7 +5212,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +566,5 @@
+@@ -454,7 +569,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -5224,7 +5227,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "3ecd18a (2026-12-13)"
++#define PABL_FB_VERSION_STR "02c78b2 (2026-12-13)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c

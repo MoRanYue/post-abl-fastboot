@@ -88,12 +88,13 @@
 #include <Uefi.h>
 
 #define FASTBOOT_BATTERY_INFO_INDEX 14
-#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 2000
+#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 
 STATIC OPTION_MENU_INFO gMenuInfo;
 STATIC CHAR8 mLastBatteryRawMsg[MAX_RSP_SIZE];
 STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 STATIC UINT64 mLastBatteryRefreshMs;
+STATIC BOOLEAN mBatteryRefreshInitialized;
 
 STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
     {{"START"},
@@ -492,6 +493,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
       AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), StrTemp);
       mLastBatteryFgColor = mFastbootCommonMsgInfo[i].FgColor;
       mLastBatteryRefreshMs = GetTimerCountms ();
+      mBatteryRefreshInitialized = TRUE;
       break;
     }
 
@@ -517,13 +519,14 @@ VOID RefreshFastbootDeviceInfo (VOID)
   CHAR8 RawMsg[MAX_RSP_SIZE] = "";
 
   if (!IsEnableDisplayMenuFlagSupported () ||
+      !mBatteryRefreshInitialized ||
       (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
       (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Location == 0)) {
     return;
   }
 
   NowMs = GetTimerCountms ();
-  if ((mLastBatteryRefreshMs != 0) &&
+  if ((NowMs >= mLastBatteryRefreshMs) &&
       ((NowMs - mLastBatteryRefreshMs) < FASTBOOT_BATTERY_REFRESH_INTERVAL_MS)) {
     return;
   }

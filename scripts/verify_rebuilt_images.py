@@ -177,6 +177,31 @@ def has_arm64_movz_imm16(pe: bytes, imm16: int) -> bool:
     return False
 
 
+def has_arm64_lt_30000(pe: bytes) -> bool:
+    if (
+        has_arm64_movz_imm16(pe, 30000)
+        or has_arm64_movz_imm16(pe, 29999)
+        or has_le_u32(pe, 30000)
+    ):
+        return True
+    # MOVZ Xd, #30000 (64-bit) or Clang strength-reduction:
+    # `lsr xN, xM, #4` (0xD344FC00) followed by `cmp xN, #1875` (0xF11D4C1F, 1875*16 == 30000)
+    movz64_target = 0xD2800000 | ((30000 & 0xFFFF) << 5)
+    cmp_1875 = 0xF100001F | (1875 << 10)
+    for off in range(0, len(pe) - 7, 4):
+        insn1 = struct.unpack_from("<I", pe, off)[0]
+        if (insn1 & 0xFFFFFFE0) == movz64_target:
+            return True
+        if (insn1 & 0xFFFFFC00) == 0xD344FC00:
+            rd1 = insn1 & 0x1F
+            for d in (4, 8):
+                if off + d + 4 <= len(pe):
+                    insn2 = struct.unpack_from("<I", pe, off + d)[0]
+                    if (insn2 & 0xFFFFFC1F) == cmp_1875 and ((insn2 >> 5) & 0x1F) == rd1:
+                        return True
+    return False
+
+
 def has_le_u32(pe: bytes, val: int) -> bool:
     return struct.pack("<I", val) in pe
 
@@ -579,6 +604,9 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing Lenovo Fastboot string {s!r}"
             )
+        assert has_arm64_lt_30000(ll_pe), (
+            f"{img_path.name}: LinuxLoader missing 30000ms Fastboot battery refresh interval"
+        )
         # "psn" is legitimately present as a stock `oem oemowninfo-get` field name;
         # Fastboot getvar uses pserialno/gserialno (asserted above).
         for old_s in [b"\x00gsn\x00"]:
