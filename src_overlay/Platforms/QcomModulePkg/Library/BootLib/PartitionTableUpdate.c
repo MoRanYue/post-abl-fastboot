@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015-2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are met:
@@ -26,13 +26,54 @@
  * ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *
  */
+
+/*
+ * Changes from Qualcomm Innovation Center are provided under the following license:
+ *
+ * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
+ *  Redistribution and use in source and binary forms, with or without
+ *  modification, are permitted (subject to the limitations in the
+ *  disclaimer below) provided that the following conditions are met:
+ *
+ *      * Redistributions of source code must retain the above copyright
+ *        notice, this list of conditions and the following disclaimer.
+ *
+ *      * Redistributions in binary form must reproduce the above
+ *        copyright notice, this list of conditions and the following
+ *        disclaimer in the documentation and/or other materials provided
+ *        with the distribution.
+ *
+ *      * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+ *        contributors may be used to endorse or promote products derived
+ *        from this software without specific prior written permission.
+ *
+ *  NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+ *  GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+ *  HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+ *   WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ *  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ *  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ *  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+ *  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+ *  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ *  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+ *  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
 #include "PartitionTableUpdate.h"
 #include "AutoGen.h"
+#ifdef AUTO_VIRT_ABL
+#include <Library/Recovery.h>
+#endif
 #include <Library/Board.h>
 #include <Library/BootLinux.h>
 #include <Library/LinuxLoaderLib.h>
 #include <Library/UefiLib.h>
 #include <Library/DebugLib.h>
+#include <Library/Debug.h>
 #include <Uefi.h>
 #include <Uefi/UefiSpec.h>
 #include <VerifiedBoot.h>
@@ -49,6 +90,8 @@ STATIC struct PartitionEntry PtnEntriesBak[MAX_NUM_PARTITIONS];
 STATIC struct BootPartsLinkedList *HeadNode;
 STATIC EFI_STATUS
 GetActiveSlot (Slot *ActiveSlot);
+STATIC EFI_STATUS
+GetAtomicABActiveSlot (Slot *ActiveSlot);
 
 Slot GetCurrentSlotSuffix (VOID)
 {
@@ -128,11 +171,10 @@ VOID UpdatePartitionEntries (VOID)
       }
 
       gBS->CopyMem ((&PtnEntries[Index]), PartEntry, sizeof (PartEntry[0]));
+      DEBUG ((EFI_D_VERBOSE, "[%a] Partition name is %s\n",
+                    __func__, PartEntry->PartitionName));
       PtnEntries[Index].lun = i;
     }
-  }
-  if (NAND == CheckRootDeviceType ()) {
-    NandABUpdatePartition (PTN_ENTRIES_FROM_MISC);
   }
   /* Back up the ptn entries */
   gBS->CopyMem (PtnEntriesBak, PtnEntries, sizeof (PtnEntries));
@@ -174,8 +216,14 @@ GetStorageHandle (INT32 Lun, HandleInfo *BlockIoHandle, UINT32 *MaxHandles)
     Status =
         GetBlkIOHandles (Attribs, &HandleFilter, BlockIoHandle, MaxHandles);
     if (EFI_ERROR (Status)) {
-      DEBUG ((EFI_D_ERROR, "Error getting block IO handle for Emmc\n"));
-      return Status;
+      HandleFilter.RootDeviceType = &gEfiNvme0Guid;
+      Status =
+        GetBlkIOHandles (Attribs, &HandleFilter, BlockIoHandle, MaxHandles);
+      if (EFI_ERROR (Status)) {
+        DEBUG ((EFI_D_ERROR,
+               "Error getting block IO handle for Emmc and Nvme\n"));
+        return Status;
+      }
     }
   } else {
     HandleFilter.RootDeviceType = &LunGuids[Lun];
@@ -262,15 +310,13 @@ VOID UpdatePartitionAttributes (UINT32 UpdateType)
   for (Lun = 0; Lun < MaxLuns; Lun++) {
     MaxHandles = MAX_HANDLEINF_LST_SIZE;
 
-    if (!AsciiStrnCmp (BootDeviceType, "EMMC", AsciiStrLen ("EMMC"))) {
+    if (!AsciiStrnCmp (BootDeviceType, "EMMC", AsciiStrLen ("EMMC")) ||
+        !AsciiStrnCmp (BootDeviceType, "NVME", AsciiStrLen ("NVME"))) {
       Status = GetStorageHandle (NO_LUN, BlockIoHandle, &MaxHandles);
     } else if (!AsciiStrnCmp (BootDeviceType, "UFS", AsciiStrLen ("UFS"))) {
       Status = GetStorageHandle (Lun, BlockIoHandle, &MaxHandles);
     } else if (!AsciiStrnCmp (BootDeviceType, "NAND", AsciiStrLen ("NAND"))) {
-      if (UpdateType & PARTITION_ATTRIBUTES_MASK) {
-         NandABUpdatePartition (PTN_ENTRIES_TO_MISC);
-         gBS->CopyMem (PtnEntriesBak, PtnEntries, sizeof (PtnEntries));
-      }
+      DEBUG ((EFI_D_ERROR, "Skip setting if boot device type is NAND\n"));
       return;
     } else {
       DEBUG ((EFI_D_ERROR, "Unsupported  boot device type\n"));
@@ -449,6 +495,13 @@ VOID UpdatePartitionAttributes (UINT32 UpdateType)
         goto Exit;
       }
     }
+
+    Status = BlockIo->FlushBlocks (BlockIo);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "Error flushing blocks primary GPT header: %r\n",
+              Status));
+      goto Exit;
+    }
     FreePool (GptHdrPtr);
     GptHdrPtr = NULL;
   }
@@ -460,16 +513,37 @@ Exit:
   }
 }
 
+STATIC BOOLEAN IsSubStrPresentAtLast (
+  IN      CONST CHAR16              *String,
+  IN      CONST CHAR16              *SearchString
+  )
+{
+  UINT32 SrcLen = StrLen (String);
+  UINT32 SearchStrLen = StrLen (SearchString);
+
+  if (SrcLen < SearchStrLen) {
+    return FALSE;
+  }
+
+  if (!StrnCmp (String + SrcLen - SearchStrLen, SearchString, SearchStrLen)) {
+    return TRUE;
+  } else {
+    return FALSE;
+  }
+}
+
 STATIC VOID
 MarkPtnActive (CHAR16 *ActiveSlot)
 {
   UINT32 i;
   for (i = 0; i < PartitionCount; i++) {
     /* Mark all the slots with current ActiveSlot as active */
-    if (StrStr (PtnEntries[i].PartEntry.PartitionName, ActiveSlot))
+    if (IsSubStrPresentAtLast (PtnEntries[i].PartEntry.PartitionName,
+         ActiveSlot)) {
       PtnEntries[i].PartEntry.Attributes |= PART_ATT_ACTIVE_VAL;
-    else
+    } else {
       PtnEntries[i].PartEntry.Attributes &= ~PART_ATT_ACTIVE_VAL;
+    }
   }
 
   /* Update the partition table */
@@ -640,7 +714,11 @@ EnumeratePartitions (VOID)
   Ptable[0].MaxHandles = ARRAY_SIZE (Ptable[0].HandleInfoList);
   HandleFilter.PartitionType = NULL;
   HandleFilter.VolumeName = NULL;
+#ifdef AUTO_VIRT_ABL
+  HandleFilter.RootDeviceType = &gVirtioMmioTransportGuid;
+#else
   HandleFilter.RootDeviceType = &gEfiNandUserPartitionGuid;
+#endif
 
   Status =
       GetBlkIOHandles (Attribs, &HandleFilter, &Ptable[0].HandleInfoList[0],
@@ -649,7 +727,8 @@ EnumeratePartitions (VOID)
    * lun and the lun number is '0'
    * to have the partition selection implementation same acros
    */
-  if (Status == EFI_SUCCESS && Ptable[0].MaxHandles > 0) {
+  if (Status == EFI_SUCCESS &&
+      Ptable[0].MaxHandles > 0) {
     MaxLuns = 1;
     return Status;
   }
@@ -662,10 +741,26 @@ EnumeratePartitions (VOID)
   Status =
       GetBlkIOHandles (Attribs, &HandleFilter, &Ptable[0].HandleInfoList[0],
                        &Ptable[0].MaxHandles);
-  if (Status == EFI_SUCCESS && Ptable[0].MaxHandles > 0) {
+  if (Status == EFI_SUCCESS &&
+      Ptable[0].MaxHandles > 0) {
     MaxLuns = 1;
+    return Status;
   }
-  /* If the media is not emmc then look for UFS */
+
+  Ptable[0].MaxHandles = ARRAY_SIZE (Ptable[0].HandleInfoList);
+  HandleFilter.PartitionType = NULL;
+  HandleFilter.VolumeName = NULL;
+  HandleFilter.RootDeviceType = &gEfiNvme0Guid;
+
+  Status =
+      GetBlkIOHandles (Attribs, &HandleFilter, &Ptable[0].HandleInfoList[0],
+                       &Ptable[0].MaxHandles);
+  if (Status == EFI_SUCCESS &&
+      Ptable[0].MaxHandles > 0) {
+    MaxLuns = 1;
+    return Status;
+  }
+  /* If the media is not emmc/nvme/spinor then look for UFS */
   else if (EFI_ERROR (Status) || Ptable[0].MaxHandles == 0) {
     /* By default max 8 luns are supported but HW could be configured to use
      * only few of them or all of them
@@ -1133,6 +1228,15 @@ WriteGpt (INT32 Lun, UINT32 Sz, UINT8 *Gpt)
             Status));
     return FAILURE;
   }
+
+  Status = BlockIo->FlushBlocks (BlockIo);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "Error flushing partition entries array for Secondary Table: %x\n",
+            Status));
+    return FAILURE;
+  }
+
   FlashingGpt = 0;
   gBS->SetMem ((VOID *)Gpt, Sz, 0x0);
 
@@ -1221,7 +1325,15 @@ GetBootPartitionEntry (Slot *BootSlot)
 BOOLEAN IsCurrentSlotBootable (VOID)
 {
   Slot CurrentSlot = {{0}};
+#ifdef AUTO_VIRT_ABL
+  BOOLEAN Ret = FALSE;
+  struct RecoveryMessage *Msg = NULL;
+  EFI_GUID Ptype = gEfiMiscPartitionGuid;
+  VOID *PartitionData = NULL;
+  UINT32 PageSize;
+#else
   struct PartitionEntry *BootPartition = NULL;
+#endif
   EFI_STATUS Status = GetActiveSlot (&CurrentSlot);
 
   if (Status != EFI_SUCCESS) {
@@ -1229,6 +1341,35 @@ BOOLEAN IsCurrentSlotBootable (VOID)
     return FALSE;
   }
 
+#ifdef AUTO_VIRT_ABL
+  GetPageSize (&PageSize);
+  Status = ReadFromPartition (&Ptype, (VOID **)&PartitionData, (PageSize * 4));
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Error Reading from misc partition: %r\n", Status));
+    return FALSE;
+  }
+
+  if (!PartitionData) {
+    DEBUG ((EFI_D_ERROR, "Error in loading Data from misc partition\n"));
+    return FALSE;
+  }
+
+  Msg = (struct RecoveryMessage *) PartitionData;
+  if (Msg->Reserved[3] == 'y') {
+    Ret = TRUE;
+  } else if (Msg->Reserved[5] == 'y') {
+    Ret = TRUE;
+  }
+
+  FreePool (PartitionData);
+  PartitionData = NULL;
+  Msg = NULL;
+
+  if (Ret) {
+    DEBUG ((EFI_D_VERBOSE, "Slot %s is bootable\n", CurrentSlot.Suffix));
+    return TRUE;
+  }
+#else
   BootPartition = GetBootPartitionEntry (&CurrentSlot);
   if (BootPartition == NULL) {
     DEBUG ((EFI_D_ERROR, "IsCurrentSlotBootable: No boot partition "
@@ -1244,6 +1385,7 @@ BOOLEAN IsCurrentSlotBootable (VOID)
     DEBUG ((EFI_D_VERBOSE, "Slot %s is bootable\n", CurrentSlot.Suffix));
     return TRUE;
   }
+#endif
 
   DEBUG ((EFI_D_VERBOSE, "Slot %s is unbootable \n", CurrentSlot.Suffix));
   return FALSE;
@@ -1262,12 +1404,106 @@ IsSuffixEmpty (Slot *CheckSlot)
   return FALSE;
 }
 
+BOOLEAN IsSlotsUbootable (VOID)
+{
+  Slot Slots[] = {{L"_a"}, {L"_b"}};
+  struct PartitionEntry *BootEntry = NULL;
+  UINT32 Count = 0;
+  UINT32 UnbootableCount = 0;
+  BOOLEAN IsMultiSlot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
+
+  if (IsMultiSlot == FALSE) {
+    return FALSE;
+  }
+
+  for (Count = 0; Count < ARRAY_SIZE (Slots); Count++) {
+    BootEntry = GetBootPartitionEntry (&Slots[Count]);
+    if (BootEntry == NULL) {
+      DEBUG ((EFI_D_ERROR, "CheckBootableSlot: No boot partition "
+                           "entry for slot %s\n", Slots[Count].Suffix));
+      return FALSE;
+    }
+    if (BootEntry->PartEntry.Attributes & PART_ATT_UNBOOTABLE_VAL) {
+      UnbootableCount += 1;
+    }
+  }
+
+  if (UnbootableCount < ARRAY_SIZE (Slots)) {
+    return FALSE;
+  }
+  return TRUE;
+}
+
+STATIC EFI_STATUS
+GetAtomicABActiveSlot (Slot *ActiveSlot)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  CHAR8 BootDeviceType[BOOT_DEV_NAME_SIZE_MAX];
+  UINT32 UfsBootLun = 0;
+  Slot Slots[] = {{L"_a"}, {L"_b"}};
+
+  GetRootDeviceType (BootDeviceType, BOOT_DEV_NAME_SIZE_MAX);
+  if (!AsciiStrnCmp (BootDeviceType, "UFS", AsciiStrLen ("UFS"))) {
+    GUARD (UfsGetSetBootLun (&UfsBootLun, TRUE));
+    if (UfsBootLun == 0x1) {
+      GUARD (StrnCpyS (ActiveSlot->Suffix, ARRAY_SIZE (ActiveSlot->Suffix),
+                       Slots[0].Suffix,
+                       StrLen (Slots[0].Suffix)));
+      DEBUG ((EFI_D_INFO, "GetACtiveSlot: ufs device boot lun is %x, "
+                          " select active slot %s\n",
+                          UfsBootLun, ActiveSlot->Suffix));
+    } else if (UfsBootLun == 0x2) {
+      GUARD (StrnCpyS (ActiveSlot->Suffix, ARRAY_SIZE (ActiveSlot->Suffix),
+                       Slots[1].Suffix,
+                       StrLen (Slots[1].Suffix)));
+      DEBUG ((EFI_D_INFO, "GetACtiveSlot: ufs device boot lun is %x, "
+                          " select active slot %s\n",
+                          UfsBootLun, ActiveSlot->Suffix));
+    } else {
+      DEBUG ((EFI_D_ERROR, "Boot lun: %x invalid\n", UfsBootLun));
+      return EFI_DEVICE_ERROR;
+    }
+    return EFI_SUCCESS;
+  }
+
+  else {
+    return EFI_UNSUPPORTED;
+  }
+}
+
+#if ENABLE_LV_ATOMIC_AB
+STATIC BOOLEAN
+AtomicABEnabled (VOID)
+{
+  return TRUE;
+}
+#else
+STATIC BOOLEAN
+AtomicABEnabled (VOID)
+{
+  return FALSE;
+}
+#endif
+
 STATIC EFI_STATUS
 GetActiveSlot (Slot *ActiveSlot)
 {
   EFI_STATUS Status = EFI_SUCCESS;
   Slot Slots[] = {{L"_a"}, {L"_b"}};
   UINT64 Priority = 0;
+
+#ifdef AUTO_VIRT_ABL
+  UINTN DataSize = 0;
+  CHAR16 TempActiveSlot[] = L"_x";
+
+  DataSize = sizeof (TempActiveSlot);
+  Status = gRT->GetVariable ((CHAR16 *)L"ActiveSlot", &gQcomTokenSpaceGuid,
+                          NULL, &DataSize, TempActiveSlot);
+  GUARD (StrnCpyS (ActiveSlot->Suffix, ARRAY_SIZE (ActiveSlot->Suffix),
+                  TempActiveSlot, StrLen (TempActiveSlot)));
+
+  return Status;
+#endif
 
   if (ActiveSlot == NULL) {
     DEBUG ((EFI_D_ERROR, "GetActiveSlot: bad parameter\n"));
@@ -1300,6 +1536,10 @@ GetActiveSlot (Slot *ActiveSlot)
 
   DEBUG ((EFI_D_VERBOSE, "GetActiveSlot: found active slot %s, priority %d\n",
           ActiveSlot->Suffix, Priority));
+
+  if (AtomicABEnabled ()) {
+    return GetAtomicABActiveSlot (ActiveSlot);
+  }
 
   if (IsSuffixEmpty (ActiveSlot) == TRUE) {
     /* Check for first boot and set default slot */
@@ -1447,7 +1687,7 @@ SetActiveSlot (Slot *NewSlot, BOOLEAN ResetSuccessBit)
   return EFI_SUCCESS;
 }
 
-EFI_STATUS HandleActiveSlotUnbootable (VOID)
+EFI_STATUS HandleActiveSlotUnbootable (BOOLEAN ForceBootAlternateSlot)
 {
   EFI_STATUS Status = EFI_SUCCESS;
   struct PartitionEntry *BootEntry = NULL;
@@ -1497,7 +1737,9 @@ EFI_STATUS HandleActiveSlotUnbootable (VOID)
   BootSuccess = (BootEntry->PartEntry.Attributes & PART_ATT_SUCCESSFUL_VAL) >>
                 PART_ATT_SUCCESS_BIT;
 
-  if (Unbootable == 0 && BootSuccess == 1) {
+  if ((Unbootable == 0 &&
+       BootSuccess == 1) ||
+       ForceBootAlternateSlot) {
     DEBUG (
         (EFI_D_INFO, "Alternate Slot %s is bootable\n", AlternateSlot->Suffix));
     GUARD (SetActiveSlot (AlternateSlot, FALSE));
@@ -1635,7 +1877,8 @@ ValidateSlotGuids (Slot *BootableSlot)
               UfsBootLun, BootableSlot->Suffix));
       return EFI_DEVICE_ERROR;
     }
-  } else if (!AsciiStrnCmp (BootDeviceType, "EMMC", AsciiStrLen ("EMMC"))) {
+  } else if (!AsciiStrnCmp (BootDeviceType, "EMMC", AsciiStrLen ("EMMC")) ||
+           !AsciiStrnCmp (BootDeviceType, "NVME", AsciiStrLen ("NVME"))) {
   } else {
     DEBUG ((EFI_D_ERROR, "Unsupported Device Type\n"));
     return EFI_DEVICE_ERROR;
@@ -1661,6 +1904,9 @@ FindBootableSlot (Slot *BootableSlot)
 
   GUARD (GetActiveSlot (BootableSlot));
 
+#ifdef AUTO_VIRT_ABL
+  return Status;
+#endif
   /* Validate Active Slot is bootable */
   BootEntry = GetBootPartitionEntry (BootableSlot);
   if (BootEntry == NULL) {
@@ -1698,12 +1944,12 @@ FindBootableSlot (Slot *BootableSlot)
   } else {
     DEBUG ((EFI_D_INFO, "Slot %s is unbootable, trying alternate slot\n",
             BootableSlot->Suffix));
-    GUARD_OUT (HandleActiveSlotUnbootable ());
+    GUARD_OUT (HandleActiveSlotUnbootable (FALSE));
   }
 
   /* Validate slot suffix and partition guids */
-  if (Status == EFI_SUCCESS &&
-      NAND != CheckRootDeviceType ()) {
+  if ((Status == EFI_SUCCESS) &&
+      (NAND != CheckRootDeviceType ())) {
     GUARD_OUT (ValidateSlotGuids (BootableSlot));
   }
   MarkPtnActive (BootableSlot->Suffix);
@@ -1878,68 +2124,4 @@ LoadAndValidateDtboImg (BootInfo *Info,
   }
 
   return TRUE;
-}
-
-EFI_STATUS NandABUpdatePartition (UINT32 UpdateType)
-{
-  Slot Slots[] = {{L"_a"}, {L"_b"}};
-  NandABAttr *NandAttr = NULL;
-  EFI_GUID Ptype = gEfiMiscPartitionGuid;
-  EFI_STATUS Status;
-  UINT32 PageSize;
-  size_t Size1 = sizeof (PtnEntries[0].PartEntry.PartitionName);
-  size_t Size2 = sizeof (NandAttr->Slots[0].SlotName);
-
-  GetPageSize (&PageSize);
-  Status = GetNandMiscPartiGuid (&Ptype);
-  if (Status != EFI_SUCCESS) {
-    return Status;
-  }
-
-  Status = ReadFromPartition (&Ptype, (VOID **)&NandAttr, PageSize);
-  if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Error Reading from misc partition: %r\n", Status));
-    return Status;
-  }
-
-  if (!NandAttr) {
-    DEBUG ((EFI_D_ERROR, "Error in loading Data from misc partition\n"));
-    return EFI_INVALID_PARAMETER;
-  }
-
-  for (UINTN SlotIndex = 0; SlotIndex < ARRAY_SIZE (Slots); SlotIndex++) {
-    struct PartitionEntry *BootPartition =
-                      GetBootPartitionEntry (&Slots[SlotIndex]);
-    if (BootPartition == NULL) {
-      DEBUG ((EFI_D_ERROR, "GetActiveSlot: No boot partition "
-                    "entry for slot %s\n", Slots[SlotIndex].Suffix));
-      Status = EFI_NOT_FOUND;
-      goto Exit;
-    }
-
-    if (UpdateType == PTN_ENTRIES_TO_MISC) {
-      NandAttr->Slots[SlotIndex].Attributes =
-         (CHAR8)((BootPartition->PartEntry.Attributes >>
-                                 PART_ATT_PRIORITY_BIT)&0xff);
-      StrnCpyS (NandAttr->Slots[SlotIndex].SlotName, Size2 ,
-                    (BootPartition->PartEntry.PartitionName), Size1);
-    } else if (!StrnCmp (BootPartition->PartEntry.PartitionName,
-                       NandAttr->Slots[SlotIndex].SlotName, Size2)) {
-        BootPartition->PartEntry.Attributes =
-               (((UINT64)((NandAttr->Slots[SlotIndex].Attributes)&0xff)) <<
-                                                       PART_ATT_PRIORITY_BIT);
-    }
-  }
-
-  if (UpdateType == PTN_ENTRIES_TO_MISC) {
-    WriteToPartition (&Ptype, NandAttr, sizeof (struct NandABAttr));
-  }
-
-Exit:
-  if (NandAttr) {
-    FreePool (NandAttr);
-    NandAttr = NULL;
-  }
-
-  return Status;
 }

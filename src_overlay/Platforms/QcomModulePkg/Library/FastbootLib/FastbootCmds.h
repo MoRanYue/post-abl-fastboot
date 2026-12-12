@@ -2,7 +2,8 @@
  * Copyright (c) 2009, Google Inc.
  * All rights reserved.
  *
- * Copyright (c) 2015-2018, 2020, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2015-2018, 2020-2021, The Linux Foundation.
+ * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -30,15 +31,55 @@
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
+/*
+ * Changes from Qualcomm Innovation Center are provided under the following license:
+ *
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
+ *  Redistribution and use in source and binary forms, with or without
+ *  modification, are permitted (subject to the limitations in the
+ *  disclaimer below) provided that the following conditions are met:
+ *
+ *      * Redistributions of source code must retain the above copyright
+ *        notice, this list of conditions and the following disclaimer.
+ *
+ *      * Redistributions in binary form must reproduce the above
+ *        copyright notice, this list of conditions and the following
+ *        disclaimer in the documentation and/or other materials provided
+ *        with the distribution.
+ *
+ *      * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+ *        contributors may be used to endorse or promote products derived
+ *        from this software without specific prior written permission.
+ *
+ *  NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+ *  GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+ *  HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+ *   WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ *  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ *  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ *  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+ *  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+ *  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ *  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+ *  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
 #ifndef __FASTBOOT_CMDS_H__
 #define __FASTBOOT_CMDS_H__
 
+#include <Library/BootLinux.h>
 #include <Library/BaseLib.h>
 #include <Library/DebugLib.h>
+#include <Library/Debug.h>
 #include <Library/LinuxLoaderLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PartitionTableUpdate.h>
 #include <Protocol/EFIKernelInterface.h>
+
+#include "Board.h"
 
 #define ENDPOINT_IN 0x01
 #define ENDPOINT_OUT 0x81
@@ -47,14 +88,21 @@
 #define MAX_RSP_SIZE 64
 #define ERASE_BUFF_SIZE 256 * 1024
 #define ERASE_BUFF_BLOCKS 256 * 2
-#define USB_BUFFER_SIZE 1024 * 1024 * 16
-#define MAX_FETCH_SIZE USB_BUFFER_SIZE
+
+#define USB_BUFFER_SIZE \
+  (IsLEVariant () \
+   && (CheckRootDeviceType () == NAND \
+       || CheckRootDeviceType () == EMMC) ? \
+   (1024 * 1024 * 4) : (1024 * 1024 * 16))
+#define MAX_FETCH_SIZE (768ULL * 1024 * 1024)
 #define FASTBOOT_FETCH_IO_CHUNK_SIZE (4 * 1024 * 1024)
+
 #define VERSION_STR_LEN 96
 #define FASTBOOT_STRING_MAX_LENGTH 256
 #define FASTBOOT_COMMAND_MAX_LENGTH 64
-#define MAX_GET_VAR_NAME_SIZE 32
+#define MAX_GET_VAR_NAME_SIZE 36
 #define MAX_GET_VAR_KEY_SIZE 64
+#define ASCII_HEX_STRING_MAX_LENGTH 8
 #define SIGACTUAL 4096
 #define SLOT_SUFFIX_ARRAY_SIZE 10
 #define SLOT_ATTR_SIZE 32
@@ -73,8 +121,14 @@
 #define F2FS_MAGIC_OFFSET_SB 0x0
 #define F2FS_FS_MAGIC 0xF2F52010
 
-/* Divide allocatable free Memory to 3/4th */
-#define EFI_FREE_MEM_DIVISOR(BYTES) (((BYTES) * 3) / 4)
+/* Divide allocatable free memory by 3/4ths or 85/100ths */
+#define EFI_FREE_MEM_DIVISOR(BYTES) \
+  (IsLEVariant () && \
+   (CheckRootDeviceType () == NAND || \
+       CheckRootDeviceType () == EMMC || \
+       CheckRootDeviceType () == NVME) ? \
+   (((BYTES) * 90) / 100) : (((BYTES) * 3) / 4))
+
 /* 64MB */
 #define MIN_BUFFER_SIZE (67108864)
 /* 1.5GB */

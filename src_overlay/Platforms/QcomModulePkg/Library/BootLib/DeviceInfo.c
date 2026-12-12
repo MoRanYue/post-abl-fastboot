@@ -24,7 +24,15 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
+
+/*
+ * Changes from Qualcomm Technologies, Inc. are provided under the following license:
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+ * SPDX-License-Identifier: BSD-3-Clause-Clear
+ *
  */
+
 #include "AutoGen.h"
 #include "LinuxLoaderLib.h"
 #include "Board.h"
@@ -34,8 +42,15 @@
 #include <Library/Recovery.h>
 #include <Library/StackCanary.h>
 
+#define GOLDEN_SNAPSHOT_MAGIC 0x575757
+
 STATIC DeviceInfo DevInfo;
 STATIC BOOLEAN FirstReadDevInfo = TRUE;
+
+BOOLEAN IsSnapshotGolden (VOID)
+{
+  return (DevInfo.GoldenSnapshot == GOLDEN_SNAPSHOT_MAGIC) ? TRUE : FALSE;
+}
 
 BOOLEAN IsUnlocked (VOID)
 {
@@ -93,54 +108,53 @@ EnableChargingScreen (BOOLEAN IsEnabled)
 
   if (IsChargingScreenEnable () != IsEnabled) {
     DevInfo.is_charger_screen_enabled = IsEnabled;
-    /*Status = ReadWriteDeviceInfo (WRITE_CONFIG, &DevInfo, sizeof (DevInfo));
+    Status = ReadWriteDeviceInfo (WRITE_CONFIG, &DevInfo, sizeof (DevInfo));
     if (Status != EFI_SUCCESS) {
       DEBUG ((EFI_D_ERROR, "Error %a charger screen: %r\n",
               (IsEnabled ? "Enabling" : "Disabling"), Status));
       return Status;
-    }*/
+    }
   }
 
   return Status;
 }
 
 EFI_STATUS
-StoreDisplayCmdLine (CONST CHAR8 *CmdLine, UINT32 CmdLineLen)
+StoreAudioFrameWork (CONST CHAR8 *CmdLine, UINT32 CmdLineLen)
 {
   EFI_STATUS Status = EFI_SUCCESS;
 
-  if (CmdLineLen > ARRAY_SIZE (DevInfo.Display_Cmdline))
-  {
-    DEBUG ((EFI_D_ERROR, "DisplayCmdLine, too large!\n"));
+  if (CmdLineLen > ARRAY_SIZE (DevInfo.AudioFramework)) {
+    DEBUG ((EFI_D_ERROR, "Audio framework is invalid, size too large!\n"));
     return EFI_OUT_OF_RESOURCES;
   }
 
-  gBS->SetMem (DevInfo.Display_Cmdline, sizeof (DevInfo.Display_Cmdline), 0);
-  gBS->CopyMem (DevInfo.Display_Cmdline, (CHAR8 *) CmdLine, CmdLineLen);
+  gBS->SetMem (DevInfo.AudioFramework, sizeof (DevInfo.AudioFramework), 0);
+  gBS->CopyMem (DevInfo.AudioFramework, (CHAR8 *) CmdLine, CmdLineLen);
 
-  /*Status =
+  Status =
       ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
   if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Unable to store display cmdline: %r\n", Status));
+    DEBUG ((EFI_D_ERROR, "Unable to store audio framework: %r\n", Status));
     return Status;
-  }*/
+  }
   return Status;
 }
 
 EFI_STATUS
-ReadDisplayCmdLine (CHAR8 **CmdLine, UINT32 *CmdLineLen)
+ReadAudioFrameWork (CHAR8 **CmdLine, UINT32 *CmdLineLen)
 {
   EFI_STATUS Status = EFI_SUCCESS;
 
-  /*Status =
+  Status =
       ReadWriteDeviceInfo (READ_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
   if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Unable to read display cmdline: %r\n", Status));
+    DEBUG ((EFI_D_ERROR, "Unable to read audio framework: %r\n", Status));
     return Status;
-  }*/
+  }
 
-  *CmdLine = DevInfo.Display_Cmdline;
-  *CmdLineLen = ARRAY_SIZE (DevInfo.Display_Cmdline);
+  *CmdLine = DevInfo.AudioFramework;
+  *CmdLineLen = ARRAY_SIZE (DevInfo.AudioFramework);
 
   return Status;
 }
@@ -152,11 +166,11 @@ EnableEnforcingMode (BOOLEAN IsEnabled)
 
   if (IsEnforcing () != IsEnabled) {
     DevInfo.verity_mode = IsEnabled;
-    /*Status = ReadWriteDeviceInfo (WRITE_CONFIG, &DevInfo, sizeof (DevInfo));
+    Status = ReadWriteDeviceInfo (WRITE_CONFIG, &DevInfo, sizeof (DevInfo));
     if (Status != EFI_SUCCESS) {
       DEBUG ((EFI_D_ERROR, "VBRwDeviceState Returned error: %r\n", Status));
       return Status;
-    }*/
+    }
   }
 
   return Status;
@@ -169,11 +183,11 @@ SetUnlockValue (BOOLEAN State)
 
   if (IsUnlocked () != State) {
     DevInfo.is_unlocked = State;
-    /*Status = ReadWriteDeviceInfo (WRITE_CONFIG, &DevInfo, sizeof (DevInfo));
+    Status = ReadWriteDeviceInfo (WRITE_CONFIG, &DevInfo, sizeof (DevInfo));
     if (Status != EFI_SUCCESS) {
       DEBUG ((EFI_D_ERROR, "Unable set the unlock value: %r\n", Status));
       return Status;
-    }*/
+    }
   }
 
   return Status;
@@ -186,12 +200,12 @@ SetUnlockCriticalValue (BOOLEAN State)
 
   if (IsUnlockCritical () != State) {
     DevInfo.is_unlock_critical = State;
-    /*Status = ReadWriteDeviceInfo (WRITE_CONFIG, &DevInfo, sizeof (DevInfo));
+    Status = ReadWriteDeviceInfo (WRITE_CONFIG, &DevInfo, sizeof (DevInfo));
     if (Status != EFI_SUCCESS) {
       DEBUG (
           (EFI_D_ERROR, "Unable set the unlock critical value: %r\n", Status));
       return Status;
-    }*/
+    }
   }
   return Status;
 }
@@ -230,7 +244,7 @@ SetDeviceUnlockValue (UINT32 Type, BOOLEAN State)
   }
 
   gBS->SetMem ((VOID *)&Msg, sizeof (Msg), 0);
-  Status = AsciiStrnCpyS (Msg.recovery, sizeof (Msg.recovery),
+  Status = AsciiStrnCpyS (Msg.Recovery, sizeof (Msg.Recovery),
                           RECOVERY_WIPE_DATA, AsciiStrLen (RECOVERY_WIPE_DATA));
   if (Status == EFI_SUCCESS) {
     CardType = CheckRootDeviceType ();
@@ -275,6 +289,60 @@ UpdateDevInfo (CHAR16 *Pname, CHAR8 *ImgVersion)
   }*/
   return Status;
 }
+
+
+#ifdef AUTO_VIRT_ABL
+STATIC EFI_STATUS
+ResetDeviceStateAndRecovery (UINT32 Type, BOOLEAN State)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+#ifndef AUTO_LVGVM_ABL
+  struct RecoveryMessage Msg;
+  EFI_GUID Ptype = gEfiMiscPartitionGuid;
+#endif
+
+  Status = ResetDeviceState ();
+  if (Status != EFI_SUCCESS) {
+    if (Type == UNLOCK) {
+      SetUnlockValue (!State);
+    } else if (Type == UNLOCK_CRITICAL) {
+      SetUnlockCriticalValue (!State);
+    }
+
+    DEBUG ((EFI_D_ERROR, "Unable to set the Value: %r", Status));
+    return Status;
+  }
+
+#ifndef AUTO_LVGVM_ABL
+  gBS->SetMem ((VOID *)&Msg, sizeof (Msg), 0);
+  Status = AsciiStrnCpyS (Msg.Recovery, sizeof (Msg.Recovery),
+                          RECOVERY_WIPE_DATA, AsciiStrLen (RECOVERY_WIPE_DATA));
+  if (Status == EFI_SUCCESS) {
+    Status = WriteToPartition (&Ptype, &Msg, sizeof (Msg));
+  }
+#endif
+
+  return Status;
+}
+
+
+STATIC EFI_STATUS
+SetResetDeviceStateValue (BOOLEAN State)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+
+  DEBUG ((EFI_D_VERBOSE, "SetResetDeviceStateValue\n"));
+  DevInfo.IsResetDeviceState = State;
+  Status = ReadWriteDeviceInfo (WRITE_CONFIG, &DevInfo, sizeof (DevInfo));
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Unable set the IsResetDeviceState value: %r\n",
+                         Status));
+    return Status;
+  }
+
+  return Status;
+}
+#endif
 
 STATIC EFI_STATUS
 ReadDevInfoFromPartition (OUT DeviceInfo *OutDevInfo)
@@ -375,6 +443,24 @@ EFI_STATUS DeviceInfoInit (VOID)
 
     DevInfo.bootloader_version[MAX_VERSION_LEN - 1] = '\0';
     DevInfo.radio_version[MAX_VERSION_LEN - 1] = '\0';
+
+#ifdef AUTO_VIRT_ABL
+    if (DevInfo.IsResetDeviceState == TRUE) {
+      DEBUG ((EFI_D_VERBOSE, "Call ResetDeviceStateAndRecovery\n"));
+      if (DevInfo.Type == UNLOCK) {
+        Status = ResetDeviceStateAndRecovery (UNLOCK, DevInfo.is_unlocked);
+      } else if (DevInfo.Type == UNLOCK_CRITICAL) {
+        Status = ResetDeviceStateAndRecovery (UNLOCK_CRITICAL,
+                                             DevInfo.is_unlock_critical);
+      }
+
+      if (Status == EFI_SUCCESS) {
+        Status = SetResetDeviceStateValue (FALSE);
+      } else {
+        DEBUG ((EFI_D_ERROR, "Unable to Reset Device State: %r\n", Status));
+      }
+    }
+#endif
     FirstReadDevInfo = FALSE;
   }
 
@@ -385,6 +471,9 @@ EFI_STATUS DeviceInfoInit (VOID)
     DevInfo.user_public_key_length = 0;
     gBS->SetMem (DevInfo.rollback_index, sizeof (DevInfo.rollback_index), 0);
     gBS->SetMem (DevInfo.user_public_key, sizeof (DevInfo.user_public_key), 0);
+#ifdef AUTO_VIRT_ABL
+    DevInfo.IsResetDeviceState = FALSE;
+#endif
     if (IsSecureBootEnabled ()) {
       DevInfo.is_unlocked = FALSE;
       DevInfo.is_unlock_critical = FALSE;
@@ -443,12 +532,12 @@ WriteRollbackIndex (UINT32 Loc, UINT64 RollbackIndex)
   }
 
   DevInfo.rollback_index[Loc] = RollbackIndex;
-  /*Status =
+  Status =
       ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Unable to Write Device Info: %r\n", Status));
     return Status;
-  }*/
+  }
   return Status;
 }
 
@@ -470,12 +559,12 @@ StoreUserKey (CHAR8 *UserKey, UINT32 UserKeySize)
 
   gBS->CopyMem (DevInfo.user_public_key, UserKey, UserKeySize);
   DevInfo.user_public_key_length = UserKeySize;
-  /*Status =
+  Status =
       ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Unable to Write Device Info: %r\n", Status));
     return Status;
-  }*/
+  }
   return Status;
 }
 
@@ -491,12 +580,12 @@ EFI_STATUS EraseUserKey (VOID)
 
   gBS->SetMem (DevInfo.user_public_key, sizeof (DevInfo.user_public_key), 0);
   DevInfo.user_public_key_length = 0;
-  /*Status =
+  Status =
       ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Unable to Write Device Info: %r\n", Status));
     return Status;
-  }*/
+  }
   return Status;
 }
 
@@ -511,4 +600,207 @@ GetUserKey (CHAR8 **UserKey, UINT32 *UserKeySize)
   *UserKey = DevInfo.user_public_key;
   *UserKeySize = DevInfo.user_public_key_length;
   return EFI_SUCCESS;
+}
+
+
+EFI_STATUS ReadPersistentValue (CONST UINT8 *Name, UINTN NameSize,
+                                UINT8 *Value, UINTN *ValueSize)
+{
+   BOOLEAN  NameFound = FALSE;
+   UINT32   i;
+
+   if (FirstReadDevInfo) {
+      DEBUG ((EFI_D_ERROR, "ReadPersistentValue DeviceInfo not initalized \n"));
+      return EFI_NOT_STARTED;
+   }
+
+   if ( Name == NULL ||
+        NameSize == 0 ||
+        ValueSize == NULL  )
+      return EFI_INVALID_PARAMETER;
+
+   for ( i = 0; i < MAX_ENTRY_SIZE; ++i )
+   {
+      if ( DevInfo.persistent_value[i].in_use == 1 &&
+          NameSize == DevInfo.persistent_value[i].name_size &&
+          CompareMem ( Name, DevInfo.persistent_value[i].name, NameSize ) == 0 )
+      {
+         NameFound = TRUE;
+         break;
+      }
+   }
+
+   if ( NameFound == FALSE ) {
+      return EFI_NOT_FOUND;
+   }
+
+   if ( DevInfo.persistent_value[i].value_size == 0 ) {
+      return EFI_NOT_FOUND;
+   }
+
+   if ( *ValueSize < DevInfo.persistent_value[i].value_size )
+   {
+      *ValueSize =  DevInfo.persistent_value[i].value_size;
+      return EFI_BUFFER_TOO_SMALL;
+   }
+
+   if ( Value == NULL ) {
+      return EFI_INVALID_PARAMETER;
+   }
+
+   gBS->CopyMem ( Value,
+                  DevInfo.persistent_value[i].value,
+                  DevInfo.persistent_value[i].value_size);
+   *ValueSize =  DevInfo.persistent_value[i].value_size;
+
+   return EFI_SUCCESS;
+}
+
+
+EFI_STATUS WritePersistentValue (CONST UINT8 *Name, UINTN NameSize,
+                                 CONST UINT8 *Value, UINTN ValueSize)
+{
+   EFI_STATUS Status = EFI_SUCCESS;
+   BOOLEAN    NameFound = FALSE;
+   BOOLEAN    SlotFound = FALSE;
+   UINT32     NameFoundIndex = 0;
+   UINT32     SlotFoundIndex = 0;
+   UINT32     i;
+
+   if (FirstReadDevInfo) {
+      DEBUG ((EFI_D_ERROR, "ReadPersistentValue DeviceInfo not initalized \n"));
+      return EFI_NOT_STARTED;
+   }
+
+   if ( Name == NULL ||
+        NameSize == 0 ) {
+      return EFI_INVALID_PARAMETER;
+   }
+
+   if ( NameSize > MAX_NAME_SIZE ) {
+      return EFI_NOT_FOUND;
+   }
+
+   if ( ValueSize > MAX_VALUE_SIZE ) {
+      return EFI_BAD_BUFFER_SIZE;
+   }
+
+   for ( i = 0; i < MAX_ENTRY_SIZE; ++i )
+   {
+      if ( DevInfo.persistent_value[i].in_use == 1 )
+      {
+          if ( NameSize == DevInfo.persistent_value[i].name_size &&
+               CompareMem ( Name, DevInfo.persistent_value[i].name, NameSize )
+               == 0 )
+          {
+             NameFound = TRUE;
+             NameFoundIndex = i;
+             break;
+          }
+       }
+       else
+       {
+          if ( SlotFound == FALSE )
+          {
+             SlotFound = TRUE;
+             SlotFoundIndex = i;
+          }
+       }
+   }
+
+   DEBUG ((EFI_D_ERROR, "NameFound %d NameIndex %d SlotFound %d SlotIndex %d\n",
+           NameFound, NameFoundIndex, SlotFound, SlotFoundIndex ));
+
+   if ( NameFound == TRUE )
+   {
+      if ( ValueSize == 0 )
+      {
+         gBS->SetMem ( &DevInfo.persistent_value[NameFoundIndex],
+                       sizeof (persistent_value_type),
+                       0 );
+      }
+      else
+      {
+         if ( Value == NULL ) {
+            return EFI_INVALID_PARAMETER;
+         }
+
+         gBS->CopyMem ( (void *)DevInfo.persistent_value[NameFoundIndex].value,
+                        (void *)Value,
+                         ValueSize);
+         DevInfo.persistent_value[NameFoundIndex].value_size =(UINT16)ValueSize;
+      }
+   }
+   else if ( SlotFound == TRUE )
+   {
+      if ( Value == NULL ) {
+         return EFI_INVALID_PARAMETER;
+      }
+
+      if ( ValueSize == 0 ) {
+         return EFI_SUCCESS;
+      }
+
+      gBS->CopyMem ( (void *)DevInfo.persistent_value[SlotFoundIndex].name,
+                     (void *)Name,
+                      NameSize);
+      DevInfo.persistent_value[SlotFoundIndex].name_size = NameSize;
+      gBS->CopyMem ( (void *)DevInfo.persistent_value[SlotFoundIndex].value,
+                     (void *)Value,
+                     ValueSize);
+      DevInfo.persistent_value[SlotFoundIndex].value_size = (UINT16)ValueSize;
+      DevInfo.persistent_value[SlotFoundIndex].in_use = 1;
+   }
+   else
+   {
+      DEBUG ((EFI_D_ERROR, "No more slot available\n"));
+      return EFI_INVALID_PARAMETER;
+   }
+
+   Status = ReadWriteDeviceInfo ( WRITE_CONFIG,
+                                  (VOID *)&DevInfo,
+                                  sizeof (DevInfo) );
+   if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "Unable to Write Device Info: 0x%x\n", Status));
+   }
+
+   return Status;
+}
+
+EFI_STATUS
+SetSnapshotGolden (UINTN Val)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+
+  if (FirstReadDevInfo) {
+    Status = EFI_NOT_STARTED;
+    DEBUG ((EFI_D_ERROR, "Erase swap on restore DeviceInfo not initalized \n"));
+    return Status;
+  }
+
+  DevInfo.GoldenSnapshot = Val;
+  Status = ReadWriteDeviceInfo (WRITE_CONFIG,
+                        (VOID *)&DevInfo, sizeof (DevInfo));
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Unable to Write Device Info: %r\n", Status));
+  }
+  return Status;
+}
+
+/* Set FDR Flag and clear FRS secret from DevInfo*/
+EFI_STATUS
+SetFDRFlag (VOID)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+
+  DevInfo.FdrFlag = 1;
+  DevInfo.FrsSecLen = 0;
+  gBS->SetMem (DevInfo.FrsSec, sizeof (DevInfo.FrsSec), 0);
+  Status = ReadWriteDeviceInfo (WRITE_CONFIG,
+                        (VOID *)&DevInfo, sizeof (DevInfo));
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Unable to Write Device Info: %r\n", Status));
+  }
+
+  return Status;
 }

@@ -44,43 +44,49 @@ found at
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * Changes from Qualcomm Innovation Center are provided under the following
- * license:
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted (subject to the limitations in the
- * disclaimer below) provided that the following conditions are met:
- * * Redistributions of source code must retain the above copyright
- *   notice, this list of conditions and the following disclaimer.
- * * Redistributions in binary form must reproduce the above
- * copyright notice, this list of conditions and the following
- * disclaimer in the documentation and/or other materials provided
- * with the distribution.
- * * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
- * contributors may be used to endorse or promote products derived
- * from this software without specific prior written permission.
- *
- * NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
- * GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
- * HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
- * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
- * MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
- * IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
- * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
- * GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
- * IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
- * OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
- * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
 */
+
+/*
+ * Changes from Qualcomm Innovation Center are provided under the following license:
+ *
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
+ *  Redistribution and use in source and binary forms, with or without
+ *  modification, are permitted (subject to the limitations in the
+ *  disclaimer below) provided that the following conditions are met:
+ *
+ *      * Redistributions of source code must retain the above copyright
+ *        notice, this list of conditions and the following disclaimer.
+ *
+ *      * Redistributions in binary form must reproduce the above
+ *        copyright notice, this list of conditions and the following
+ *        disclaimer in the documentation and/or other materials provided
+ *        with the distribution.
+ *
+ *      * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+ *        contributors may be used to endorse or promote products derived
+ *        from this software without specific prior written permission.
+ *
+ *  NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+ *  GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+ *  HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+ *   WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ *  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ *  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ *  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+ *  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+ *  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ *  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+ *  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
+#include <Library/Debug.h>
 #include <Library/DeviceInfo.h>
 #include <Library/DevicePathLib.h>
 #include <Library/MemoryAllocationLib.h>
@@ -121,7 +127,7 @@ found at
 
 STATIC struct GetVarPartitionInfo part_info[] = {
     {"system", "partition-size:", "partition-type:", "", "ext4"},
-    {"userdata", "partition-size:", "partition-type:", "", "ext4"}, // TODO: Clang version discrepency issue //USERDATA_FS_TYPE},
+    {"userdata", "partition-size:", "partition-type:", "", "ext4"},
     {"cache", "partition-size:", "partition-type:", "", "ext4"},
 };
 
@@ -196,6 +202,7 @@ STATIC CHAR8 CurrentSlotFB[MAX_SLOT_SUFFIX_SZ];
   } while (0);
 
 #define MAX_DISPLAY_PANEL_OVERRIDE 256
+#define MAX_GPU_CONFIG_OVERRIDE 256
 
 /*This variable is used to skip populating the FastbootVar
  * When PopulateMultiSlotInfo called while flashing each Lun
@@ -310,24 +317,25 @@ BOOLEAN IsDisableParallelDownloadFlash (VOID)
 }
 #endif
 
-/* Clean up memory for the getvar variables during exit */
+/* Clean up memory for the getvar and cmdlist variables
+ * during exit.
+ */
 STATIC EFI_STATUS FastbootUnInit (VOID)
 {
   FASTBOOT_VAR *Var;
-  FASTBOOT_VAR *VarPrev = NULL;
+  FASTBOOT_CMD *cmd;
 
-  for (Var = Varlist; Var && Var->next; Var = Var->next) {
-    if (VarPrev) {
-      FreePool (VarPrev);
-      VarPrev = NULL;
-    }
-    VarPrev = Var;
-  }
-  if (Var) {
+  while (Varlist) {
+    Var = Varlist;
+    Varlist = Varlist->next;
     FreePool (Var);
-    Var = NULL;
   }
 
+  while (cmdlist) {
+    cmd = cmdlist;
+    cmdlist = cmdlist->next;
+    FreePool (cmd);
+  }
   return EFI_SUCCESS;
 }
 
@@ -432,7 +440,6 @@ VOID PartitionDump (VOID)
   }
 }
 
-STATIC
 EFI_STATUS
 PartitionGetInfo (IN CHAR16 *PartitionName,
                   OUT EFI_BLOCK_IO_PROTOCOL **BlockIo,
@@ -486,7 +493,7 @@ STATIC VOID FastbootPublishSlotVars (VOID)
   /*Scan through partition entries, populate the attributes*/
   for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
     UnicodeStrToAsciiStrS (PtnEntries[i].PartEntry.PartitionName,
-                          PartitionNameAscii, MAX_GPT_NAME_SIZE);
+                           PartitionNameAscii, MAX_GPT_NAME_SIZE);
 
     if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
       Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
@@ -534,7 +541,7 @@ STATIC VOID FastbootPublishSlotVars (VOID)
     }
   }
   FastbootPublishVar ("has-slot:boot", "yes");
-  UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix, CurrentSlotFB, MAX_GPT_NAME_SIZE);
+  UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix, CurrentSlotFB, sizeof (CurrentSlotFB));
 
   /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
   SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
@@ -567,7 +574,7 @@ STATIC VOID PopulateMultislotMetadata (VOID)
     /*Traverse through partition entries,count matching slots with boot */
     for (i = 0; i < PartitionCount; i++) {
       UnicodeStrToAsciiStrS (PtnEntries[i].PartEntry.PartitionName,
-                            PartitionNameAscii, MAX_GPT_NAME_SIZE);
+                             PartitionNameAscii, MAX_GPT_NAME_SIZE);
       if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
         SlotCount++;
         Suffix = PartitionNameAscii + AsciiStrLen ("boot");
@@ -619,7 +626,7 @@ WriteToDisk (IN EFI_BLOCK_IO_PROTOCOL *BlockIo,
              IN UINT64 Size,
              IN UINT64 offset)
 {
-  return WriteBlockToPartition (BlockIo, Handle, offset, Size, Image);
+  return WriteBlockToPartitionNoFlush (BlockIo, Handle, offset, Size, Image);
 }
 
 STATIC BOOLEAN
@@ -1041,8 +1048,11 @@ HandleSparseImgFlash (IN CHAR16 *PartitionName,
   if (SparseImgData.TotalBlocks != sparse_header->total_blks) {
     DEBUG ((EFI_D_ERROR, "Sparse Image Write Failure\n"));
     Status = EFI_VOLUME_CORRUPTED;
+  } else if (((SparseImgData.BlockIo)->FlushBlocks (SparseImgData.BlockIo))
+               != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Sparse Image Flush Failure\n"));
+    Status = EFI_DEVICE_ERROR;
   }
-
   return Status;
 }
 
@@ -1054,7 +1064,7 @@ FastbootUpdateAttr (CONST CHAR16 *SlotSuffix)
   INT32 Index;
   CHAR16 PartName[MAX_GPT_NAME_SIZE];
   CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
-  UnicodeStrToAsciiStrS (SlotSuffix, SlotSuffixAscii, MAX_GPT_NAME_SIZE);
+  UnicodeStrToAsciiStrS (SlotSuffix, SlotSuffixAscii, sizeof (SlotSuffixAscii));
 
   StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
             (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
@@ -1088,6 +1098,57 @@ FastbootUpdateAttr (CONST CHAR16 *SlotSuffix)
   }
 }
 
+#ifdef NAND_UBI_VOLUME_FLASHING_ENABLED
+/* UBI Volume flashing */
+STATIC
+EFI_STATUS
+HandleUbiVolFlash (
+  IN CHAR16  *VolumeName,
+  IN UINT32 VolumeMaxSize,
+  IN VOID   *Image,
+  IN UINT64   Size)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  UINT32 UbiPageSize;
+  UINT32 UbiBlockSize;
+  EFI_UBI_FLASHER_PROTOCOL *Ubi;
+  UBI_FLASHER_HANDLE UbiFlasherHandle;
+  CHAR8 VolumeNameAscii[MAX_GPT_NAME_SIZE] = {'\0'};
+
+  Status = gBS->LocateProtocol (&gEfiUbiFlasherProtocolGuid,
+                                NULL,
+                                (VOID **) &Ubi);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "UBI Volume flashing not supported\n"));
+    return Status;
+  }
+
+  UnicodeStrToAsciiStrS (VolumeName, VolumeNameAscii, MAX_GPT_NAME_SIZE);
+  Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
+                                &UbiFlasherHandle,
+                                &UbiPageSize,
+                                &UbiBlockSize);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "Failed to open UBI volume\n"));
+    return Status;
+  }
+
+  /* Note: sparse image is not supported for ubi volume flashing */
+  Status = Ubi->UbiFlasherWrite (UbiFlasherHandle, 1, Image, Size);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "Failed to write UBI volume\n"));
+  }
+
+  Status = Ubi->UbiFlasherClose (UbiFlasherHandle);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "Failed to close UBI volume\n"));
+    return Status;
+  }
+
+  return Status;
+}
+#endif
+
 /* Raw Image flashing */
 STATIC
 EFI_STATUS
@@ -1103,7 +1164,15 @@ HandleRawImgFlash (IN CHAR16 *PartitionName,
   CHAR16 SlotSuffix[MAX_SLOT_SUFFIX_SZ];
   BOOLEAN MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
   BOOLEAN HasSlot = FALSE;
+#ifdef NAND_UBI_VOLUME_FLASHING_ENABLED
+  CHAR16 OrigPartitionName[MAX_GPT_NAME_SIZE];
 
+  /* The MultiSlot logic may not be applicable for all volumes, thus we need
+   * to retain the original partition name for volume flashing.
+  */
+  StrnCpyS (OrigPartitionName, PartitionMaxSize,
+                PartitionName, PartitionMaxSize);
+#endif
   /* For multislot boot the partition may not support a/b slots.
    * Look for default partition, if it does not exist then try for a/b
    */
@@ -1112,8 +1181,15 @@ HandleRawImgFlash (IN CHAR16 *PartitionName,
                                    MAX_SLOT_SUFFIX_SZ);
 
   Status = PartitionGetInfo (PartitionName, &BlockIo, &Handle);
-  if (Status != EFI_SUCCESS)
+  if (Status != EFI_SUCCESS) {
+#ifdef NAND_UBI_VOLUME_FLASHING_ENABLED
+    DEBUG ((EFI_D_ERROR, "[%s] Partition Not Found - trying volume\n",
+            OrigPartitionName));
+    Status = HandleUbiVolFlash (OrigPartitionName,
+            ARRAY_SIZE (OrigPartitionName), Image, Size);
+#endif
     return Status;
+  }
   if (!BlockIo) {
     DEBUG ((EFI_D_ERROR, "BlockIo for %a is corrupted\n", PartitionName));
     return EFI_VOLUME_CORRUPTED;
@@ -1143,6 +1219,7 @@ HandleRawImgFlash (IN CHAR16 *PartitionName,
       !(StrnCmp (PartitionName, (CONST CHAR16 *)L"boot",
                  StrLen ((CONST CHAR16 *)L"boot"))))
     FastbootUpdateAttr (SlotSuffix);
+
   return Status;
 }
 
@@ -1279,7 +1356,7 @@ HandleMetaImgFlash (IN CHAR16 *PartitionName,
   for (i = 0; i < images; i++) {
     PnameTerminated = FALSE;
 
-    if (img_header_entry[i].ptn_name == NULL ||
+    if (!img_header_entry[i].ptn_name[0] ||
         img_header_entry[i].start_offset == 0 || img_header_entry[i].size == 0)
       break;
 
@@ -1432,6 +1509,12 @@ CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
    * bytes that will be sent in the data phase.Response is "DATA" + that same
    * 8-character string.
    */
+
+  if (AsciiStrLen (NumBytesString) > ASCII_HEX_STRING_MAX_LENGTH ) {
+    DEBUG ((EFI_D_ERROR, "ERROR: Invalid argument size\n"));
+    FastbootFail (" Invalid argument size");
+    return;
+  }
 
   // Parse out number of data bytes to expect
   mNumDataBytes = AsciiStrHexToUint64 (NumBytesString);
@@ -1762,7 +1845,8 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
     }
   }
 
-  if (IsVirtualAbOtaSupported ()) {
+  if (IsDynamicPartitionSupport ()) {
+    /* Virtual A/B is enabled by default.*/
     if (CheckVirtualAbCriticalPartition (PartitionName)) {
       AsciiSPrint (FlashResultStr, MAX_RSP_SIZE,
                     "Flashing of %s is not allowed in %a state",
@@ -1828,7 +1912,8 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
         UfsBootLun = 0x1;
         UfsGetSetBootLun (&UfsBootLun, FALSE); /* False = Set */
       }
-    } else if (!AsciiStrnCmp (BootDeviceType, "EMMC", AsciiStrLen ("EMMC"))) {
+    } else if (!AsciiStrnCmp (BootDeviceType, "EMMC", AsciiStrLen ("EMMC")) ||
+               !AsciiStrnCmp (BootDeviceType, "NVME", AsciiStrLen ("NVME"))) {
       Lun = NO_LUN;
       LunSet = FALSE;
     }
@@ -1987,7 +2072,8 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   }
 
 out:
-  if (!AsciiStrnCmp (arg, "system", AsciiStrLen ("system")) &&
+  if ((!AsciiStrnCmp (arg, "system", AsciiStrLen ("system"))||
+    !AsciiStrnCmp (arg, "super", AsciiStrLen ("super"))) &&
     !IsEnforcing () &&
     (FlashResult == EFI_SUCCESS)) {
      // reset dm_verity mode to enforcing
@@ -2035,7 +2121,8 @@ CmdErase (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
     }
   }
 
-  if (IsVirtualAbOtaSupported ()) {
+  if (IsDynamicPartitionSupport ()) {
+    /* Virtual A/B feature is enabled by default. */
     if (CheckVirtualAbCriticalPartition (PartitionName)) {
       AsciiSPrint (EraseResultStr, MAX_RSP_SIZE,
                     "Erase of %s is not allowed in %a state",
@@ -2136,7 +2223,8 @@ CmdSetActive (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     return;
   }
 
-  if (IsVirtualAbOtaSupported ()) {
+  if (IsDynamicPartitionSupport ()) {
+    /* Virtual A/B feature is enabled by default.*/
     if (GetSnapshotMergeStatus () == MERGING) {
       FastbootFail ("Slot Change is not allowed in merging state");
       return;
@@ -2186,7 +2274,7 @@ CmdSetActive (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 
   // Updating fbvar `current-slot'
-  UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix, CurrentSlotFB, MAX_GPT_NAME_SIZE);
+  UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix, CurrentSlotFB, sizeof (CurrentSlotFB));
 
   /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
   SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
@@ -2477,7 +2565,7 @@ VOID InitMultiThreadEnv ()
 
   if ((Status != EFI_SUCCESS) ||
     (KernIntf == NULL) ||
-    KernIntf->Version < EFI_KERNEL_PROTOCOL_VER_UNSAFE_STACK_APIS) {
+    KernIntf->Version < EFI_KERNEL_PROTOCOL_VER_LOCK_API) {
     DEBUG ((EFI_D_VERBOSE, "Multi thread is not supported.\n"));
     return;
   }
@@ -2502,12 +2590,33 @@ VOID InitMultiThreadEnv ()
           "InitMultiThreadEnv successfully, will use thread to flash \n"));
 }
 
+STATIC VOID GetBufferSize (UINT64 *MaxBufferSize, UINT64 *MinBufferSize)
+{
+  EFI_STATUS Status;
+  UINT64 DdrSize = 0;
+
+  Status = GetDdrSize (&DdrSize);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "Error getting DDR Type %r\n", Status));
+    return;
+  }
+
+  if (DdrSize <= DDR_512MB) {
+    /* 35MB */
+    *MaxBufferSize = 36700160;
+    /* 16MB */
+    *MinBufferSize = 16777216;
+  }
+}
+
 EFI_STATUS
 FastbootCmdsInit (VOID)
 {
   EFI_STATUS Status;
   EFI_EVENT mFatalSendErrorEvent;
   CHAR8 *FastBootBuffer;
+  UINT64 MaxBufferSize = MAX_BUFFER_SIZE;
+  UINT64 MinBufferSize = MIN_BUFFER_SIZE;
 
   mDataBuffer = NULL;
   mUsbDataBuffer = NULL;
@@ -2536,6 +2645,9 @@ FastbootCmdsInit (VOID)
     return Status;
   }
 
+  /* Get the Max/Min download size for low memory */
+  GetBufferSize (&MaxBufferSize, &MinBufferSize);
+
   /* Allocate buffer used to store images passed by the download command */
   GetMaxAllocatableMemory (&MaxDownLoadSize);
   if (!MaxDownLoadSize) {
@@ -2547,7 +2659,7 @@ FastbootCmdsInit (VOID)
     // Try allocating 3/4th of free memory available.
     MaxDownLoadSize = EFI_FREE_MEM_DIVISOR (MaxDownLoadSize);
     MaxDownLoadSize = LOCAL_ROUND_TO_PAGE (MaxDownLoadSize, EFI_PAGE_SIZE);
-    if (MaxDownLoadSize < MIN_BUFFER_SIZE) {
+    if (MaxDownLoadSize < MinBufferSize) {
       DEBUG ((EFI_D_ERROR,
         "ERROR: Allocation fail for minimim buffer for fastboot\n"));
       return EFI_OUT_OF_RESOURCES;
@@ -2555,8 +2667,8 @@ FastbootCmdsInit (VOID)
 
     /* If available buffer on target is more than max buffer size,
        we limit this to max buffer buffer size we support */
-    if (MaxDownLoadSize > MAX_BUFFER_SIZE) {
-      MaxDownLoadSize = MAX_BUFFER_SIZE;
+    if (MaxDownLoadSize > MaxBufferSize) {
+      MaxDownLoadSize = MaxBufferSize;
     }
 
     Status =
@@ -2617,7 +2729,6 @@ CmdReboot (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   FastbootFail ("Failed to reboot");
 }
 
-#if DYNAMIC_PARTITION_SUPPORT
 STATIC VOID
 CmdRebootRecovery (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
 {
@@ -2655,7 +2766,6 @@ CmdRebootFastboot (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
   FastbootFail ("Failed to reboot");
 }
 
-#ifdef VIRTUAL_AB_OTA
 STATIC VOID
 CmdUpdateSnapshot (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
 {
@@ -2696,8 +2806,6 @@ CmdUpdateSnapshot (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
   FastbootFail ("Invalid snapshot-update command");
   return;
 }
-#endif
-#endif
 
 STATIC VOID
 CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
@@ -2879,7 +2987,6 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   boot_img_hdr_v3 *HdrV3 = Data;
   EFI_STATUS Status = EFI_SUCCESS;
   UINT32 ImageSizeActual = 0;
-  UINT32 PageSize = 0;
   UINT32 SigActual = SIGACTUAL;
   CHAR8 Resp[MAX_RSP_SIZE];
   BOOLEAN MdtpActive = FALSE;
@@ -2924,7 +3031,6 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   Info.Images[0].Name = "boot";
   Info.NumLoadedImages = 1;
   Info.MultiSlotBoot = PartitionHasMultiSlot (L"boot");
-  Info.HeaderVersion = hdr->header_version;
 
   if (Info.MultiSlotBoot) {
     Status = ClearUnbootable ();
@@ -2934,7 +3040,11 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     }
   }
 
-  Status = LoadImageAndAuth (&Info);
+  Status = LoadImageAndAuth (&Info, FALSE, FALSE
+  #ifndef USE_DUMMY_BCC
+                            , &BccParamsRecvdFromAVB
+  #endif
+                            );
   if (Status != EFI_SUCCESS) {
     AsciiSPrint (Resp, sizeof (Resp),
                  "Failed to load/authenticate boot image: %r", Status);
@@ -2948,8 +3058,9 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     FastbootFail ("BootImage is Incomplete");
     goto out;
   }
-  if ((MaxDownLoadSize - (ImageSizeActual - SigActual)) < PageSize) {
-    FastbootFail ("BootImage: Size is greater than boot image buffer can hold");
+
+  if (MaxDownLoadSize < (ImageSizeActual - SigActual)) {
+    FastbootFail ("BootImage: Size is greater than max download size");
     goto out;
   }
 
@@ -3583,13 +3694,96 @@ DisplayGetVariable (CHAR16 *VariableName, VOID *VariableValue, UINTN *DataSize)
 }
 
 STATIC VOID
-CmdOemDisplayCommandLine (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+CmdOemSetHwFenceValue (CONST CHAR8 *arg, VOID *data, UINT32 Size)
+{
+  EFI_STATUS Status;
+  CHAR8 Resp[MAX_RSP_SIZE] = "Set HW fence value: ";
+  CHAR8 HwFenceValue[MAX_DISPLAY_PANEL_OVERRIDE] = " msm_hw_fence.enable=";
+  INTN Pos = 0;
+
+  for (Pos = 0; Pos < AsciiStrLen (arg); Pos++) {
+    if (arg[Pos] == ' ') {
+      arg++;
+      Pos--;
+    } else {
+      break;
+    }
+  }
+
+  AsciiStrnCatS (HwFenceValue,
+                 MAX_DISPLAY_PANEL_OVERRIDE,
+                 arg,
+                 AsciiStrLen (arg));
+
+  Status = gRT->SetVariable ((CHAR16 *)L"HwFenceConfiguration",
+                               &gQcomTokenSpaceGuid,
+                               EFI_VARIABLE_RUNTIME_ACCESS |
+                               EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                               EFI_VARIABLE_NON_VOLATILE,
+                               AsciiStrLen (HwFenceValue),
+                               (VOID *)HwFenceValue);
+
+  if (EFI_ERROR (Status)) {
+    AsciiStrnCatS (Resp, sizeof (Resp), ": failed!", AsciiStrLen (": failed!"));
+    FastbootFail (Resp);
+  } else {
+    AsciiStrnCatS (Resp, sizeof (Resp), ": done", AsciiStrLen (": done"));
+    FastbootOkay (Resp);
+  }
+}
+
+STATIC VOID
+CmdOemSetGpuPreemptionValue (CONST CHAR8 *arg, VOID *data, UINT32 Size)
+{
+  EFI_STATUS Status;
+  CHAR8 Resp[MAX_RSP_SIZE] = "Set GPU HW Preemption: ";
+  CHAR8 GpuPreemptionValue[MAX_GPU_CONFIG_OVERRIDE] =
+          " msm_kgsl.preempt_enable=";
+  INTN Pos = 0;
+
+  for (Pos = 0; Pos < AsciiStrLen (arg); Pos++) {
+    if (arg[Pos] == ' ') {
+      arg++;
+      Pos--;
+    } else {
+      break;
+    }
+  }
+
+  AsciiStrnCatS (GpuPreemptionValue,
+                 MAX_GPU_CONFIG_OVERRIDE,
+                 arg,
+                 AsciiStrLen (arg));
+
+  Status = gRT->SetVariable ((CHAR16 *)L"GpuConfiguration",
+                               &gQcomTokenSpaceGuid,
+                               EFI_VARIABLE_RUNTIME_ACCESS |
+                               EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                               EFI_VARIABLE_NON_VOLATILE,
+                               AsciiStrLen (GpuPreemptionValue),
+                               (VOID *)GpuPreemptionValue);
+
+  if (EFI_ERROR (Status)) {
+    AsciiStrnCatS (Resp, sizeof (Resp), ": failed!", AsciiStrLen (": failed!"));
+    FastbootFail (Resp);
+  } else {
+    AsciiStrnCatS (Resp, sizeof (Resp), ": done", AsciiStrLen (": done"));
+    FastbootOkay (Resp);
+  }
+}
+
+STATIC VOID
+CmdOemAudioFrameWork (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 {
   EFI_STATUS Status;
 
-  Status = StoreDisplayCmdLine (Arg, AsciiStrLen (Arg));
+  if (Arg[0] == ' ') {
+     Arg++;
+  }
+
+  Status = StoreAudioFrameWork (Arg, AsciiStrLen (Arg));
   if (Status != EFI_SUCCESS) {
-    FastbootFail ("Failed to store display command line");
+    FastbootFail ("Failed to store Audio framework");
   } else {
     FastbootOkay ("");
   }
@@ -3666,7 +3860,57 @@ CmdFlashingGetUnlockAbility (CONST CHAR8 *arg, VOID *data, UINT32 sz)
                "get_unlock_ability: %d", IsAllowUnlock);
   FastbootInfo (UnlockAbilityInfo);
   WaitForTransferComplete ();
+  AsciiSPrint (UnlockAbilityInfo, sizeof (UnlockAbilityInfo),
+               "Allow dangerous commands: %a",
+               mAllowDangerousCommands ? "true" : "false");
+  FastbootInfo (UnlockAbilityInfo);
+  WaitForTransferComplete ();
   FastbootOkay ("");
+}
+#endif
+
+#if HIBERNATION_SUPPORT_NO_AES
+STATIC VOID
+CmdGoldenSnapshot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  EFI_STATUS Status;
+  CHAR8 *Ptr = NULL;
+  CONST CHAR8 *Delim = " ";
+
+  if (Arg) {
+    /* Expect a string "enable" or "disable" */
+    if (((AsciiStrLen (Arg)) < 7)
+        ||
+        ((AsciiStrLen (Arg)) > 8) ) {
+      FastbootFail ("Invalid input entered");
+      return;
+    }
+    Ptr = AsciiStrStr (Arg, Delim);
+    Ptr++;
+  } else {
+    FastbootFail ("Invalid input entered");
+    return;
+  }
+
+  if (!AsciiStrCmp (Ptr, "enable")) {
+    /* Set a magic value 200 to denote if it is golden image */
+    Status = SetSnapshotGolden (200);
+  }
+  else if (!AsciiStrCmp (Ptr, "disable")) {
+    Status = SetSnapshotGolden (0);
+  }
+  else {
+    FastbootFail ("Invalid input entered");
+    return;
+  }
+
+  if (Status != EFI_SUCCESS) {
+    FastbootFail ("Failed to update golden-snapshot flag");
+  }
+  else {
+    FastbootOkay ("Golden-snapshot flag updated");
+  }
+   return;
 }
 #endif
 
@@ -3691,10 +3935,14 @@ CmdOemDevinfo (CONST CHAR8 *arg, VOID *data, UINT32 sz)
                IsChargingScreenEnable () ? "true" : "false");
   FastbootInfo (DeviceInfo);
   WaitForTransferComplete ();
-  AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Allow dangerous commands: %a",
-               mAllowDangerousCommands ? "true" : "false");
-  FastbootInfo (DeviceInfo);
-  WaitForTransferComplete ();
+
+  if (IsHibernationEnabled ()) {
+    AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
+                 IsSnapshotGolden () ? "true" : "false");
+    FastbootInfo (DeviceInfo);
+    WaitForTransferComplete ();
+  }
+
   FastbootOkay ("");
 }
 
@@ -3901,7 +4149,7 @@ GetPartitionType (IN CHAR16 *PartName, OUT CHAR8 * PartType)
   /* By default copy raw to response */
   AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                   RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
-  UnicodeStrToAsciiStrS (PartName, AsciiPartName, MAX_GPT_NAME_SIZE);
+  UnicodeStrToAsciiStrS (PartName, AsciiPartName, MAX_GET_VAR_NAME_SIZE);
 
   /* Mark partition type for hard-coded partitions only */
   for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
@@ -3977,7 +4225,7 @@ PublishGetVarPartitionInfo (
 
   /* Loop will go through each partition entry
      and publish info for all partitions.*/
-  for (PtnLoopCount = 1; PtnLoopCount <= NumParts; PtnLoopCount++) {
+  for (PtnLoopCount = 0; PtnLoopCount < NumParts; PtnLoopCount++) {
     PublishType = FALSE;
     PublishSize = FALSE;
     PartitionNameUniCode = PtnEntries[PtnLoopCount].PartEntry.PartitionName;
@@ -4154,23 +4402,21 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem disable-charger-screen", CmdOemDisableChargerScreen},
       {"oem off-mode-charge", CmdOemOffModeCharger},
       {"oem select-display-panel", CmdOemSelectDisplayPanel},
+      {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
+      {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
       {"oem device-info", CmdOemDevinfo},
       {"oem reboot-post-abl", CmdOemRebootPostAbl},
       {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
+#if HIBERNATION_SUPPORT_NO_AES
+      {"oem golden-snapshot", CmdGoldenSnapshot},
+#endif
       {"continue", CmdContinue},
       {"reboot", CmdReboot},
-#ifdef DYNAMIC_PARTITION_SUPPORT
-      {"reboot-recovery", CmdRebootRecovery},
-      {"reboot-fastboot", CmdRebootFastboot},
-#ifdef VIRTUAL_AB_OTA
-      {"snapshot-update", CmdUpdateSnapshot},
-#endif
-#endif
       {"reboot-bootloader", CmdRebootBootloader},
       {"getvar:", CmdGetVar},
       {"download:", CmdDownload},
       {"fetch:", CmdFetch},
-      {"oem display-cmdline", CmdOemDisplayCommandLine},
+      {"oem audio-framework", CmdOemAudioFrameWork},
   };
 
   /* Register the commands only for non-user builds */
@@ -4226,28 +4472,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   FastbootPublishVar ("imei2", "NotSupport!");
   FastbootPublishVar ("meid", "NotSupport!");
 
-  if (IsVirtualAbOtaSupported ()) {
-    SnapshotMergeStatus = GetSnapshotMergeStatus ();
-
-    switch (SnapshotMergeStatus) {
-      case SNAPSHOTTED:
-        SnapshotMergeStatus = SNAPSHOTTED;
-        break;
-      case MERGING:
-        SnapshotMergeStatus = MERGING;
-        break;
-      default:
-        SnapshotMergeStatus = NONE_MERGE_STATUS;
-        break;
-    }
-
-    AsciiSPrint (SnapshotMergeState,
-                  AsciiStrLen (VabSnapshotMergeStatus[SnapshotMergeStatus]) + 1,
-                  "%a", VabSnapshotMergeStatus[SnapshotMergeStatus]);
-    FastbootPublishVar ("snapshot-update-status", SnapshotMergeState);
-  }
-
-  AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", FixedPcdGetPtr(PcdABLProduct));
+  AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", PRODUCT_NAME);
   FastbootPublishVar ("product", FullProduct);
   FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
   if (MultiSlotBoot) {
@@ -4312,6 +4537,31 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   UINT32 FastbootCmdCnt = sizeof (cmd_list) / sizeof (cmd_list[0]);
   for (i = 1; i < FastbootCmdCnt; i++)
     FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
+
+  if (IsDynamicPartitionSupport ()) {
+    FastbootRegister ("reboot-recovery", CmdRebootRecovery);
+    FastbootRegister ("reboot-fastboot", CmdRebootFastboot);
+    FastbootRegister ("snapshot-update", CmdUpdateSnapshot);
+
+    SnapshotMergeStatus = GetSnapshotMergeStatus ();
+
+    switch (SnapshotMergeStatus) {
+      case SNAPSHOTTED:
+        SnapshotMergeStatus = SNAPSHOTTED;
+        break;
+      case MERGING:
+        SnapshotMergeStatus = MERGING;
+        break;
+      default:
+        SnapshotMergeStatus = NONE_MERGE_STATUS;
+        break;
+    }
+
+    AsciiSPrint (SnapshotMergeState,
+                  AsciiStrLen (VabSnapshotMergeStatus[SnapshotMergeStatus]) + 1,
+                  "%a", VabSnapshotMergeStatus[SnapshotMergeStatus]);
+    FastbootPublishVar ("snapshot-update-status", SnapshotMergeState);
+  }
 
   // Read Allow Ulock Flag
   Status = ReadAllowUnlockValue (&IsAllowUnlock);

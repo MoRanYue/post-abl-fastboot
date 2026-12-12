@@ -1,24 +1,90 @@
-diff --git a/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c b/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
-old mode 100644
-new mode 100755
-index be884abd..e007ca33
---- a/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
-+++ b/Platforms/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
-@@ -37,6 +37,11 @@
- #include "LinuxLoaderLib.h"
- #include <Protocol/DiskIo.h>
- #include <Protocol/EFIDisplayUtils.h>
+--- a/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
++++ b/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
+@@ -83,6 +83,11 @@
+ #include <Library/HypervisorMvCalls.h>
+ #include <Library/UpdateCmdLine.h>
+ #include <Protocol/EFICardInfo.h>
 +#include <Protocol/BlockIo.h>
 +#include <Protocol/SimpleFileSystem.h>
 +#include <Library/DevicePathLib.h>
 +#include <Library/FastbootMenu.h>
 +#include <Library/UefiLib.h>
- #include <FastbootLib/FastbootMain.h>
- #include <Library/DeviceInfo.h>
- #include <Library/DrawUI.h>
-@@ -155,6 +160,102 @@ WaitForDisplayCompletion (VOID)
- }
+ 
+ #define MAX_APP_STR_LEN 64
+ #define MAX_NUM_FS 10
+@@ -93,12 +98,13 @@
+                                BOOLEAN *SetRotAndBootStateAndVBH);
  #endif
+ 
++#ifndef USE_DUMMY_BCC
+ BccParams_t BccParamsRecvdFromAVB = {{0}};
++#endif
+ STATIC BOOLEAN BootReasonAlarm = FALSE;
+ STATIC BOOLEAN BootIntoFastboot = FALSE;
+ STATIC BOOLEAN BootIntoRecovery = FALSE;
+ UINT64 FlashlessBootImageAddr = 0;
+-STATIC DeviceInfo DevInfo;
+ STATIC UINT32 BootDeviceType = EFI_MAX_FLASH_TYPE;
+ 
+ // This function is used to Deactivate MDTP by entering recovery UI
+@@ -149,54 +155,6 @@
+   return Status;
+ }
+ 
+-STATIC VOID
+-SetDefaultAudioFw ()
+-{
+-  CHAR8 AudioFW[MAX_AUDIO_FW_LENGTH];
+-  STATIC CHAR8* Src;
+-  STATIC CHAR8* AUDIOFRAMEWORK;
+-  STATIC UINT32 Length;
+-  EFI_STATUS Status;
+-
+-  AUDIOFRAMEWORK = GetAudioFw ();
+-  Status = ReadAudioFrameWork (&Src, &Length);
+-  if ((AsciiStrCmp (Src, "audioreach") == 0) ||
+-                              (AsciiStrCmp (Src, "elite") == 0) ||
+-                              (AsciiStrCmp (Src, "awe") == 0)) {
+-    if (Status == EFI_SUCCESS) {
+-      if (AsciiStrLen (Src) == 0) {
+-        if (AsciiStrLen (AUDIOFRAMEWORK) > 0) {
+-          AsciiStrnCpyS (AudioFW, MAX_AUDIO_FW_LENGTH, AUDIOFRAMEWORK,
+-          AsciiStrLen (AUDIOFRAMEWORK));
+-          StoreAudioFrameWork (AudioFW, AsciiStrLen (AUDIOFRAMEWORK));
+-        }
+-      }
+-    }
+-    else {
+-      DEBUG ((EFI_D_ERROR, "AUDIOFRAMEWORK is NOT updated length =%d, %a\n",
+-      Length, AUDIOFRAMEWORK));
+-    }
+-  }
+-  else {
+-    if (Src != NULL) {
+-      Status =
+-      ReadWriteDeviceInfo (READ_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
+-      if (Status != EFI_SUCCESS) {
+-        DEBUG ((EFI_D_ERROR, "Unable to Read Device Info: %r\n", Status));
+-       }
+-      gBS->SetMem (DevInfo.AudioFramework, sizeof (DevInfo.AudioFramework), 0);
+-      gBS->CopyMem (DevInfo.AudioFramework, AUDIOFRAMEWORK,
+-                                      AsciiStrLen (AUDIOFRAMEWORK));
+-      Status =
+-      ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
+-      if (Status != EFI_SUCCESS) {
+-        DEBUG ((EFI_D_ERROR, "Unable to store audio framework: %r\n", Status));
+-        return;
+-      }
+-    }
+-  }
+-}
+-
+ BOOLEAN IsABRetryCountUpdateRequired (VOID)
+ {
+  BOOLEAN BatteryStatus;
+@@ -248,28 +206,132 @@
+ 
+  **/
  
 +STATIC EFI_STATUS
 +BootFromEsp (IN EFI_HANDLE ParentImageHandle)
@@ -116,13 +182,6 @@ index be884abd..e007ca33
 +  return EFI_NOT_FOUND;
 +}
 +
- /**
-   Linux Loader Application EntryPoint
- 
-@@ -166,75 +267,97 @@ WaitForDisplayCompletion (VOID)
- 
-  **/
- 
 +STATIC VOID
 +ConnectAllBlockDevices (VOID)
 +{
@@ -144,24 +203,32 @@ index be884abd..e007ca33
  LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
  {
    EFI_STATUS Status;
- 
 -  UINT32 BootReason = NORMAL_MODE;
 +  UINT32 BootReason = FASTBOOT_MODE;
    UINT32 KeyPressed = SCAN_NULL;
 +  UINT8 OneShotAction = POST_ABL_ONESHOT_NONE;
+   /* SilentMode Boot */
+   CHAR8 SilentBootMode = NON_SILENT_MODE;
    /* MultiSlot Boot */
--  BOOLEAN MultiSlotBoot;
-+  BOOLEAN MultiSlotBoot = FALSE;
- 
+   BOOLEAN MultiSlotBoot = FALSE;
+-  /* Flashless Boot */
+-  BOOLEAN FlashlessBoot = FALSE;
+-  EFI_MEM_CARDINFO_PROTOCOL *CardInfo = NULL;
+-  /* set ROT, BootState and VBH only once per boot*/
+-  BOOLEAN SetRotAndBootStateAndVBH = FALSE;
+-  BOOLEAN FDRDetected = FALSE;
+-
 -  DEBUG ((EFI_D_INFO, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
 -  DEBUG ((EFI_D_VERBOSE, "LinuxLoader Load Address to debug ABL: 0x%llx\n",
 -         (UINTN)LinuxLoaderEntry & (~ (0xFFF))));
 -  DEBUG ((EFI_D_VERBOSE, "LinuxLoaderEntry Address: 0x%llx\n",
 -         (UINTN)LinuxLoaderEntry));
++
 +  DEBUG ((EFI_D_WARN, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
  
-   Status = InitThreadUnsafeStack ();
+   BootStatsSetInitTimeStamp ();
  
+@@ -278,66 +340,62 @@
    if (Status != EFI_SUCCESS) {
      DEBUG ((EFI_D_ERROR, "Unable to Allocate memory for Unsafe Stack: %r\n",
              Status));
@@ -173,9 +240,18 @@ index be884abd..e007ca33
  
    BootStatsSetTimeStamp (BS_BL_START);
  
--  // Initialize verified boot & Read Device Info
+-  /* Check if memory card is present; goto flashless if not */
+-  Status = gBS->LocateProtocol (&gEfiMemCardInfoProtocolGuid, NULL,
+-                                  (VOID **)&CardInfo);
+-  if (EFI_ERROR (Status)) {
+-    FlashlessBootImageAddr = BASE_ADDRESS;
+-    FlashlessBoot = TRUE;
+-    /* In flashless boot avoid all access to secondary storage during boot */
+-    goto flashless_boot;
+-  }
 +  ConnectAllBlockDevices ();
-+
+ 
+-  // Initialize verified boot & Read Device Info
 +  // Initialize verified boot & Read Device Info (non-fatal)
    Status = DeviceInfoInit ();
    if (Status != EFI_SUCCESS) {
@@ -215,9 +291,9 @@ index be884abd..e007ca33
 -  }
 +  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
  
--  //Status = GetKeyPress (&KeyPressed);
--  //if (Status == EFI_SUCCESS) {
--  //  if (KeyPressed == SCAN_DOWN)
+-  Status = GetKeyPress (&KeyPressed);
+-  if (Status == EFI_SUCCESS) {
+-    if (KeyPressed == SCAN_DOWN)
 +  if (OneShotAction == POST_ABL_ONESHOT_FASTBOOT_MENU) {
 +    DEBUG ((EFI_D_WARN,
 +            "LinuxLoader: Post-ABL Fastboot one-shot flag detected\n"));
@@ -226,23 +302,23 @@ index be884abd..e007ca33
 +    Status = GetKeyPress (&KeyPressed);
 +    if (Status == EFI_SUCCESS && KeyPressed == SCAN_DOWN) {
        BootIntoFastboot = TRUE;
--  //  if (KeyPressed == SCAN_UP)
--  //    BootIntoRecovery = TRUE;
--  //  if (KeyPressed == SCAN_ESC)
--  //    RebootDevice (EMERGENCY_DLOAD);
--  //} else if (Status == EFI_DEVICE_ERROR) {
--  //  DEBUG ((EFI_D_ERROR, "Error reading key status: %r\n", Status));
--  //  goto stack_guard_update_default;
--  //}
--
--  // check for reboot mode
+-    if (KeyPressed == SCAN_UP)
+-      BootIntoRecovery = TRUE;
+-    if (KeyPressed == SCAN_ESC)
+-      RebootDevice (EMERGENCY_DLOAD);
+-  } else if (Status == EFI_DEVICE_ERROR) {
+-    DEBUG ((EFI_D_ERROR, "Error reading key status: %r\n", Status));
+-    goto stack_guard_update_default;
 +    } else {
 +      BootIntoFastboot = FALSE;
 +    }
 +  } else {
 +    BootIntoFastboot = TRUE;
-+  }
-+
+   }
+ 
+-  SetDefaultAudioFw ();
+-
+-  // check for reboot mode
 +  // Check for reboot mode (non-fatal; keep FASTBOOT_MODE on error)
    Status = GetRebootReason (&BootReason);
    if (Status != EFI_SUCCESS) {
@@ -253,7 +329,7 @@ index be884abd..e007ca33
    }
  
    switch (BootReason) {
-@@ -248,35 +371,31 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+@@ -351,29 +409,25 @@
      BootReasonAlarm = TRUE;
      break;
    case DM_VERITY_ENFORCING:
@@ -288,6 +364,8 @@ index be884abd..e007ca33
 -      goto stack_guard_update_default;
      }
      break;
+   case SILENT_MODE:
+@@ -391,7 +445,7 @@
    default:
      if (BootReason != NORMAL_MODE) {
        DEBUG ((EFI_D_ERROR,
@@ -296,10 +374,25 @@ index be884abd..e007ca33
               BootReason));
      }
      break;
-@@ -286,56 +405,47 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
+@@ -401,84 +455,44 @@
    if (Status != EFI_SUCCESS)
      DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
  
+-   if (BootIntoRecovery) {
+-    Status = DetectFDR (&FDRDetected);
+-    if (Status != EFI_SUCCESS) {
+-      DEBUG ((EFI_D_ERROR, "DetectFDR failed: %r\n", Status));
+-    }
+-    if (FDRDetected) {
+-      DEBUG ((EFI_D_INFO, "LinuxloaderEntry: FDRDetected\n"));
+-      Status = SetFDRFlag ();
+-      if (Status != EFI_SUCCESS) {
+-        DEBUG ((EFI_D_ERROR, "SetFDRFlag failed: %r\n", Status));
+-      }
+-    }
+-  }
+-
+-flashless_boot:
 -  /* Populate board data required for fastboot, dtb selection and cmd line */
 +  /* Populate board data required for fastboot, dtb selection and cmd line (non-fatal) */
    Status = BoardInit ();
@@ -309,47 +402,66 @@ index be884abd..e007ca33
 +    DEBUG ((EFI_D_ERROR, "Error finding board information (non-fatal): %r\n", Status));
    }
  
-   DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u\n", KeyPressed, BootReason));
+-  DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u\n", KeyPressed, BootReason));
++  DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u, SilentBoot:%u\n",
++          KeyPressed, BootReason, SilentBootMode));
    DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
-                                           BootIntoFastboot, BootIntoRecovery));
+-                                          BootIntoFastboot, BootIntoRecovery));
+-  DEBUG ((EFI_D_INFO, "SilentBoot Mode:%u\n", SilentBootMode));
 -  if (!GetVmData ()) {
 -    DEBUG ((EFI_D_ERROR, "VM Hyp calls not present\n"));
 -  }
- 
--  if (!BootIntoFastboot) {
+-
+-  if (BootIntoFastboot) {
+-      goto fastboot;
+-  }
+-  else {
 -    BootInfo Info = {0};
 -    Info.MultiSlotBoot = MultiSlotBoot;
 -    Info.BootIntoRecovery = BootIntoRecovery;
 -    Info.BootReasonAlarm = BootReasonAlarm;
--    Status = LoadImageAndAuth (&Info);
+-    Info.FlashlessBoot = FlashlessBoot;
+-    Info.SilentBootMode = SilentBootMode;
+-  #if HIBERNATION_SUPPORT_NO_AES
+-    BootIntoHibernationImage (&Info, &SetRotAndBootStateAndVBH);
+-  #endif
+-    Status = LoadImageAndAuth (&Info, FALSE, SetRotAndBootStateAndVBH
+-  #ifndef USE_DUMMY_BCC
+-                               , &BccParamsRecvdFromAVB
+-  #endif
+-                              );
 -    if (Status != EFI_SUCCESS) {
 -      DEBUG ((EFI_D_ERROR, "LoadImageAndAuth failed: %r\n", Status));
 -      goto fastboot;
 -    }
-+  FlushMuRingLogToLogFs ("fastboot-init");
++          BootIntoFastboot, BootIntoRecovery));
 +
++  FlushMuRingLogToLogFs ("fastboot-init");
+ 
+-    BootLinux (&Info);
 +  if (!BootIntoFastboot && IsPrimaryBootEspEnabled () && !BootIntoRecovery) {
 +    Status = BootFromEsp (ImageHandle);
 +    DEBUG ((EFI_D_ERROR, "Primary BootFromEsp returned: %r, entering Fastboot...\n", Status));
-+  }
+   }
  
-+fastboot:
+ fastboot:
+-#ifdef AUTO_VIRT_ABL
+-  DEBUG ((EFI_D_INFO, "Rebooting the device.\n"));
+-  RebootDevice (NORMAL_MODE);
+-#endif
+-  if (FlashlessBoot) {
+-    DEBUG ((EFI_D_ERROR, "No fastboot support for flashless chipsets,"
+-                               " Infinte loop\n"));
+-    while (1);
+-  }
+-  DEBUG ((EFI_D_INFO, "Launching fastboot\n"));
+-  Status = FastbootInitialize ();
+-  if (EFI_ERROR (Status)) {
+-    DEBUG ((EFI_D_ERROR, "Failed to Launch Fastboot App: %d\n", Status));
+-    goto stack_guard_update_default;
 +  while (TRUE) {
 +    ClearBootToEspRequest ();
-     Status = WaitForDisplayCompletion ();
-     if (Status != EFI_SUCCESS) {
-       DEBUG ((EFI_D_ERROR, "Failed to wait for display completion: %r\n",
-                   Status));
-     }
--    BootLinux (&Info);
--  }
- 
--fastboot:
--  Status = WaitForDisplayCompletion ();
--  if (Status != EFI_SUCCESS) {
--    DEBUG ((EFI_D_ERROR, "Failed to wait for display completion: %r\n",
--                Status));
--  }
++
 +    DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
 +    Status = FastbootInitialize ();
 +    if (IsBootToEspRequested ()) {
@@ -359,12 +471,7 @@ index be884abd..e007ca33
 +      gBS->Stall (2000000);
 +      continue;
 +    }
- 
--  DEBUG ((EFI_D_INFO, "Launching fastboot\n"));
--  Status = FastbootInitialize ();
--  if (EFI_ERROR (Status)) {
--    DEBUG ((EFI_D_ERROR, "Failed to Launch Fastboot App: %d\n", Status));
--    goto stack_guard_update_default;
++
 +    DEBUG ((EFI_D_ERROR, "FastbootInitialize returned: %r, restarting Fastboot...\n", Status));
 +    gBS->Stall (1000000);
    }
@@ -374,16 +481,116 @@ index be884abd..e007ca33
 +  /* Unreachable */
    __stack_chk_guard = DEFAULT_STACK_CHK_GUARD;
 -
+   DeInitThreadUnsafeStack ();
+-
 -  return Status;
 +  return EFI_SUCCESS;
  }
-diff --git a/Platforms/QcomModulePkg/Include/Library/Board.h b/Platforms/QcomModulePkg/Include/Library/Board.h
-old mode 100644
-new mode 100755
-index 0d8584ab..72cd0e99
---- a/Platforms/QcomModulePkg/Include/Library/Board.h
-+++ b/Platforms/QcomModulePkg/Include/Library/Board.h
-@@ -46,6 +46,16 @@
+--- a/QcomModulePkg/Application/LinuxLoader/LinuxLoader.inf
++++ b/QcomModulePkg/Application/LinuxLoader/LinuxLoader.inf
+@@ -1,6 +1,33 @@
++#/*
++# * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
++# *
++# * Redistribution and use in source and binary forms, with or without
++# * modification, are permitted provided that the following conditions are
++# * met:
++# * * Redistributions of source code must retain the above copyright
++# *  notice, this list of conditions and the following disclaimer.
++# *  * Redistributions in binary form must reproduce the above
++# * copyright notice, this list of conditions and the following
++# * disclaimer in the documentation and/or other materials provided
++# *  with the distribution.
++# *   * Neither the name of The Linux Foundation nor the names of its
++# * contributors may be used to endorse or promote products derived
++# * from this software without specific prior written permission.
++# *
++# * THIS SOFTWARE IS PROVIDED "AS IS" AND ANY EXPRESS OR IMPLIED
++# * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
++# * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT
++# * ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS
++# * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++# * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++# * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
++# * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++# * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
++# * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
++# * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++#*/
+ #/* @file
+-#  Copyright (c) 2017-2018,2021 The Linux Foundation. All rights reserved.
+-#  Portions Copyright (c) 2011-2013, ARM Limited. All rights reserved.
++#  Copyright (c) 2015, ARM Limited. All rights reserved.
+ #
+ #  This program and the accompanying materials
+ #  are licensed and made available under the terms and conditions of the BSD License
+@@ -10,7 +37,7 @@
+ #  THE PROGRAM IS DISTRIBUTED UNDER THE BSD LICENSE ON AN "AS IS" BASIS,
+ #  WITHOUT WARRANTIES OR REPRESENTATIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
+ #
+-#  Changes from Qualcomm Innovation Center, Inc. are provided under the following license:
++#  Changes from Qualcomm Innovation Center are provided under the following license:
+ #  Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ #  SPDX-License-Identifier: BSD-3-Clause-Clear
+ #*/
+@@ -60,18 +87,16 @@
+ 	ENTRY_POINT                    = LinuxLoaderEntry
+ 
+ [BuildOptions]
+-	GCC:*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
++	*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
+ 
+ [BuildOptions.AARCH64]
+-	GCC:*_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
+-	GCC:*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_UNDEFINED)
+-	GCC:*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_ALIGNMENT)
+-	GCC:*_*_*_CC_FLAGS = $(PVMFW_USE_DUMMY_BCC)
++	*_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
++	*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_UNDEFINED)
++	*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_ALIGNMENT)
++	*_*_*_CC_FLAGS = $(PVMFW_USE_DUMMY_BCC)
+ 
+ [Sources]
+ 	LinuxLoader.c
+-	hibernation/HibernationImageLoader.c
+-	hibernation/Jumptokernel.s
+ 
+ [Packages]
+ 	ArmPkg/ArmPkg.dec
+@@ -102,12 +127,6 @@
+ 	StackCanary
+ 	FastbootLib
+ 	UbsanLib
+-	Lz4Lib
+-
+-[LibraryClasses.AARCH64]
+-	AesLib
+-	OpenDice
+-	Lz4Lib
+ 
+ [Guids]
+ 	gEfiFileInfoGuid
+@@ -135,7 +154,7 @@
+ 	gEfiUfsLU5Guid
+ 	gEfiUfsLU6Guid
+ 	gEfiUfsLU7Guid
+-        gEfiNvme0Guid
++	gEfiNvme0Guid
+ 
+ [Protocols]
+ 	gEfiSimpleTextInputExProtocolGuid
+@@ -158,7 +177,7 @@
+ 	gQcomRngProtocolGuid
+ 
+ [FixedPcd]
+-        gQcomTokenSpaceGuid.EnableMdtpSupport
++	gQcomTokenSpaceGuid.EnableMdtpSupport
+ 
+ [Depex]
+ 	TRUE
+--- a/QcomModulePkg/Include/Library/Board.h
++++ b/QcomModulePkg/Include/Library/Board.h
+@@ -77,6 +77,16 @@
  #include <Protocol/EFISoftSkuInfo.h>
  
  #define HANDLE_MAX_INFO_LIST 128
@@ -400,7 +607,7 @@ index 0d8584ab..72cd0e99
  #define CHIP_BASE_BAND_LEN 4
  #define CHIP_BASE_BAND_MSM "msm"
  #define CHIP_BASE_BAND_APQ "apq"
-@@ -100,6 +110,21 @@ EFI_STATUS BoardInit (VOID);
+@@ -141,6 +151,21 @@
  
  EFI_STATUS
  BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len);
@@ -422,16 +629,78 @@ index 0d8584ab..72cd0e99
  UINT32 BoardPlatformRawChipId (VOID);
  CHAR8 *BoardPlatformChipBaseBand (VOID);
  EFIChipInfoVersionType BoardPlatformChipVersion (VOID);
-diff --git a/Platforms/QcomModulePkg/Include/Library/DrawUI.h b/Platforms/QcomModulePkg/Include/Library/DrawUI.h
-old mode 100644
-new mode 100755
-index 72260dd0..31e02ecc
---- a/Platforms/QcomModulePkg/Include/Library/DrawUI.h
-+++ b/Platforms/QcomModulePkg/Include/Library/DrawUI.h
-@@ -113,7 +113,11 @@ typedef enum {
-   CONTINUE,
+--- a/QcomModulePkg/Include/Library/Debug.h
++++ b/QcomModulePkg/Include/Library/Debug.h
+@@ -1,63 +1,6 @@
+-/*
+- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+- *
+- *  Redistribution and use in source and binary forms, with or without
+- *  modification, are permitted (subject to the limitations in the
+- *  disclaimer below) provided that the following conditions are met:
+- *
+- *      * Redistributions of source code must retain the above copyright
+- *        notice, this list of conditions and the following disclaimer.
+- *
+- *      * Redistributions in binary form must reproduce the above
+- *        copyright notice, this list of conditions and the following
+- *        disclaimer in the documentation and/or other materials provided
+- *        with the distribution.
+- *
+- *      * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+- *        contributors may be used to endorse or promote products derived
+- *        from this software without specific prior written permission.
+- *
+- *  NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+- *  GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+- *  HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+- *   WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+- *  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+- *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+- *  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+- *  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+- *  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+- *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+- *  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+- *  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+- *  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+- */
+-
+ #ifndef __DEBUG_H__
+ #define __DEBUG_H__
+ 
+ #include <Library/DebugLib.h>
+ 
+-extern UINT64 GetTimerCountms (VOID);
+-extern BOOLEAN TargetBuildVariantUser (VOID);
+-
+-#undef DEBUG
+-
+-#define _GET_PRINT_LEVEL(Print_level, ...) Print_level
+-#define GET_PRINT_LEVEL(expression) _GET_PRINT_LEVEL expression
+-
+-#if !defined (MDEPKG_NDEBUG)
+-  #define DEBUG(Expression)                                     \
+-    do {                                                        \
+-      if (DebugPrintEnabled ()) {                               \
+-        if (!TargetBuildVariantUser ()) {                       \
+-          UINT32 PrintLevel = GET_PRINT_LEVEL (Expression);        \
+-          _DEBUG ((PrintLevel, "[%lu]", GetTimerCountms ()));  \
+-        }                                                       \
+-        _DEBUG (Expression);                                    \
+-      }                                                         \
+-    } while (FALSE)
+-#else
+-  #define DEBUG(Expression)
+-#endif
+-
+ #endif
+--- a/QcomModulePkg/Include/Library/DrawUI.h
++++ b/QcomModulePkg/Include/Library/DrawUI.h
+@@ -150,7 +150,11 @@
    FFBM,
    QMMI,
+   ALTERNATESLOT,
 +  ALTERNATE_SLOT,
    NOACTION,
 +  BOOT_ESP,
@@ -440,42 +709,9 @@ index 72260dd0..31e02ecc
    OPTION_ACTION_MAX,
  } OPTION_ITEM_ACTION;
  
-diff --git a/Platforms/QcomModulePkg/Include/Library/FastbootMenu.h b/Platforms/QcomModulePkg/Include/Library/FastbootMenu.h
-old mode 100644
-new mode 100755
-index da55b460..5287c427
---- a/Platforms/QcomModulePkg/Include/Library/FastbootMenu.h
-+++ b/Platforms/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -1,35 +1,22 @@
- /* Copyright (c) 2016-2017, The Linux Foundation. All rights reserved.
-  *
-- * Redistribution and use in source and binary forms, with or without
-- * modification, are permitted provided that the following conditions are
-- * met:
-- * * Redistributions of source code must retain the above copyright
-- *  notice, this list of conditions and the following disclaimer.
-- *  * Redistributions in binary form must reproduce the above
-- * copyright notice, this list of conditions and the following
-- * disclaimer in the documentation and/or other materials provided
-- *  with the distribution.
-- *   * Neither the name of The Linux Foundation nor the names of its
-- * contributors may be used to endorse or promote products derived
-- * from this software without specific prior written permission.
-- *
-- * THIS SOFTWARE IS PROVIDED "AS IS" AND ANY EXPRESS OR IMPLIED
-- * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
-- * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT
-- * ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS
-- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
-- * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-- * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
-- * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
-- * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-+ * SPDX-License-Identifier: BSD-3-Clause
- */
- 
+--- a/QcomModulePkg/Include/Library/FastbootMenu.h
++++ b/QcomModulePkg/Include/Library/FastbootMenu.h
+@@ -29,7 +29,17 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -493,41 +729,167 @@ index da55b460..5287c427
 +EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 +VOID RebootToPostAblFastboot (VOID);
  #endif
-diff --git a/Platforms/QcomModulePkg/Include/Library/LinuxLoaderLib.h b/Platforms/QcomModulePkg/Include/Library/LinuxLoaderLib.h
-old mode 100644
-new mode 100755
-index 5bab90fc..aaf30722
---- a/Platforms/QcomModulePkg/Include/Library/LinuxLoaderLib.h
-+++ b/Platforms/QcomModulePkg/Include/Library/LinuxLoaderLib.h
-@@ -194,4 +194,7 @@ WriteBlockToPartition (EFI_BLOCK_IO_PROTOCOL *BlockIo,
-                    IN UINT64 Offset,
-                    IN UINT64 Size,
-                    IN VOID *Image);
+--- a/QcomModulePkg/Include/Library/FdtRw.h
++++ b/QcomModulePkg/Include/Library/FdtRw.h
+@@ -30,12 +30,19 @@
+ #ifndef __FDT_RW_H
+ #define __FDT_RW_H
+ 
++#include <Library/MemoryAllocationLib.h>
 +
+ typedef struct _FDT_FIRST_LEVEL_NODE {
+   CONST CHAR8 *NodeName;
+   INT32 NodeOffset;
+   struct _FDT_FIRST_LEVEL_NODE *Next;
+ } FDT_FIRST_LEVEL_NODE;
+ 
++/* Avoid symbol collisions with MU_BASECORE BaseFdtLib (FdtLib.c) */
++#define FdtPathOffset FdtPathOffsetEx
++#define FdtSetProp    FdtSetPropEx
++#define FdtAddSubnode FdtAddSubnodeEx
++
+ INT32 FdtPathOffset (CONST VOID *Fdt, CONST CHAR8 *Path);
+ INT32 FdtGetPropLen (VOID *Fdt, INT32 Offset, CONST CHAR8 *Name);
+ VOID FdtUpdateNodeOffsetInList (INT32 NodeOffset, INT32 DiffLen);
+--- a/QcomModulePkg/Include/Library/LinuxLoaderLib.h
++++ b/QcomModulePkg/Include/Library/LinuxLoaderLib.h
+@@ -262,4 +262,6 @@
+ }
+ #endif
+ 
 +EFI_STATUS
 +FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL);
  #endif
-diff --git a/Platforms/QcomModulePkg/Include/Library/PartitionTableUpdate.h b/Platforms/QcomModulePkg/Include/Library/PartitionTableUpdate.h
-old mode 100644
-new mode 100755
-index ea9465db..b226b009
---- a/Platforms/QcomModulePkg/Include/Library/PartitionTableUpdate.h
-+++ b/Platforms/QcomModulePkg/Include/Library/PartitionTableUpdate.h
-@@ -245,6 +245,7 @@ SetActiveSlot (Slot *NewSlot, BOOLEAN ResetSuccessBit);
+--- a/QcomModulePkg/Include/Library/LocateDeviceTree.h
++++ b/QcomModulePkg/Include/Library/LocateDeviceTree.h
+@@ -378,6 +378,7 @@
+                     UINT32 *DeviceTreeSize);
+ INT32 GetDtboIdx (VOID);
+ INT32 GetDtbIdx (VOID);
++#include <Library/fdtcompat.h>
+ VOID DeleteDtList (struct fdt_entry_node** DtList);
+ BOOLEAN AppendToDtList (struct fdt_entry_node **DtList,
+                 UINT64 Address,
+--- a/QcomModulePkg/Include/Library/PartitionTableUpdate.h
++++ b/QcomModulePkg/Include/Library/PartitionTableUpdate.h
+@@ -258,6 +258,7 @@
  BOOLEAN IsCurrentSlotBootable (VOID);
- EFI_STATUS HandleActiveSlotUnbootable (VOID);
+ EFI_STATUS HandleActiveSlotUnbootable (BOOLEAN ForceBootAlternateSlot);
  EFI_STATUS ClearUnbootable (VOID);
 +EFI_STATUS MarkCurrentSlotSuccessful (VOID);
  BOOLEAN IsABRetryCountUpdateRequired (VOID);
  UINT32 PartitionVerifyMibibImage (UINT8 *Image);
  UINT64 GetPartitionSize (EFI_BLOCK_IO_PROTOCOL *BlockIo);
-diff --git a/Platforms/QcomModulePkg/Library/BootLib/Board.c b/Platforms/QcomModulePkg/Library/BootLib/Board.c
-old mode 100644
-new mode 100755
-index 235243f6..8d6315a7
---- a/Platforms/QcomModulePkg/Library/BootLib/Board.c
-+++ b/Platforms/QcomModulePkg/Library/BootLib/Board.c
-@@ -586,6 +586,423 @@ UfsGetSetBootLun (UINT32 *UfsBootlun, BOOLEAN IsGet)
+--- a/QcomModulePkg/Include/Library/QcBcc.h
++++ b/QcomModulePkg/Include/Library/QcBcc.h
+@@ -18,7 +18,27 @@
+ typedef UINTN size_t;
+ typedef BOOLEAN bool;
+ 
++#ifdef USE_DUMMY_BCC
++#define DICE_CDI_SIZE 32
++#define DICE_HASH_SIZE 64
++#define DICE_HIDDEN_SIZE 32
++
++typedef enum {
++  kDiceResultOk,
++  kDiceResultInvalidInput,
++  kDiceResultBufferTooSmall,
++  kDiceResultPlatformError,
++} DiceResult;
++
++typedef enum {
++  kDiceModeNotInitialized,
++  kDiceModeNormal,
++  kDiceModeDebug,
++  kDiceModeMaintenance,
++} DiceMode;
++#else
+ #include <dice/dice.h>
++#endif
+ /*
+  * Size of BCC artifacts handed over from root (with Bcc) is:
+  * CBOR tags + memory needed to encode "struct BCCArtifacts"
+--- a/QcomModulePkg/Include/Library/fdtcompat.h
++++ b/QcomModulePkg/Include/Library/fdtcompat.h
+@@ -0,0 +1,10 @@
++#ifndef FDT_COMPAT_H
++#define FDT_COMPAT_H
++
++struct fdt_entry_node {
++        fdt64_t address;
++        fdt64_t size;
++        struct fdt_entry_node *next;
++};
++
++#endif
+--- a/QcomModulePkg/Include/Protocol/EFIUsbEx.h
++++ b/QcomModulePkg/Include/Protocol/EFIUsbEx.h
+@@ -133,7 +133,7 @@
+   UINT8 FunctionSubClass;
+   UINT8 FunctionProtocol;
+   UINT8 Function;
+-} USB_INTERFACE_ASSOCIATION_DESCRIPTOR;
++} USB_INTERFACE_ASSOCIATION_DESCRIPTOR_QC;
+ 
+ ///
+ /// Standard SuperSpeed Endpoint Companion Descriptor
+@@ -164,7 +164,7 @@
+   USB_DESC_TYPE_INTERFACE_POWER = 0x08,
+   USB_DESC_TYPE_OTG = 0x09,
+   USB_DESC_TYPE_DEBUG = 0x0A,
+-  USB_DESC_TYPE_INTERFACE_ASSOCIATION = 0x0B,
++  USB_DESC_TYPE_INTERFACE_ASSOCIATION_QC = 0x0B,
+   USB_DESC_TYPE_BOS = 0x0F,
+   USB_DESC_TYPE_DEVICE_CAPABILITY = 0x10,
+   USB_DESC_TYPE_SS_ENDPOINT_COMPANION = 0x30,
+@@ -202,8 +202,8 @@
+ /** USB Container ID Device Capability descriptor. **/
+ typedef USB_CONTAINER_ID_DESCRIPTOR EFI_USB_CONTAINER_ID_DESCRIPTOR;
+ /** USB Interface Association descriptor. **/
+-typedef USB_INTERFACE_ASSOCIATION_DESCRIPTOR
+-    EFI_USB_INTERFACE_ASSOCIATION_DESCRIPTOR;
++typedef USB_INTERFACE_ASSOCIATION_DESCRIPTOR_QC
++    EFI_USB_INTERFACE_ASSOCIATION_DESCRIPTOR_QC;
+ /** USB Super-speed Endpoint Companion descriptor **/
+ typedef USB_SS_ENDPOINT_COMPANION_DESCRIPTOR
+     EFI_USB_SS_ENDPOINT_COMPANION_DESCRIPTOR;
+--- a/QcomModulePkg/Include/Protocol/scm_sip_interface.h
++++ b/QcomModulePkg/Include/Protocol/scm_sip_interface.h
+@@ -4733,6 +4733,7 @@
+                           VM */
+   AC_VM_MSS_MSA,       /* This is MSA=1 view */
+   AC_VM_MSS_NONMSA,    /* IPA not equal PA */
++  AC_VM_MSS_NAV = 43,
+   AC_VM_GUEST_OS_MLVM = 45,
+   AC_VM_LAST,
+   AC_VM_MAX = 0x7FFFFFFF,
+--- a/QcomModulePkg/Library/BootLib/Board.c
++++ b/QcomModulePkg/Library/BootLib/Board.c
+@@ -234,7 +234,7 @@
+   if (EFI_ERROR (Status))
+     return Status;
+   Status = pChipInfoProtocol->GetChipId (pChipInfoProtocol,
+-                                         &platform_board_info->RawChipId);
++                                         (EFIChipInfoIdType *)&platform_board_info->RawChipId);
+   if (EFI_ERROR (Status))
+     return Status;
+   Status = pChipInfoProtocol->GetChipVersion (
+@@ -382,10 +382,13 @@
+   case NVME:
+     HandleFilter.RootDeviceType = &gEfiNvme0Guid;
+     break;
++#ifdef AUTO_VIRT_ABL
+   case VBLK:
+     HandleFilter.RootDeviceType = &gVirtioMmioTransportGuid;
+     break;
++#endif
+   case UNKNOWN:
++  default:
+     DEBUG ((EFI_D_ERROR, "Device type unknown\n"));
+     return Status;
+   }
+@@ -739,6 +742,423 @@
    return Status;
  }
  
@@ -951,8 +1313,8 @@ index 235243f6..8d6315a7
  EFI_STATUS
  BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len)
  {
-@@ -597,6 +1014,15 @@ BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len)
-   UINT32 MaxHandles = ARRAY_SIZE (HandleInfoList);
+@@ -749,6 +1169,15 @@
+   UINT32 SerialNo;
    MemCardType Type = EMMC;
  
 +  if ((StrSerialNum == NULL) || (Len == 0)) {
@@ -965,15 +1327,164 @@ index 235243f6..8d6315a7
 +  }
 +
    Type = CheckRootDeviceType ();
-   if (Type == UNKNOWN)
-     return EFI_NOT_FOUND;
-diff --git a/Platforms/QcomModulePkg/Library/BootLib/DeviceInfo.c b/Platforms/QcomModulePkg/Library/BootLib/DeviceInfo.c
-old mode 100644
-new mode 100755
-index 37f96a9e..4b9741e3
---- a/Platforms/QcomModulePkg/Library/BootLib/DeviceInfo.c
-+++ b/Platforms/QcomModulePkg/Library/BootLib/DeviceInfo.c
-@@ -65,13 +65,25 @@ GetDevInfo (DeviceInfo **DevInfoPtr)
+   if ((Type == UNKNOWN) ||
+         (Type == VBLK)) {
+--- a/QcomModulePkg/Library/BootLib/BootLib.inf
++++ b/QcomModulePkg/Library/BootLib/BootLib.inf
+@@ -1,69 +1,3 @@
+-#/*
+-# * Copyright (c) 2015-2021, The Linux Foundation. All rights reserved.
+-# *
+-# * Redistribution and use in source and binary forms, with or without
+-# * modification, are permitted provided that the following conditions are
+-# * met:
+-# * * Redistributions of source code must retain the above copyright
+-# *  notice, this list of conditions and the following disclaimer.
+-# *  * Redistributions in binary form must reproduce the above
+-# * copyright notice, this list of conditions and the following
+-# * disclaimer in the documentation and/or other materials provided
+-# *  with the distribution.
+-# *   * Neither the name of The Linux Foundation nor the names of its
+-# * contributors may be used to endorse or promote products derived
+-# * from this software without specific prior written permission.
+-# *
+-# * THIS SOFTWARE IS PROVIDED "AS IS" AND ANY EXPRESS OR IMPLIED
+-# * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+-# * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT
+-# * ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS
+-# * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+-# * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+-# * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+-# * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+-# * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+-# * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+-# * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-#*/
+-
+-#/*
+-# * Changes from Qualcomm Innovation Center are provided under the following license:
+-# *
+-# * Copyright (c) 2023-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+-# *
+-# *  Redistribution and use in source and binary forms, with or without
+-# *  modification, are permitted (subject to the limitations in the
+-# *  disclaimer below) provided that the following conditions are met:
+-# *
+-# *      * Redistributions of source code must retain the above copyright
+-# *        notice, this list of conditions and the following disclaimer.
+-# *
+-# *      * Redistributions in binary form must reproduce the above
+-# *        copyright notice, this list of conditions and the following
+-# *        disclaimer in the documentation and/or other materials provided
+-# *        with the distribution.
+-# *
+-# *      * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+-# *        contributors may be used to endorse or promote products derived
+-# *        from this software without specific prior written permission.
+-# *
+-# *  NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+-# *  GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+-# *  HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+-# *   WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+-# *  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+-# *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+-# *  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+-# *  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+-# *  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+-# *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+-# *  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+-# *  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+-# *  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+-#*/
+-
+-
+ [Defines]
+ 	INF_VERSION                    = 0x00010005
+ 	BASE_NAME                      = BootLib
+@@ -73,14 +7,14 @@
+ 	LIBRARY_CLASS                  = BootLib
+ 
+ [BuildOptions]
+-	GCC:*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
++	*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
+ 
+ [BuildOptions.AARCH64]
+-	GCC:*_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
+-	GCC:*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_UNDEFINED)
+-	GCC:*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_ALIGNMENT)
+-	GCC:*_*_*_CC_FLAGS = $(PVMFW_BCC_ENABLED)
+-	GCC:*_*_*_CC_FLAGS = $(PVMFW_USE_DUMMY_BCC)
++	*_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
++	*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_UNDEFINED)
++	*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_ALIGNMENT)
++	*_*_*_CC_FLAGS = $(PVMFW_BCC_ENABLED)
++	*_*_*_CC_FLAGS = $(PVMFW_USE_DUMMY_BCC)
+ 
+ [Sources]
+ 	ShutdownServices.c
+@@ -108,7 +42,7 @@
+ 	FdtRw.c
+ 	ThreadStack.c
+ 	DisplayCtrl.c
+-        Bootconfig.c
++	Bootconfig.c
+ 	EarlyEthernet.c
+ 	EarlyUsbInit.c
+ 
+@@ -119,7 +53,7 @@
+ 	ArmPlatformPkg/ArmPlatformPkg.dec
+ 	MdeModulePkg/MdeModulePkg.dec
+ 	QcomModulePkg/QcomModulePkg.dec
+-	OvmfPkg/OvmfPkg.dec
++	AndromedaPkg/AndromedaPkg.dec
+ 
+ [LibraryClasses]
+ 	DxeServicesTableLib
+@@ -140,10 +74,6 @@
+ 	AvbLib
+ 	UbsanLib
+ 
+-[LibraryClasses.AARCH64]
+-	AesLib
+-	OpenDice
+-
+ [Guids]
+ 	gEfiFileInfoGuid
+ 	gEfiSdRemovableGuid
+@@ -167,8 +97,7 @@
+ 	gEfiUfsLU5Guid
+ 	gEfiUfsLU6Guid
+ 	gEfiUfsLU7Guid
+-        gEfiNvme0Guid
+-	gVirtioMmioTransportGuid
++	gEfiNvme0Guid
+ 
+ [Protocols]
+ 	gEfiSimpleTextInputExProtocolGuid
+@@ -219,7 +148,8 @@
+ 	gQcomTokenSpaceGuid.EnableNewNodeSearchFuc
+ 	gQcomTokenSpaceGuid.EnableDdrRegion
+ 	gQcomTokenSpaceGuid.EnableUpdateRankChannel
+-    gQcomTokenSpaceGuid.EnableForceBootAlternateSlot
++	gQcomTokenSpaceGuid.EnableForceBootAlternateSlot
++	gAndromedaPkgTokenSpaceGuid.PcdABLProduct
+ 
+ [Depex]
+ 	TRUE
+--- a/QcomModulePkg/Library/BootLib/BootLinux.c
++++ b/QcomModulePkg/Library/BootLib/BootLinux.c
+@@ -444,7 +444,7 @@
+     }
+   }
+ 
+-  UnicodeStrToAsciiStr (PartitionName, PartitionNameAscii);
++  UnicodeStrToAsciiStrS (PartitionName, PartitionNameAscii, MAX_GPT_NAME_SIZE);
+   PartitionNameLen = AsciiStrLen (PartitionNameAscii);
+   if (Info->MultiSlotBoot)
+     PartitionNameLen -= (MAX_SLOT_SUFFIX_SZ - 1);
+--- a/QcomModulePkg/Library/BootLib/DeviceInfo.c
++++ b/QcomModulePkg/Library/BootLib/DeviceInfo.c
+@@ -80,13 +80,25 @@
  VOID
  GetBootloaderVersion (CHAR8 *BootloaderVersion, UINT32 Len)
  {
@@ -1001,9 +1512,42 @@ index 37f96a9e..4b9741e3
  }
  
  EFI_STATUS
-@@ -264,53 +276,105 @@ UpdateDevInfo (CHAR16 *Pname, CHAR8 *ImgVersion)
+@@ -255,26 +267,26 @@
+   EFI_STATUS Status = EFI_SUCCESS;
+ 
+   if (!StrCmp ((CONST CHAR16 *)Pname, (CONST CHAR16 *)L"bootloader")) {
+-    AsciiStrnCpyS (DevInfo.bootloader_version, MAX_VERSION_LEN, PRODUCT_NAME,
+-                   AsciiStrLen (PRODUCT_NAME));
++    AsciiStrnCpyS (DevInfo.bootloader_version, MAX_VERSION_LEN, FixedPcdGetPtr(PcdABLProduct),
++                   AsciiStrLen (FixedPcdGetPtr(PcdABLProduct)));
+     AsciiStrnCatS (DevInfo.bootloader_version, MAX_VERSION_LEN, "-",
+                    AsciiStrLen ("-"));
+     AsciiStrnCatS (DevInfo.bootloader_version, MAX_VERSION_LEN, ImgVersion,
+                    AsciiStrLen (ImgVersion));
+   } else {
+-    AsciiStrnCpyS (DevInfo.radio_version, MAX_VERSION_LEN, PRODUCT_NAME,
+-                   AsciiStrLen (PRODUCT_NAME));
++    AsciiStrnCpyS (DevInfo.radio_version, MAX_VERSION_LEN, FixedPcdGetPtr(PcdABLProduct),
++                   AsciiStrLen (FixedPcdGetPtr(PcdABLProduct)));
+     AsciiStrnCatS (DevInfo.radio_version, MAX_VERSION_LEN, "-",
+                    AsciiStrLen ("-"));
+     AsciiStrnCatS (DevInfo.radio_version, MAX_VERSION_LEN, ImgVersion,
+                    AsciiStrLen (ImgVersion));
+   }
+ 
+-  Status =
++  /*Status =
+       ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
+   if (Status != EFI_SUCCESS) {
+     DEBUG ((EFI_D_ERROR, "Unable to Write Device Info: %r\n", Status));
+-  }
++  }*/
    return Status;
  }
+ 
+@@ -332,18 +344,106 @@
+ }
+ #endif
  
 +STATIC EFI_STATUS
 +ReadDevInfoFromPartition (OUT DeviceInfo *OutDevInfo)
@@ -1078,49 +1622,12 @@ index 37f96a9e..4b9741e3
    EFI_STATUS Status = EFI_SUCCESS;
  
    if (FirstReadDevInfo) {
--    /*Status =
 +    gBS->SetMem (&DevInfo, sizeof (DevInfo), 0);
-+    Status =
+     Status =
          ReadWriteDeviceInfo (READ_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
 -    if (Status != EFI_SUCCESS) {
 -      DEBUG ((EFI_D_ERROR, "Unable to Read Device Info: %r\n", Status));
 -      return Status;
--    }*/
--
--    DevInfo.magic[0] = 'A';
--    DevInfo.magic[1] = 'N';
--    DevInfo.magic[2] = 'D';
--    DevInfo.magic[3] = 'R';
--    DevInfo.magic[4] = 'O';
--    DevInfo.magic[5] = 'I';
--    DevInfo.magic[6] = 'D';
--    DevInfo.magic[7] = '-';
--    DevInfo.magic[8] = 'B';
--    DevInfo.magic[9] = 'O';
--    DevInfo.magic[10] = 'O';
--    DevInfo.magic[11] = 'T';
--    DevInfo.magic[12] = '!';
--    DevInfo.is_unlocked = TRUE;
--    DevInfo.is_unlock_critical = TRUE;
--    DevInfo.is_charger_screen_enabled = FALSE;
--    DevInfo.bootloader_version[0] = '1';
--    DevInfo.bootloader_version[1] = '.';
--    DevInfo.bootloader_version[2] = '0';
--    DevInfo.bootloader_version[3] = '.';
--    DevInfo.bootloader_version[4] = '0';
--    DevInfo.bootloader_version[5] = '.';
--    DevInfo.bootloader_version[6] = '0';
--    DevInfo.radio_version[0] = '1';
--    DevInfo.radio_version[1] = '.';
--    DevInfo.radio_version[2] = '0';
--    DevInfo.radio_version[3] = '.';
--    DevInfo.radio_version[4] = '0';
--    DevInfo.radio_version[5] = '.';
--    DevInfo.radio_version[6] = '0';
--    DevInfo.verity_mode = FALSE;
--    DevInfo.user_public_key_length = 0;
--    //DevInfo.user_public_key[MAX_USER_KEY_SIZE];
--    //DevInfo.rollback_index[MAX_VB_PARTITIONS];
 +    if (EFI_ERROR (Status) ||
 +        (CompareMem (DevInfo.magic, DEVICE_MAGIC, DEVICE_MAGIC_SIZE) != 0)) {
 +      DEBUG ((EFI_D_ERROR,
@@ -1140,34 +1647,31 @@ index 37f96a9e..4b9741e3
 +        DevInfo.verity_mode = TRUE;
 +        Status = EFI_SUCCESS;
 +      }
-+    }
+     }
  
 +    DevInfo.bootloader_version[MAX_VERSION_LEN - 1] = '\0';
 +    DevInfo.radio_version[MAX_VERSION_LEN - 1] = '\0';
-     FirstReadDevInfo = FALSE;
-   }
- 
-@@ -330,12 +394,7 @@ EFI_STATUS DeviceInfoInit (VOID)
++
+ #ifdef AUTO_VIRT_ABL
+     if (DevInfo.IsResetDeviceState == TRUE) {
+       DEBUG ((EFI_D_VERBOSE, "Call ResetDeviceStateAndRecovery\n"));
+@@ -383,12 +483,7 @@
      }
      DevInfo.is_charger_screen_enabled = FALSE;
      DevInfo.verity_mode = TRUE;
--    /*Status =
+-    Status =
 -        ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
 -    if (Status != EFI_SUCCESS) {
 -      DEBUG ((EFI_D_ERROR, "Unable to Write Device Info: %r\n", Status));
 -      return Status;
--    }*/
+-    }
 +    /* Keep strictly read-only during init so RPMB/devinfo is never overwritten. */
    }
  
    return Status;
-diff --git a/Platforms/QcomModulePkg/Library/BootLib/DrawUI.c b/Platforms/QcomModulePkg/Library/BootLib/DrawUI.c
-old mode 100644
-new mode 100755
-index 21831e46..fba84105
---- a/Platforms/QcomModulePkg/Library/BootLib/DrawUI.c
-+++ b/Platforms/QcomModulePkg/Library/BootLib/DrawUI.c
-@@ -71,16 +71,15 @@ STATIC UINT32 GetResolutionWidth (VOID)
+--- a/QcomModulePkg/Library/BootLib/DrawUI.c
++++ b/QcomModulePkg/Library/BootLib/DrawUI.c
+@@ -108,17 +108,16 @@
      return Width;
  
    if (GraphicsOutputProtocol == NULL) {
@@ -1182,17 +1686,18 @@ index 21831e46..fba84105
 -    gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
 +    gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL,
                           (VOID **)&GraphicsOutputProtocol);
-+    if (GraphicsOutputProtocol == NULL) {
+     if (GraphicsOutputProtocol == NULL) {
 +      ConsoleHandle = gST->ConsoleOutHandle;
 +      if (ConsoleHandle != NULL) {
 +        gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
 +                             (VOID **)&GraphicsOutputProtocol);
 +      }
 +    }
-     if (GraphicsOutputProtocol == NULL) {
++    if (GraphicsOutputProtocol == NULL) {
        DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
        return 0;
-@@ -103,16 +102,15 @@ STATIC UINT32 GetResolutionHeight (VOID)
+     }
+@@ -140,17 +139,16 @@
      return Height;
  
    if (GraphicsOutputProtocol == NULL) {
@@ -1207,54 +1712,29 @@ index 21831e46..fba84105
 -    gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
 +    gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL,
                           (VOID **)&GraphicsOutputProtocol);
-+    if (GraphicsOutputProtocol == NULL) {
+     if (GraphicsOutputProtocol == NULL) {
 +      ConsoleHandle = gST->ConsoleOutHandle;
 +      if (ConsoleHandle != NULL) {
 +        gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
 +                             (VOID **)&GraphicsOutputProtocol);
 +      }
 +    }
-     if (GraphicsOutputProtocol == NULL) {
++    if (GraphicsOutputProtocol == NULL) {
        DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
        return 0;
-diff --git a/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c b/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c
-old mode 100644
-new mode 100755
-index a7ffcb97..10d005b9
---- a/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c
-+++ b/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c
-@@ -1,29 +1,6 @@
- /* Copyright (c) 2016-2020, The Linux Foundation. All rights reserved.
-  *
-- * Redistribution and use in source and binary forms, with or without
-- * modification, are permitted provided that the following conditions are
-- * met:
-- * * Redistributions of source code must retain the above copyright
-- *  notice, this list of conditions and the following disclaimer.
-- *  * Redistributions in binary form must reproduce the above
-- * copyright notice, this list of conditions and the following
-- * disclaimer in the documentation and/or other materials provided
-- *  with the distribution.
-- *   * Neither the name of The Linux Foundation nor the names of its
-- * contributors may be used to endorse or promote products derived
-- * from this software without specific prior written permission.
-- *
-- * THIS SOFTWARE IS PROVIDED "AS IS" AND ANY EXPRESS OR IMPLIED
-- * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
-- * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT
-- * ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS
-- * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
-- * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-- * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
-- * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
-- * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-+ * SPDX-License-Identifier: BSD-3-Clause
-  */
- #include "AutoGen.h"
- #include <Library/BaseLib.h>
-@@ -34,7 +11,10 @@
+     }
+@@ -523,7 +521,7 @@
+   SetDisplayInfo (TargetMenu, FontDisplayInfo);
+ 
+   ManipulateMenuMsg (TargetMenu);
+-  AsciiStrToUnicodeStr (TargetMenu->Msg, FontMessage);
++  AsciiStrToUnicodeStrS (TargetMenu->Msg, FontMessage, MAX_MSG_SIZE);
+ 
+   Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
+                                (VOID **) &gHiiFont);
+--- a/QcomModulePkg/Library/BootLib/FastbootMenu.c
++++ b/QcomModulePkg/Library/BootLib/FastbootMenu.c
+@@ -72,7 +72,10 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
@@ -1265,15 +1745,7 @@ index a7ffcb97..10d005b9
  #include <Library/UpdateDeviceTree.h>
  #include <Library/BootLinux.h>
  #include <Protocol/EFIVerifiedBoot.h>
-@@ -43,21 +23,42 @@
- STATIC OPTION_MENU_INFO gMenuInfo;
- 
- STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
--    {{"Start"},
-+    {{"START"},
-      BIG_FACTOR,
-      BGR_GREEN,
-      BGR_BLACK,
+@@ -88,7 +91,28 @@
       OPTION_ITEM,
       0,
       RESTART},
@@ -1303,52 +1775,115 @@ index a7ffcb97..10d005b9
       BIG_FACTOR,
       BGR_RED,
       BGR_BLACK,
-      OPTION_ITEM,
-      0,
-      FASTBOOT},
--    {{"Recovery Mode"},
-+    {{"Recovery mode"},
-      BIG_FACTOR,
-      BGR_RED,
-      BGR_BLACK,
-@@ -71,20 +72,13 @@ STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
-      OPTION_ITEM,
+@@ -110,144 +134,109 @@
       0,
       POWEROFF},
--    {{"Boot to FFBM"},
-+    {{"Boot to Alternate Slot"},
-      BIG_FACTOR,
-      BGR_YELLOW,
-      BGR_BLACK,
-      OPTION_ITEM,
-      0,
--     FFBM},
--    {{"Boot to QMMI"},
--     BIG_FACTOR,
--     BGR_YELLOW,
--     BGR_BLACK,
--     OPTION_ITEM,
--     0,
--     QMMI},
+     {{"Boot to Alternate Slot"},
+-      BIG_FACTOR,
+-      BGR_RED,
+-      BGR_BLACK,
+-      OPTION_ITEM,
+-      0,
+-      ALTERNATESLOT},
++     BIG_FACTOR,
++     BGR_YELLOW,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
 +     ALTERNATE_SLOT},
  };
  
- STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
-@@ -138,6 +132,13 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+-STATIC MENU_MSG_INFO mFastbootCommonWarnMsgInfo[] = {
+-    {{"Press volume key to select, "
+-      "and press power key to select."},
++STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
++    {{"\nPress Volume Up or Down button to change selection\n"
++      "Press Power button to select\n\n"},
+      COMMON_FACTOR,
+      BGR_WHITE,
+      BGR_BLACK,
       COMMON,
       0,
       NOACTION},
-+    {{"PSN - "},
-+     COMMON_FACTOR,
+-};
+-
+-STATIC MENU_MSG_INFO mFastbootAlternateWarnMsgInfo[] = {
+-     {{"Your device is unbootable. It may not work properly. "
+-     "If needed, please press power button to force boot "
+-     "from alternate slot."},
++    {{"Device Info"},
+      COMMON_FACTOR,
+-     BGR_WHITE,
++     BGR_RED,
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-};
+-
+-STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+-    {{"FastBoot Mode"},
++    {{"Product Name - "},
+      COMMON_FACTOR,
+-     BGR_RED,
 +     BGR_WHITE,
-+     BGR_BLACK,
-+     COMMON,
-+     0,
-+     NOACTION},
-     {{"Secure Boot - "},
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-    {{"PRODUCT_NAME - "},
++    {{"Variant - "},
       COMMON_FACTOR,
       BGR_WHITE,
-@@ -152,15 +153,22 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-    {{"VARIANT - "},
++    {{"Bootloader Version - "},
+      COMMON_FACTOR,
+      BGR_WHITE,
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-    {{"BOOTLOADER VERSION - "},
++    {{"Baseband Version - "},
+      COMMON_FACTOR,
+      BGR_WHITE,
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-    {{"BASEBAND VERSION - "},
++    {{"Serial Number - "},
+      COMMON_FACTOR,
+      BGR_WHITE,
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-    {{"SERIAL NUMBER - "},
++    {{"PSN - "},
+      COMMON_FACTOR,
+      BGR_WHITE,
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-    {{"SECURE BOOT - "},
++    {{"Secure Boot - "},
+      COMMON_FACTOR,
+      BGR_WHITE,
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-    {{"DEVICE STATE - "},
++    {{"Device State - "},
+      COMMON_FACTOR,
+      BGR_RED,
+      BGR_BLACK,
       COMMON,
       0,
       NOACTION},
@@ -1368,6 +1903,35 @@ index a7ffcb97..10d005b9
 +     NOACTION},
  };
  
+-STATIC EFI_STATUS CleanMessage (UINT32 MessageLen, UINT32 Location)
+-{
+-  EFI_STATUS Status = EFI_SUCCESS;
+-  UINT32 Count = 0;
+-  UINT32 Height = 0;
+-  MENU_MSG_INFO *MessageInfo = NULL;
+-
+-  MessageInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
+-  if (MessageInfo == NULL) {
+-    DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool.\n"));
+-    return EFI_OUT_OF_RESOURCES;
+-  }
+-
+-  if (MessageLen > sizeof (MessageInfo->Msg)) {
+-    DEBUG ((EFI_D_ERROR, "Invalid message length: %d\n", MessageLen));
+-    return EFI_OUT_OF_RESOURCES;
+-  }
+-  for (Count = 0; Count < MessageLen; Count++) {
+-    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
+-  }
+-
+-  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
+-                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
+-  Status = DrawMenu (MessageInfo, &Height);
+-
+-  FreePool (MessageInfo);
+-  return Status;
+-}
+-
 -/**
 -  Update the fastboot option item
 -  @param[in] OptionItem  The new fastboot option item
@@ -1378,7 +1942,67 @@ index a7ffcb97..10d005b9
  EFI_STATUS
  UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
  {
-@@ -206,12 +214,6 @@ Exit:
+   EFI_STATUS Status = EFI_SUCCESS;
+   UINT32 Location = 0;
+   UINT32 Height = 0;
+-  UINT32 LineHeight = 0;
+-  UINT32 ClearStrLen = 0;
+   MENU_MSG_INFO *FastbootLineInfo = NULL;
+-  UINT32 AlternateMsgLen = AsciiStrLen (mFastbootAlternateWarnMsgInfo[0].Msg);
+-  UINT32 CommonMsgLen = AsciiStrLen (mFastbootCommonWarnMsgInfo[0].Msg);
+-  UINT32 MaxLineLen = 0;
+ 
+   FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
+   if (FastbootLineInfo == NULL) {
+@@ -263,7 +252,6 @@
+   if (Status != EFI_SUCCESS)
+     goto Exit;
+   Location += Height;
+-  LineHeight = Height;
+ 
+   mFastbootOptionTitle[OptionItem].Location = Location;
+   Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
+@@ -275,38 +263,7 @@
+   Status = DrawMenu (FastbootLineInfo, &Height);
+   if (Status != EFI_SUCCESS)
+     goto Exit;
+-  /* Add one more black line for message info */
+-  Location += Height * 2;
+-
+-  /* Clear the screen before drawing */
+-  MaxLineLen = AsciiStrLen (FastbootLineInfo->Msg);
+-  if (FixedPcdGetBool (EnableForceBootAlternateSlot) &&
+-    IsSlotsUbootable ()) {
+-    ClearStrLen = AlternateMsgLen;
+-    if (AlternateMsgLen < CommonMsgLen) {
+-      ClearStrLen = CommonMsgLen;
+-    }
+-    if (ClearStrLen % MaxLineLen) {
+-      ClearStrLen = (ClearStrLen / MaxLineLen + 1) * MaxLineLen;
+-    }
+-    Status = CleanMessage (ClearStrLen, Location);
+-    if (Status != EFI_SUCCESS) {
+-     goto Exit;
+-    }
+-  }
+-
+-  if (mFastbootOptionTitle[OptionItem].Action == ALTERNATESLOT) {
+-    mFastbootAlternateWarnMsgInfo[0].Location = Location;
+-    Status = DrawMenu (&mFastbootAlternateWarnMsgInfo[0], &Height);
+-  } else {
+-    mFastbootCommonWarnMsgInfo[0].Location = Location;
+-    Status = DrawMenu (&mFastbootCommonWarnMsgInfo[0], &Height);
+-  }
+-  if (Status != EFI_SUCCESS) {
+-    goto Exit;
+-  }
+-  /* Add two black lines for next message */
+-  Location += Height + LineHeight * 2;
++  Location += Height;
+ 
+ Exit:
+   FreePool (FastbootLineInfo);
+@@ -318,12 +275,6 @@
    return Status;
  }
  
@@ -1391,19 +2015,29 @@ index a7ffcb97..10d005b9
  STATIC EFI_STATUS
  FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
  {
-@@ -223,10 +225,10 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+@@ -335,19 +286,12 @@
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
    CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
+-  UINT32 OptionTotal = ARRAY_SIZE (mFastbootOptionTitle);
 +  CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
  
    ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
  
+-  /* Only add alternate boot option when device is unbootable */
+-  if (FixedPcdGetBool (EnableForceBootAlternateSlot) &&
+-     !IsSlotsUbootable ()) {
+-      OptionTotal = OptionTotal - 1;
+-  }
+-
 -  /* Update fastboot option title */
    OptionMenuInfo->Info.MsgInfo = mFastbootOptionTitle;
-   for (i = 0; i < ARRAY_SIZE (mFastbootOptionTitle); i++) {
+-  for (i = 0; i < OptionTotal; i++) {
++  for (i = 0; i < ARRAY_SIZE (mFastbootOptionTitle); i++) {
      OptionMenuInfo->Info.OptionItems[i] = i;
-@@ -237,69 +239,82 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+   }
+   OptionItem =
+@@ -356,68 +300,82 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -1411,20 +2045,21 @@ index a7ffcb97..10d005b9
    for (i = 0; i < ARRAY_SIZE (mFastbootCommonMsgInfo); i++) {
      switch (i) {
      case 0:
+-      break;
      case 1:
-       break;
-     case 2:
 -      /* Get product name */
 -      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
--        sizeof (mFastbootCommonMsgInfo[i].Msg), FixedPcdGetPtr(PcdABLProduct),
--        AsciiStrLen (FixedPcdGetPtr(PcdABLProduct)));
+-        sizeof (mFastbootCommonMsgInfo[i].Msg), PRODUCT_NAME,
+-        AsciiStrLen (PRODUCT_NAME));
+       break;
+     case 2:
+-      /* Get variant value */
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Product Name - %a",
 +                   (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct));
-       break;
-     case 3:
--      /* Get variant value */
++      break;
++    case 3:
 +      ZeroMem (StrTemp, sizeof (StrTemp));
 +      ZeroMem (StrTemp1, sizeof (StrTemp1));
        BoardHwPlatformName (StrTemp, sizeof (StrTemp));
@@ -1443,8 +2078,9 @@ index a7ffcb97..10d005b9
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Variant - %a %a", StrTemp, StrTemp1);
        break;
-     case 4:
+-    case 3:
 -      /* Get bootloader version */
++    case 4:
 +      ZeroMem (VersionTemp, sizeof (VersionTemp));
        GetBootloaderVersion (VersionTemp, sizeof (VersionTemp));
 -      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
@@ -1454,8 +2090,9 @@ index a7ffcb97..10d005b9
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Bootloader Version - %a", VersionTemp);
        break;
-     case 5:
+-    case 4:
 -      /* Get baseband version */
++    case 5:
        ZeroMem (VersionTemp, sizeof (VersionTemp));
        GetRadioVersion (VersionTemp, sizeof (VersionTemp));
 -      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
@@ -1465,23 +2102,31 @@ index a7ffcb97..10d005b9
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Baseband Version - %a", VersionTemp);
        break;
-     case 6:
+-    case 5:
 -      /* Get serial number */
++    case 6:
        ZeroMem (StrTemp, sizeof (StrTemp));
        BoardSerialNum (StrTemp, MAX_RSP_SIZE);
 -      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
 -                     sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp,
 -                     sizeof (StrTemp));
-+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "Serial Number - %a", StrTemp);
-       break;
-     case 7:
+-      break;
+-    case 6:
 -      /* Get secure boot value */
 -      AsciiStrnCatS (
 -          mFastbootCommonMsgInfo[i].Msg, sizeof (mFastbootCommonMsgInfo[i].Msg),
 -          IsSecureBootEnabled () ? "yes" : "no",
 -          IsSecureBootEnabled () ? AsciiStrLen ("yes") : AsciiStrLen ("no"));
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Serial Number - %a", StrTemp);
+       break;
+     case 7:
+-      /* Get device status */
+-      AsciiStrnCatS (
+-          mFastbootCommonMsgInfo[i].Msg, sizeof (mFastbootCommonMsgInfo[i].Msg),
+-          IsUnlocked () ? "unlocked" : "locked",
+-          IsUnlocked () ? AsciiStrLen ("unlocked") : AsciiStrLen ("locked"));
 +      ZeroMem (StrTemp, sizeof (StrTemp));
 +      if (EFI_ERROR (BoardReadLenovoPsn (StrTemp, sizeof (StrTemp))) ||
 +          (StrTemp[0] == '\0')) {
@@ -1490,13 +2135,8 @@ index a7ffcb97..10d005b9
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "PSN - %a", StrTemp);
-       break;
-     case 8:
--      /* Get device status */
--      AsciiStrnCatS (
--          mFastbootCommonMsgInfo[i].Msg, sizeof (mFastbootCommonMsgInfo[i].Msg),
--          IsUnlocked () ? "unlocked" : "locked",
--          IsUnlocked () ? AsciiStrLen ("unlocked") : AsciiStrLen ("locked"));
++      break;
++    case 8:
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Secure Boot - %a",
@@ -1524,7 +2164,13 @@ index a7ffcb97..10d005b9
        break;
      }
  
-@@ -316,7 +331,6 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+@@ -429,12 +387,11 @@
+   }
+ 
+   OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
+-  OptionMenuInfo->Info.OptionNum = OptionTotal;
++  OptionMenuInfo->Info.OptionNum = ARRAY_SIZE (mFastbootOptionTitle);
+ 
    return Status;
  }
  
@@ -1532,7 +2178,7 @@ index a7ffcb97..10d005b9
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -325,6 +339,7 @@ VOID DisplayFastbootMenu (VOID)
+@@ -443,6 +400,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -1540,7 +2186,7 @@ index a7ffcb97..10d005b9
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -336,7 +351,5 @@ VOID DisplayFastbootMenu (VOID)
+@@ -454,7 +412,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -1548,13 +2194,9 @@ index a7ffcb97..10d005b9
 -    DEBUG ((EFI_D_INFO, "Display menu is not enabled!\n"));
    }
  }
-diff --git a/Platforms/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c b/Platforms/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
-old mode 100644
-new mode 100755
-index f19ad76c..15a0a463
---- a/Platforms/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
-+++ b/Platforms/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
-@@ -28,7 +28,11 @@
+--- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
++++ b/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
+@@ -64,7 +64,11 @@
  
  #include "LinuxLoaderLib.h"
  #include "AutoGen.h"
@@ -1566,26 +2208,7 @@ index f19ad76c..15a0a463
  #include <FastbootLib/FastbootCmds.h>
  
  /* Volume Label size 11 chars, round off to 16 */
-@@ -768,7 +772,7 @@ WriteToPartition (EFI_GUID *Ptype, VOID *Msg, UINT32 MsgSize)
- 
- BOOLEAN IsSecureBootEnabled (VOID)
- {
--  /*EFI_STATUS Status = EFI_INVALID_PARAMETER;
-+  EFI_STATUS Status = EFI_INVALID_PARAMETER;
-   QCOM_VERIFIEDBOOT_PROTOCOL *VbIntf;
-   BOOLEAN IsSecure = FALSE;
- 
-@@ -786,8 +790,7 @@ BOOLEAN IsSecureBootEnabled (VOID)
-     return FALSE;
-   }
- 
--  return IsSecure;*/
--  return FALSE;
-+  return IsSecure;
- }
- 
- EFI_STATUS
-@@ -925,3 +928,408 @@ IsMdtpActive (BOOLEAN *MdtpActive)
+@@ -910,3 +914,408 @@
  
    return Status;
  }
@@ -1994,18 +2617,15 @@ index f19ad76c..15a0a463
 +
 +  return Status;
 +}
-diff --git a/Platforms/QcomModulePkg/Library/BootLib/MenuKeysDetection.c b/Platforms/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
-old mode 100644
-new mode 100755
-index ecc9d212..fa4df00e
---- a/Platforms/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
-+++ b/Platforms/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
-@@ -26,11 +26,13 @@
-  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+--- a/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
++++ b/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
+@@ -63,12 +63,14 @@
   */
+ 
  #include "AutoGen.h"
 +#include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
+ #include <Library/Debug.h>
  #include <Library/DeviceInfo.h>
 -#include <Library/DeviceInfo.h>
  #include <Library/DrawUI.h>
@@ -2015,7 +2635,7 @@ index ecc9d212..fa4df00e
  #include <Library/KeyPad.h>
  #include <Library/LinuxLoaderLib.h>
  #include <Library/MenuKeysDetection.h>
-@@ -47,6 +49,324 @@
+@@ -85,6 +87,324 @@
  
  STATIC UINT64 StartTimer;
  STATIC EFI_EVENT CallbackKeyDetection;
@@ -2340,7 +2960,7 @@ index ecc9d212..fa4df00e
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -122,7 +442,14 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
+@@ -160,7 +480,14 @@
      RebootDevice (RECOVERY_MODE);
      break;
    case RESTART:
@@ -2356,7 +2976,7 @@ index ecc9d212..fa4df00e
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -130,6 +457,9 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
+@@ -168,6 +495,9 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -2366,9 +2986,9 @@ index ecc9d212..fa4df00e
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -158,6 +488,17 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
-     }
-     RebootDevice (NORMAL_MODE);
+@@ -202,6 +532,17 @@
+     DEBUG ((EFI_D_WARN,
+           "Reset unbootable slots failed enter fastboot mode\n"));
      break;
 +  case BOOT_ESP:
 +    RequestBootToEsp ();
@@ -2384,34 +3004,17 @@ index ecc9d212..fa4df00e
    }
  }
  
-diff --git a/Platforms/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c b/Platforms/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c
-old mode 100644
-new mode 100755
-index d470a23e..c459cc37
---- a/Platforms/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c
-+++ b/Platforms/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c
-@@ -192,9 +192,9 @@ GetStorageHandle (INT32 Lun, HandleInfo *BlockIoHandle, UINT32 *MaxHandles)
- 
- STATIC BOOLEAN IsUpdatePartitionAttributes ()
- {
--  //if (CompareMem (PtnEntries, PtnEntriesBak, sizeof (PtnEntries))) {
--  //  return TRUE;
--  //}
-+  if (CompareMem (PtnEntries, PtnEntriesBak, sizeof (PtnEntries))) {
-+    return TRUE;
-+  }
-   return FALSE;
- }
- 
-@@ -260,6 +260,7 @@ VOID UpdatePartitionAttributes (UINT32 UpdateType)
+--- a/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c
++++ b/QcomModulePkg/Library/BootLib/PartitionTableUpdate.c
+@@ -308,6 +308,7 @@
  
    GetRootDeviceType (BootDeviceType, BOOT_DEV_NAME_SIZE_MAX);
    for (Lun = 0; Lun < MaxLuns; Lun++) {
 +    MaxHandles = MAX_HANDLEINF_LST_SIZE;
  
-     if (!AsciiStrnCmp (BootDeviceType, "EMMC", AsciiStrLen ("EMMC"))) {
-       Status = GetStorageHandle (NO_LUN, BlockIoHandle, &MaxHandles);
-@@ -1536,6 +1537,51 @@ EFI_STATUS ClearUnbootable (VOID)
+     if (!AsciiStrnCmp (BootDeviceType, "EMMC", AsciiStrLen ("EMMC")) ||
+         !AsciiStrnCmp (BootDeviceType, "NVME", AsciiStrLen ("NVME"))) {
+@@ -1778,6 +1779,51 @@
    return EFI_SUCCESS;
  }
  
@@ -2463,13 +3066,9 @@ index d470a23e..c459cc37
  STATIC EFI_STATUS
  ValidateSlotGuids (Slot *BootableSlot)
  {
-diff --git a/Platforms/QcomModulePkg/Library/BootLib/ShutdownServices.c b/Platforms/QcomModulePkg/Library/BootLib/ShutdownServices.c
-old mode 100644
-new mode 100755
-index 037d883d..726a5565
---- a/Platforms/QcomModulePkg/Library/BootLib/ShutdownServices.c
-+++ b/Platforms/QcomModulePkg/Library/BootLib/ShutdownServices.c
-@@ -30,6 +30,113 @@
+--- a/QcomModulePkg/Library/BootLib/ShutdownServices.c
++++ b/QcomModulePkg/Library/BootLib/ShutdownServices.c
+@@ -65,6 +65,113 @@
  #include <Library/TimerLib.h>
  #include <Library/UefiRuntimeServicesTableLib.h>
  
@@ -2583,7 +3182,31 @@ index 037d883d..726a5565
  EFI_STATUS ShutdownUefiBootServices (VOID)
  {
    EFI_STATUS Status;
-@@ -106,6 +213,10 @@ RebootDevice (UINT8 RebootReason)
+@@ -123,9 +230,9 @@
+   ArmDisableInterrupts ();
+   ArmDisableAsynchronousAbort ();
+ 
+-  ArmCleanInvalidateDataCache ();
+-  ArmCleanDataCache ();
+-  ArmInvalidateInstructionCache ();
++  WriteBackInvalidateDataCache ();
++  WriteBackDataCache ();
++  InvalidateInstructionCache ();
+ 
+   ArmDisableDataCache ();
+   ArmDisableInstructionCache ();
+@@ -166,8 +273,8 @@
+                   CallerStackBase - (UINTN)CallerStackCurrent);
+   }
+ 
+-  ArmCleanDataCache ();
+-  ArmInvalidateInstructionCache ();
++  WriteBackDataCache ();
++  InvalidateInstructionCache ();
+ 
+   ArmDisableDataCache ();
+   ArmDisableInstructionCache ();
+@@ -185,6 +292,10 @@
  
    WaitForFlashFinished ();
  
@@ -2594,13 +3217,22 @@ index 037d883d..726a5565
    StrnCpyS (ResetData.DataBuffer, ARRAY_SIZE (ResetData.DataBuffer),
              (CONST CHAR16 *)STR_RESET_PARAM, ARRAY_SIZE (STR_RESET_PARAM) - 1);
    ResetData.Bdata = RebootReason;
-diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
-old mode 100644
-new mode 100755
-index 5fd00e8e..628dd414
---- a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
-+++ b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
-@@ -113,6 +113,7 @@ found at
+--- a/QcomModulePkg/Library/BootLib/UpdateCmdLine.c
++++ b/QcomModulePkg/Library/BootLib/UpdateCmdLine.c
+@@ -854,8 +854,8 @@
+ 
+   if (Param->MultiSlotBoot &&
+      !IsBootDevImage ()) {
+-        UnicodeStrToAsciiStr (GetCurrentSlotSuffix ().Suffix,
+-                              Param->SlotSuffixAscii);
++        UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
++                               Param->SlotSuffixAscii, MAX_SLOT_SUFFIX_SZ);
+         if (IsLEVariant () &&
+           !IsLVBootslotEnabled ()) {
+           INT32 StrLen = 0;
+--- a/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
++++ b/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
+@@ -119,6 +119,7 @@
  #include "BootStats.h"
  #include "FastbootCmds.h"
  #include "FastbootMain.h"
@@ -2608,15 +3240,7 @@ index 5fd00e8e..628dd414
  #include "LinuxLoaderLib.h"
  #include "MetaFormat.h"
  #include "SparseFormat.h"
-@@ -122,7 +123,6 @@ STATIC struct GetVarPartitionInfo part_info[] = {
-     {"system", "partition-size:", "partition-type:", "", "ext4"},
-     {"userdata", "partition-size:", "partition-type:", "", "ext4"}, // TODO: Clang version discrepency issue //USERDATA_FS_TYPE},
-     {"cache", "partition-size:", "partition-type:", "", "ext4"},
--    {"metadata", "partition-size:", "partition-type:", "", "ext4"},
- };
- 
- STATIC struct GetVarPartitionInfo PublishedPartInfo[MAX_NUM_PARTITIONS];
-@@ -144,9 +144,18 @@ STATIC BOOLEAN
+@@ -149,9 +150,18 @@
  CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
  #endif
  
@@ -2635,7 +3259,7 @@ index 5fd00e8e..628dd414
  STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
  STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
  STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
-@@ -157,6 +166,8 @@ STATIC CHAR8 StrSocVersion[MAX_RSP_SIZE];
+@@ -162,6 +172,8 @@
  STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
@@ -2644,7 +3268,7 @@ index 5fd00e8e..628dd414
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -223,7 +234,22 @@ STATIC BOOLEAN LunSet;
+@@ -229,7 +241,22 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -2667,7 +3291,7 @@ index 5fd00e8e..628dd414
  STATIC EFI_STATUS
  FastbootCommandSetup (VOID *Base, UINT64 Size);
  STATIC VOID
-@@ -344,8 +370,8 @@ FastbootAck (IN CONST CHAR8 *code, CONST CHAR8 *Reason)
+@@ -351,8 +378,8 @@
    if (Reason == NULL)
      Reason = "";
  
@@ -2678,16 +3302,77 @@ index 5fd00e8e..628dd414
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
        ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
        GetFastbootDeviceData ()->gTxBuffer);
-@@ -1286,7 +1312,7 @@ HandleMetaImgFlash (IN CHAR16 *PartitionName,
+@@ -465,8 +492,8 @@
+   GetPartitionCount (&PartitionCount);
+   /*Scan through partition entries, populate the attributes*/
+   for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
+-    UnicodeStrToAsciiStr (PtnEntries[i].PartEntry.PartitionName,
+-                          PartitionNameAscii);
++    UnicodeStrToAsciiStrS (PtnEntries[i].PartEntry.PartitionName,
++                           PartitionNameAscii, MAX_GPT_NAME_SIZE);
+ 
+     if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
+       Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
+@@ -514,7 +541,7 @@
      }
-     AsciiStrToUnicodeStrS (img_header_entry[i].ptn_name, PartitionNameFromMeta, MAX_GPT_NAME_SIZE);
+   }
+   FastbootPublishVar ("has-slot:boot", "yes");
+-  UnicodeStrToAsciiStr (GetCurrentSlotSuffix ().Suffix, CurrentSlotFB);
++  UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix, CurrentSlotFB, sizeof (CurrentSlotFB));
+ 
+   /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
+   SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
+@@ -546,8 +573,8 @@
+   if (!InitialPopulate) {
+     /*Traverse through partition entries,count matching slots with boot */
+     for (i = 0; i < PartitionCount; i++) {
+-      UnicodeStrToAsciiStr (PtnEntries[i].PartEntry.PartitionName,
+-                            PartitionNameAscii);
++      UnicodeStrToAsciiStrS (PtnEntries[i].PartEntry.PartitionName,
++                             PartitionNameAscii, MAX_GPT_NAME_SIZE);
+       if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
+         SlotCount++;
+         Suffix = PartitionNameAscii + AsciiStrLen ("boot");
+@@ -1037,7 +1064,7 @@
+   INT32 Index;
+   CHAR16 PartName[MAX_GPT_NAME_SIZE];
+   CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
+-  UnicodeStrToAsciiStr (SlotSuffix, SlotSuffixAscii);
++  UnicodeStrToAsciiStrS (SlotSuffix, SlotSuffixAscii, sizeof (SlotSuffixAscii));
+ 
+   StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
+             (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
+@@ -1096,7 +1123,7 @@
+     return Status;
+   }
+ 
+-  UnicodeStrToAsciiStr (VolumeName, VolumeNameAscii);
++  UnicodeStrToAsciiStrS (VolumeName, VolumeNameAscii, MAX_GPT_NAME_SIZE);
+   Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
+                                 &UbiFlasherHandle,
+                                 &UbiPageSize,
+@@ -1251,7 +1278,7 @@
+     return Status;
+   }
+ 
+-  UnicodeStrToAsciiStr (PartitionName, PartitionNameAscii);
++  UnicodeStrToAsciiStrS (PartitionName, PartitionNameAscii, MAX_GPT_NAME_SIZE);
+   Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
+                                 &UbiFlasherHandle,
+                                 &UbiPageSize,
+@@ -1360,9 +1387,9 @@
+       DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
+       return EFI_INVALID_PARAMETER;
+     }
+-    AsciiStrToUnicodeStr (img_header_entry[i].ptn_name, PartitionNameFromMeta);
++    AsciiStrToUnicodeStrS (img_header_entry[i].ptn_name, PartitionNameFromMeta, MAX_GPT_NAME_SIZE);
  
 -    if (!IsUnlockCritical () &&
 +    if (!IsCriticalCmdAllowed () &&
          IsCriticalPartition (PartitionNameFromMeta)) {
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return EFI_INVALID_PARAMETER;
-@@ -1399,10 +1425,7 @@ EFI_STATUS CreateSparseImgFlashThread (IN FlashInfo* ThreadFlashInfo)
+@@ -1475,10 +1502,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -2699,7 +3384,7 @@ index 5fd00e8e..628dd414
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1427,17 +1450,9 @@ CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
+@@ -1509,17 +1533,9 @@
      return;
    }
  
@@ -2719,7 +3404,7 @@ index 5fd00e8e..628dd414
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1446,9 +1461,8 @@ CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
+@@ -1528,9 +1544,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -2731,7 +3416,13 @@ index 5fd00e8e..628dd414
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1737,12 +1751,12 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
+@@ -1814,17 +1829,17 @@
+     FastbootFail ("Invalid partition name");
+     return;
+   }
+-  AsciiStrToUnicodeStr (arg, PartitionName);
++  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
+ 
    if ((GetAVBVersion () == AVB_LE) ||
        ((GetAVBVersion () != AVB_LE) &&
        (TargetBuildVariantUser ()))) {
@@ -2746,7 +3437,14 @@ index 5fd00e8e..628dd414
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2010,12 +2024,12 @@ CmdErase (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
+@@ -2089,18 +2104,18 @@
+     FastbootFail ("Invalid partition name");
+     return;
+   }
+-  AsciiStrToUnicodeStr (arg, PartitionName);
++  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
+ 
+ 
    if ((GetAVBVersion () == AVB_LE) ||
        ((GetAVBVersion () != AVB_LE) &&
        (TargetBuildVariantUser ()))) {
@@ -2761,7 +3459,7 @@ index 5fd00e8e..628dd414
        FastbootFail ("Erase is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2107,7 +2121,7 @@ CmdSetActive (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+@@ -2193,7 +2208,7 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -2770,7 +3468,31 @@ index 5fd00e8e..628dd414
      FastbootFail ("Slot Change is not allowed in Lock State\n");
      return;
    }
-@@ -2248,7 +2262,7 @@ AcceptData (IN UINT64 Size, IN VOID *Data)
+@@ -2224,12 +2239,12 @@
+       return;
+     }
+     if (!AsciiStrStr (InputSlot, "_")) {
+-      AsciiStrToUnicodeStr (InputSlot, InputSlotInUnicodetemp);
++      AsciiStrToUnicodeStrS (InputSlot, InputSlotInUnicodetemp, MAX_SLOT_SUFFIX_SZ);
+       StrnCpyS (InputSlotInUnicode, MAX_SLOT_SUFFIX_SZ, L"_", StrLen (L"_"));
+       StrnCatS (InputSlotInUnicode, MAX_SLOT_SUFFIX_SZ, InputSlotInUnicodetemp,
+                 StrLen (InputSlotInUnicodetemp));
+     } else {
+-      AsciiStrToUnicodeStr (InputSlot, InputSlotInUnicode);
++      AsciiStrToUnicodeStrS (InputSlot, InputSlotInUnicode, MAX_SLOT_SUFFIX_SZ);
+     }
+ 
+     if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
+@@ -2259,7 +2274,7 @@
+   }
+ 
+   // Updating fbvar `current-slot'
+-  UnicodeStrToAsciiStr (GetCurrentSlotSuffix ().Suffix, CurrentSlotFB);
++  UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix, CurrentSlotFB, sizeof (CurrentSlotFB));
+ 
+   /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
+   SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
+@@ -2335,7 +2350,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -2779,7 +3501,7 @@ index 5fd00e8e..628dd414
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2267,10 +2281,10 @@ AcceptData (IN UINT64 Size, IN VOID *Data)
+@@ -2354,10 +2369,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -2793,7 +3515,7 @@ index 5fd00e8e..628dd414
      }
      mState = ExpectCmdState;
  
-@@ -2285,7 +2299,7 @@ AcceptData (IN UINT64 Size, IN VOID *Data)
+@@ -2372,7 +2387,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -2802,7 +3524,7 @@ index 5fd00e8e..628dd414
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2316,7 +2330,7 @@ FatalErrorNotify (IN EFI_EVENT Event, IN VOID *Context)
+@@ -2403,7 +2418,7 @@
  /* Fatal error during fastboot */
  BOOLEAN FastbootFatal (VOID)
  {
@@ -2811,7 +3533,7 @@ index 5fd00e8e..628dd414
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2326,17 +2340,22 @@ EFI_STATUS
+@@ -2413,17 +2428,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -2837,7 +3559,7 @@ index 5fd00e8e..628dd414
    return EFI_SUCCESS;
  }
  
-@@ -2493,6 +2512,11 @@ FastbootCmdsInit (VOID)
+@@ -2601,6 +2621,11 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -2849,7 +3571,7 @@ index 5fd00e8e..628dd414
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2650,7 +2674,7 @@ CmdUpdateSnapshot (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
+@@ -2759,7 +2784,7 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -2858,7 +3580,7 @@ index 5fd00e8e..628dd414
          FastbootFail ("Snapshot Cancel is not allowed in Lock State");
          return;
        }
-@@ -2678,27 +2702,15 @@ CmdUpdateSnapshot (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
+@@ -2785,31 +2810,15 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -2867,7 +3589,11 @@ index 5fd00e8e..628dd414
 -  BootInfo Info = {0};
 -
 -  Info.MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
--  Status = LoadImageAndAuth (&Info);
+-  Status = LoadImageAndAuth (&Info, FALSE, FALSE
+-  #ifndef USE_DUMMY_BCC
+-                            , &BccParamsRecvdFromAVB
+-  #endif
+-                            );
 -  if (Status != EFI_SUCCESS) {
 -    AsciiSPrint (Resp, sizeof (Resp), "Failed to load image from partition: %r",
 -                 Status);
@@ -2892,7 +3618,7 @@ index 5fd00e8e..628dd414
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2717,35 +2729,68 @@ STATIC VOID UpdateGetVarVariable (VOID)
+@@ -2828,35 +2837,68 @@
                 IsChargingScreenEnable ());
  }
  
@@ -2969,7 +3695,7 @@ index 5fd00e8e..628dd414
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2761,8 +2806,10 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+@@ -2872,8 +2914,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -2981,7 +3707,7 @@ index 5fd00e8e..628dd414
  
    UpdateGetVarVariable ();
  
-@@ -2771,8 +2818,16 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+@@ -2882,8 +2926,16 @@
      return;
    }
  
@@ -2999,18 +3725,20 @@ index 5fd00e8e..628dd414
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2780,24 +2835,39 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+@@ -2891,26 +2943,39 @@
          return;
        }
  
--      AsciiStrToUnicodeStrS (Token, PartNameUniStr, MAX_SLOT_SUFFIX_SZ);
+-      AsciiStrToUnicodeStr (Token, PartNameUniStr);
 +      AsciiStrToUnicodeStrS (Token, PartNameUniStr, ARRAY_SIZE (PartNameUniStr));
  
        if (PartitionHasMultiSlot (PartNameUniStr)) {
          CurrentSlot = GetCurrentSlotSuffix ();
--        UnicodeStrToAsciiStrS (CurrentSlot.Suffix, CurrentSlotAsc, MAX_GPT_NAME_SIZE);
--        AsciiStrnCatS ((CHAR8 *)Arg, AsciiStrLen (CurrentSlotAsc),
--                      CurrentSlotAsc, AsciiStrLen (CurrentSlotAsc));
+-        UnicodeStrToAsciiStr (CurrentSlot.Suffix, CurrentSlotAsc);
+-        AsciiStrnCatS ((CHAR8 *)Arg,
+-                        MAX_FASTBOOT_COMMAND_SIZE - AsciiStrLen ("getvar:"),
+-                        CurrentSlotAsc,
+-                        AsciiStrLen (CurrentSlotAsc));
 +        UnicodeStrToAsciiStrS (CurrentSlot.Suffix, CurrentSlotAsc,
 +                               ARRAY_SIZE (CurrentSlotAsc));
 +        AsciiStrnCatS (LookupArg, sizeof (LookupArg), CurrentSlotAsc,
@@ -3044,7 +3772,7 @@ index 5fd00e8e..628dd414
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2830,7 +2900,7 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+@@ -2942,7 +3007,7 @@
        return;
      }
    }
@@ -3053,7 +3781,7 @@ index 5fd00e8e..628dd414
      FastbootFail (
            "Fastboot boot command is not available in locked device");
        return;
-@@ -2897,6 +2967,324 @@ out:
+@@ -3013,6 +3078,324 @@
  }
  #endif
  
@@ -3378,7 +4106,7 @@ index 5fd00e8e..628dd414
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -2908,6 +3296,25 @@ CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
+@@ -3024,6 +3407,25 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -3404,23 +4132,33 @@ index 5fd00e8e..628dd414
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3284,6 +3691,10 @@ CmdOemDevinfo (CONST CHAR8 *arg, VOID *data, UINT32 sz)
-                IsChargingScreenEnable () ? "true" : "false");
-   FastbootInfo (DeviceInfo);
+@@ -3458,6 +3860,11 @@
+                "get_unlock_ability: %d", IsAllowUnlock);
+   FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
-+  AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Allow dangerous commands: %a",
++  AsciiSPrint (UnlockAbilityInfo, sizeof (UnlockAbilityInfo),
++               "Allow dangerous commands: %a",
 +               mAllowDangerousCommands ? "true" : "false");
-+  FastbootInfo (DeviceInfo);
++  FastbootInfo (UnlockAbilityInfo);
 +  WaitForTransferComplete ();
    FastbootOkay ("");
  }
+ #endif
+@@ -3742,7 +4149,7 @@
+   /* By default copy raw to response */
+   AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
+                   RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
+-  UnicodeStrToAsciiStr (PartName, AsciiPartName);
++  UnicodeStrToAsciiStrS (PartName, AsciiPartName, MAX_GET_VAR_NAME_SIZE);
  
-@@ -3574,15 +3985,25 @@ PublishGetVarPartitionInfo (
+   /* Mark partition type for hard-coded partitions only */
+   for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
+@@ -3826,15 +4233,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
--    UnicodeStrToAsciiStrS (PtnEntries[PtnLoopCount].PartEntry.PartitionName,
--                          (CHAR8 *)PublishedPartInfo[PtnLoopCount].part_name, MAX_GPT_NAME_SIZE);
+-    UnicodeStrToAsciiStr (PtnEntries[PtnLoopCount].PartEntry.PartitionName,
+-                          (CHAR8 *)PublishedPartInfo[PtnLoopCount].part_name);
 +    Status = UnicodeStrToAsciiStrS (
 +        PtnEntries[PtnLoopCount].PartEntry.PartitionName,
 +        (CHAR8 *)PublishedPartInfo[PtnLoopCount].part_name,
@@ -3446,7 +4184,7 @@ index 5fd00e8e..628dd414
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3597,10 +4018,12 @@ PublishGetVarPartitionInfo (
+@@ -3849,10 +4266,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -3462,27 +4200,30 @@ index 5fd00e8e..628dd414
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3732,6 +4155,8 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
-       {"oem off-mode-charge", CmdOemOffModeCharger},
-       {"oem select-display-panel", CmdOemSelectDisplayPanel},
+@@ -3986,6 +4405,8 @@
+       {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
+       {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
 +      {"oem reboot-post-abl", CmdOemRebootPostAbl},
 +      {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
-       {"continue", CmdContinue},
-       {"reboot", CmdReboot},
- #ifdef DYNAMIC_PARTITION_SUPPORT
-@@ -3744,6 +4169,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
+ #if HIBERNATION_SUPPORT_NO_AES
+       {"oem golden-snapshot", CmdGoldenSnapshot},
+ #endif
+@@ -3994,6 +4415,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
 +      {"fetch:", CmdFetch},
-       {"oem display-cmdline", CmdOemDisplayCommandLine},
+       {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -3758,10 +4184,47 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
+@@ -4008,14 +4430,50 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
+-
+-  if (IsDynamicPartitionSupport ()) {
+-    FastbootPublishVar ("is-userspace", "no");
 +  AsciiSPrint (MaxFetchSizeStr,
 +                  sizeof (MaxFetchSizeStr), "0x%lx", (UINT64)MAX_FETCH_SIZE);
 +  FastbootPublishVar ("max-fetch-size", MaxFetchSizeStr);
@@ -3505,16 +4246,14 @@ index 5fd00e8e..628dd414
 +  Status = BoardReadLenovoGsn (StrGsn, sizeof (StrGsn));
 +  if (!EFI_ERROR (Status) && (StrGsn[0] != '\0')) {
 +    FastbootPublishVar ("gserialno", StrGsn);
-+  }
+   }
 +  FastbootPublishVar ("serialno", StrSerialNum);
- 
--  if (IsDynamicPartitionSupport ()) {
--    FastbootPublishVar ("is-userspace", "no");
++
 +  Status = BoardReadLenovoBuildDisplayId (StrBuildDisplayId,
 +                                          sizeof (StrBuildDisplayId));
 +  if (!EFI_ERROR (Status) && (StrBuildDisplayId[0] != '\0')) {
 +    FastbootPublishVar ("build.display.id", StrBuildDisplayId);
-   }
++  }
 +  Status = BoardReadLenovoHwBoardId (StrHwBoardId, sizeof (StrHwBoardId));
 +  if (!EFI_ERROR (Status) && (StrHwBoardId[0] != '\0')) {
 +    FastbootPublishVar ("hwboardid", StrHwBoardId);
@@ -3527,17 +4266,13 @@ index 5fd00e8e..628dd414
 +  FastbootPublishVar ("imei2", "NotSupport!");
 +  FastbootPublishVar ("meid", "NotSupport!");
  
-   if (IsVirtualAbOtaSupported ()) {
-     SnapshotMergeStatus = GetSnapshotMergeStatus ();
-@@ -3786,7 +4249,6 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
- 
-   AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", FixedPcdGetPtr(PcdABLProduct));
+   AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", PRODUCT_NAME);
    FastbootPublishVar ("product", FullProduct);
 -  FastbootPublishVar ("serialno", StrSerialNum);
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -3872,3 +4334,9 @@ ANDROID_FASTBOOT_STATE FastbootCurrentState (VOID)
+@@ -4126,3 +4584,9 @@
  {
    return mState;
  }
@@ -3547,23 +4282,21 @@ index 5fd00e8e..628dd414
 +  mState = ExpectCmdState;
 +  mBytesReceivedSoFar = 0;
 +}
-diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.h b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.h
-old mode 100644
-new mode 100755
-index 7fb91c1b..869770a0
---- a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.h
-+++ b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.h
-@@ -48,15 +48,18 @@
- #define ERASE_BUFF_SIZE 256 * 1024
- #define ERASE_BUFF_BLOCKS 256 * 2
- #define USB_BUFFER_SIZE 1024 * 1024 * 16
-+#define MAX_FETCH_SIZE USB_BUFFER_SIZE
+--- a/QcomModulePkg/Library/FastbootLib/FastbootCmds.h
++++ b/QcomModulePkg/Library/FastbootLib/FastbootCmds.h
+@@ -94,17 +94,20 @@
+    && (CheckRootDeviceType () == NAND \
+        || CheckRootDeviceType () == EMMC) ? \
+    (1024 * 1024 * 4) : (1024 * 1024 * 16))
++#define MAX_FETCH_SIZE (768ULL * 1024 * 1024)
 +#define FASTBOOT_FETCH_IO_CHUNK_SIZE (4 * 1024 * 1024)
+ 
  #define VERSION_STR_LEN 96
  #define FASTBOOT_STRING_MAX_LENGTH 256
  #define FASTBOOT_COMMAND_MAX_LENGTH 64
- #define MAX_GET_VAR_NAME_SIZE 32
+ #define MAX_GET_VAR_NAME_SIZE 36
 +#define MAX_GET_VAR_KEY_SIZE 64
+ #define ASCII_HEX_STRING_MAX_LENGTH 8
  #define SIGACTUAL 4096
  #define SLOT_SUFFIX_ARRAY_SIZE 10
  #define SLOT_ATTR_SIZE 32
@@ -3573,7 +4306,7 @@ index 7fb91c1b..869770a0
  #define RECOVERY_WIPE_DATA                                                     \
    "recovery\n--wipe_data\n--reason=MasterClearConfirm\n--locale=en_US\n"
  
-@@ -101,8 +104,8 @@ typedef struct _FASTBOOT_VAR {
+@@ -155,8 +158,8 @@
  /* Partition info fastboot variable */
  struct GetVarPartitionInfo {
    const CHAR8 part_name[MAX_GET_VAR_NAME_SIZE];
@@ -3584,7 +4317,7 @@ index 7fb91c1b..869770a0
    CHAR8 size_response[MAX_RSP_SIZE];
    CHAR8 type_response[MAX_RSP_SIZE];
  };
-@@ -169,6 +172,7 @@ VOID PartitionDump (VOID);
+@@ -223,6 +226,7 @@
  VOID *FastbootDloadBuffer (VOID);
  
  ANDROID_FASTBOOT_STATE FastbootCurrentState (VOID);
@@ -3592,13 +4325,89 @@ index 7fb91c1b..869770a0
  
  EFI_STATUS
  UpdateDevInfo (CHAR16 *Pname, CHAR8 *ImgVersion);
-diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c
-old mode 100644
-new mode 100755
-index e06cf3bc..30e47ce5
---- a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c
-+++ b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c
-@@ -128,10 +128,10 @@ STATIC EFI_STATUS FastbootUsbDeviceStart (VOID)
+--- a/QcomModulePkg/Library/FastbootLib/FastbootLib.inf
++++ b/QcomModulePkg/Library/FastbootLib/FastbootLib.inf
+@@ -77,67 +77,24 @@
+ #
+ 
+ [BuildOptions.AARCH64]
+-  GCC:*_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
++  *_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
+ 
+ [Sources]
+   FastbootMain.c
+   UsbDescriptors.c
+   FastbootCmds.c
+-  FastbootSSL/src/FastbootSslCryptoMem.c
+-  FastbootSSL/src/FastbootSslBase64.c
+-  FastbootSSL/src/FastbootSslDigest.c
+-  FastbootSSL/src/FastbootSslDeriveKey.c
+-  FastbootSSL/src/FastbootSslCipher.c
+-  FastbootSSL/src/FastbootSslCryptoExData.c
+-  FastbootSSL/src/FastbootSslRefcount_lock.c
+-  FastbootSSL/src/FastbootSslStack.c
+-  FastbootSSL/src/FastbootSslBio.c
+-  FastbootSSL/src/FastbootSslBuf.c
+-  FastbootSSL/src/FastbootSslEvp.c
+-  FastbootSSL/src/FastbootSslCbs.c
+-  FastbootSSL/src/FastbootSslCbb.c
+-  FastbootSSL/src/FastbootSslPem.c
+-  FastbootSSL/src/FastbootSslEngine.c
+-  FastbootSSL/src/FastbootSslBn.c
+-  FastbootSSL/src/FastbootSslBnAdd.c
+-  FastbootSSL/src/FastbootSslBnGcd.c
+-  FastbootSSL/src/FastbootSslBnGcdExtra.c
+-  FastbootSSL/src/FastbootSslBnJacobi.c
+-  FastbootSSL/src/FastbootSslBnMontgomery.c
+-  FastbootSSL/src/FastbootSslBnMontgomeryInv.c
+-  FastbootSSL/src/FastbootSslBnRandom.c
+-  FastbootSSL/src/FastbootSslBnShift.c
+-  FastbootSSL/src/FastbootSslBnBytes.c
+-  FastbootSSL/src/FastbootSslBnCmp.c
+-  FastbootSSL/src/FastbootSslBnCtx.c
+-  FastbootSSL/src/FastbootSslBnGeneric.c
+-  FastbootSSL/src/FastbootSslBnConvert.c
+-  FastbootSSL/src/FastbootSslBnMul.c
+-  FastbootSSL/src/FastbootSslBnDiv.c
+-  FastbootSSL/src/FastbootSslBnDivExtra.c
+-  FastbootSSL/src/FastbootSslBnExponentiation.c
+-  FastbootSSL/src/FastbootSslBnAsn1.c
+-  FastbootSSL/src/FastbootSslRsa.c
+-  FastbootSSL/src/FastbootSslRsaBlinding.c
+-  FastbootSSL/src/FastbootSslPRsa.c
+-  FastbootSSL/src/FastbootSslRsaImpl.c
+-  FastbootSSL/src/FastbootSslRsaPadding.c
+-  FastbootSSL/src/FastbootSslPkeyRsaAsn1.c
+-  FastbootSSL/src/FastbootSslRsaAsn1.c
+-  FastbootSSL/src/FastbootSslMd5.c
+-  FastbootSSL/src/FastbootSslErr.c
+-  ../OpenDice/boringssl/src/crypto/thread_none.c
+ 
+ [BuildOptions]
+-  GCC:*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_UNDEFINED)
+-  GCC:*_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_ALIGNMENT)
+-  GCC:*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
++  *_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_UNDEFINED)
++  *_*_*_CC_FLAGS = $(UBSAN_UEFI_GCC_FLAG_ALIGNMENT)
++  *_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
+ 
+ [Packages]
+   EmbeddedPkg/EmbeddedPkg.dec
+   MdePkg/MdePkg.dec
+   MdeModulePkg/MdeModulePkg.dec
+   QcomModulePkg/QcomModulePkg.dec
++  AndromedaPkg/AndromedaPkg.dec
+ 
+ [LibraryClasses]
+   UefiApplicationEntryPoint
+@@ -182,3 +139,4 @@
+   gQcomTokenSpaceGuid.EnableBatteryVoltageCheck
+   gQcomTokenSpaceGuid.EnableMultiThreadFlash
+   gQcomTokenSpaceGuid.EnableDisplayMenu
++  gAndromedaPkgTokenSpaceGuid.PcdABLProduct
+--- a/QcomModulePkg/Library/FastbootLib/FastbootMain.c
++++ b/QcomModulePkg/Library/FastbootLib/FastbootMain.c
+@@ -165,10 +165,10 @@
    EFI_STATUS Status;
    EFI_USB_BUS_SPEED UsbMaxSupportSpeed;
    UINTN UsbSpeedDataSize;
@@ -3613,7 +4422,7 @@ index e06cf3bc..30e47ce5
    EFI_EVENT UsbConfigEvt;
    EFI_GUID UsbDeviceProtolGuid = {
        0xd9d9ce48,
-@@ -144,34 +144,40 @@ STATIC EFI_STATUS FastbootUsbDeviceStart (VOID)
+@@ -181,34 +181,40 @@
        0x4e44,
        {0x8c, 0x78, 0x9c, 0x9e, 0x5b, 0x53, 0xd, 0x36}};
  
@@ -3669,7 +4478,7 @@ index e06cf3bc..30e47ce5
    UsbSpeedDataSize = sizeof (UsbMaxSupportSpeed);
    Status = gRT->GetVariable ((CHAR16 *)L"UsbfnMaxSpeed",
                               &gQcomTokenSpaceGuid,
-@@ -219,7 +225,7 @@ STATIC EFI_STATUS FastbootUsbDeviceStart (VOID)
+@@ -256,7 +262,7 @@
      return EFI_OUT_OF_RESOURCES;
    }
  
@@ -3678,7 +4487,7 @@ index e06cf3bc..30e47ce5
  
    return Status;
  }
-@@ -318,11 +324,13 @@ EFI_STATUS HandleUsbEvents (VOID)
+@@ -357,11 +363,13 @@
    if (UsbDeviceEventDeviceStateChange == Msg) {
      if (UsbDeviceStateConnected == Payload.DeviceState) {
        DEBUG ((EFI_D_VERBOSE, "Fastboot Device connected\n"));
@@ -3693,7 +4502,7 @@ index e06cf3bc..30e47ce5
      }
    } else if (UsbDeviceEventTransferNotification == Msg) {
      /* Check if the transfer notification is on the Bulk EP and process it*/
-@@ -357,42 +365,56 @@ EFI_STATUS HandleUsbEvents (VOID)
+@@ -396,42 +404,57 @@
  EFI_STATUS FastbootInitialize (VOID)
  {
    EFI_STATUS Status = EFI_SUCCESS;
@@ -3707,6 +4516,7 @@ index e06cf3bc..30e47ce5
 -  /* Start the USB device enumeration */
 +  /* Always show the Fastboot UI banner & start keypad detection BEFORE USB init. */
 +  DisplayFastbootMenu ();
++  StoreRootDeviceType ();
 +
 +  /* Attempt USB device enumeration (non-fatal if USB is not ready yet). */
    Status = FastbootUsbDeviceStart ();
@@ -3720,7 +4530,7 @@ index e06cf3bc..30e47ce5
    }
  
 -  DisplayFastbootMenu ();
--
+-  StoreRootDeviceType ();
 -  /* Wait for USB events in tight loop */
 +  /* Wait for USB & keypad menu events */
    while (1) {
@@ -3772,30 +4582,26 @@ index e06cf3bc..30e47ce5
 +
 +  return EFI_SUCCESS;
  }
-diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c b/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
-old mode 100644
-new mode 100755
-index 84db2fa7..213fbe20
---- a/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
-+++ b/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
-@@ -30,8 +30,8 @@
+--- a/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
++++ b/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
+@@ -30,7 +30,7 @@
  #include "FastbootCmds.h"
  #include <Library/Board.h>
  
--#define FAST_BOOT_VENDOR 0x045E
--#define FAST_BOOT_IDPRODUCT 0x0C2F
+-#define FAST_BOOT_VENDOR 0x18d1
 +#define FAST_BOOT_VENDOR 0x18D1
-+#define FAST_BOOT_IDPRODUCT 0xD00D
+ #define FAST_BOOT_IDPRODUCT 0xD00D
  #define MAX_DESC_LEN 62
  #define UUID_STR_LEN 36
- 
-@@ -289,34 +289,27 @@ BuildDefaultDescriptors (OUT USB_DEVICE_DESCRIPTOR **DevDesc,
+@@ -289,36 +289,29 @@
    UINT8 NumCfg = 0;
    CHAR8 Str_UUID[UUID_STR_LEN];
    UINT32 i;
 +  UINT32 SerialLen;
 +  UINT32 MaxSerialChars;
    EFI_STATUS Status;
+   VOID **TempDescs;
+   VOID **TempSSDescs;
  
 +  ZeroMem (Str_UUID, sizeof (Str_UUID));
    Status = BoardSerialNum (Str_UUID, sizeof (Str_UUID));
@@ -3837,3 +4643,419 @@ index 84db2fa7..213fbe20
      StrSerialDescriptor[i * 2 + 2] = Str_UUID[i];
      StrSerialDescriptor[i * 2 + 3] = 0;
    }
+--- a/QcomModulePkg/Library/StackCanary/StackCanary.inf
++++ b/QcomModulePkg/Library/StackCanary/StackCanary.inf
+@@ -40,14 +40,14 @@
+ 	StackCanary.c
+ 
+ [BuildOptions]
+-	GCC:*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
++	*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
+ 
+ [BuildOptions.AARCH64]
+-	GCC:*_*_*_CC_FLAGS = -fno-stack-protector
+-	GCC:*_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
++	*_*_*_CC_FLAGS = -fno-stack-protector
++	*_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
+ 
+ [BuildOptions.ARM]
+-	GCC:*_*_*_CC_FLAGS = -fno-stack-protector
++	*_*_*_CC_FLAGS = -fno-stack-protector
+ 
+ [Packages]
+ 	MdePkg/MdePkg.dec
+@@ -58,7 +58,7 @@
+ 	DebugPrintErrorLevelLib
+ 
+ [Guids]
+-        gEfiRNGAlgRawGuid
++	gEfiRNGAlgRawGuid
+ 
+ [Protocols]
+ 	gQcomRngProtocolGuid
+--- a/QcomModulePkg/Library/UbsanLib/UbsanLib.c
++++ b/QcomModulePkg/Library/UbsanLib/UbsanLib.c
+@@ -26,45 +26,8 @@
+  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+ 
+-/*
+- * Changes from Qualcomm Innovation Center are provided under the following license:
+- *
+- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+- *
+- *  Redistribution and use in source and binary forms, with or without
+- *  modification, are permitted (subject to the limitations in the
+- *  disclaimer below) provided that the following conditions are met:
+- *
+- *      * Redistributions of source code must retain the above copyright
+- *        notice, this list of conditions and the following disclaimer.
+- *
+- *      * Redistributions in binary form must reproduce the above
+- *        copyright notice, this list of conditions and the following
+- *        disclaimer in the documentation and/or other materials provided
+- *        with the distribution.
+- *
+- *      * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+- *        contributors may be used to endorse or promote products derived
+- *        from this software without specific prior written permission.
+- *
+- *  NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+- *  GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+- *  HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+- *   WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+- *  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+- *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+- *  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+- *  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+- *  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+- *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+- *  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+- *  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+- *  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+- */
+-
+ #include <Uefi.h>
+ #include <Library/DebugLib.h>
+-#include <Library/Debug.h>
+ #include <Library/PrintLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
+ 
+@@ -266,7 +229,7 @@
+ HandleOutOfBounds (struct OutOfBounds *data, UINT32 Index)
+ {
+   CHAR8 index_str[STR_LENGTH];
+-  AsciiValueToString (index_str, LEFT_JUSTIFY, Index, sizeof (index_str) - 1);
++  AsciiValueToStringS (index_str, LEFT_JUSTIFY, Index, sizeof (index_str) - 1, STR_LENGTH);
+   DEBUG ((EFI_D_INFO, "index %a out of bounds for type %a\n", index_str,
+           data->ArrayType->TypeName));
+ }
+@@ -290,8 +253,8 @@
+ 
+   BOOLEAN IsSigned = IsSignedInteger (type);
+ 
+-  AsciiValueToString (lhs_val_str, LEFT_JUSTIFY, lhs, sizeof (lhs_val_str) - 1);
+-  AsciiValueToString (rhs_val_str, LEFT_JUSTIFY, rhs, sizeof (rhs_val_str) - 1);
++  AsciiValueToStringS (lhs_val_str, LEFT_JUSTIFY, lhs, sizeof (lhs_val_str) - 1, STR_LENGTH);
++  AsciiValueToStringS (rhs_val_str, LEFT_JUSTIFY, rhs, sizeof (rhs_val_str) - 1, STR_LENGTH);
+ 
+   DEBUG ((EFI_D_ERROR,
+           "%a integer overflow, %a %a %a can't be represented by type %a\n",
+@@ -337,8 +300,8 @@
+ HandleNegateOverflow (struct OverflowData *data, UINT32 oldval)
+ {
+   CHAR8 old_val_str[STR_LENGTH];
+-  AsciiValueToString (old_val_str, LEFT_JUSTIFY, oldval,
+-                      sizeof (old_val_str) - 1);
++  AsciiValueToStringS (old_val_str, LEFT_JUSTIFY, oldval,
++                      sizeof (old_val_str) - 1, STR_LENGTH);
+ 
+   if (IsSignedInteger (data->Type)) {
+     DEBUG ((EFI_D_INFO, "negation of %a can't be represented in type %a,"
+@@ -394,8 +357,8 @@
+     UbsanBegin (&Data->Loc);
+   }
+ 
+-  AsciiValueToString (from_type_str, LEFT_JUSTIFY, From,
+-                      sizeof (from_type_str) - 1);
++  AsciiValueToStringS (from_type_str, LEFT_JUSTIFY, From,
++                      sizeof (from_type_str) - 1, STR_LENGTH);
+ 
+   DEBUG ((EFI_D_INFO, "value %a '%a' is outside the range of representable "
+                       "values of type '%a'\n",
+@@ -444,7 +407,7 @@
+ HandleVlaBoundNotPositive (struct VLABoundData *data, UINT32 Bound)
+ {
+   CHAR8 bound_str[STR_LENGTH];
+-  AsciiValueToString (bound_str, LEFT_JUSTIFY, Bound, sizeof (bound_str) - 1);
++  AsciiValueToStringS (bound_str, LEFT_JUSTIFY, Bound, sizeof (bound_str) - 1, STR_LENGTH);
+   DEBUG ((EFI_D_INFO, "variable length array bound evaluates to"
+                       "non-positive value %a\n",
+           bound_str));
+@@ -462,7 +425,7 @@
+ HandleLoadInvalidValue (struct InvalidValueData *data, UINT32 val)
+ {
+   CHAR8 val_str[STR_LENGTH];
+-  AsciiValueToString (val_str, LEFT_JUSTIFY, val, sizeof (val_str) - 1);
++  AsciiValueToStringS (val_str, LEFT_JUSTIFY, val, sizeof (val_str) - 1, STR_LENGTH);
+   DEBUG ((EFI_D_INFO,
+           "load of value %a, which is not a valid value for type %a\n", val_str,
+           data->Type->TypeName));
+--- a/QcomModulePkg/Library/UbsanLib/UbsanLib.inf
++++ b/QcomModulePkg/Library/UbsanLib/UbsanLib.inf
+@@ -24,7 +24,7 @@
+   UbsanLib.c
+ 
+ [BuildOptions]
+-  GCC:*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
++  *_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
+ 
+ [Packages]
+   QcomModulePkg/QcomModulePkg.dec
+@@ -41,4 +41,3 @@
+ 
+ [Depex]
+   TRUE
+-
+--- a/QcomModulePkg/Library/avb/AvbLib.inf
++++ b/QcomModulePkg/Library/avb/AvbLib.inf
+@@ -1,5 +1,5 @@
+ #/*
+-# * Copyright (c) 2017-2018, 2020-2021 The Linux Foundation. All rights reserved.
++# * Copyright (c) 2017-2018, 2020, The Linux Foundation. All rights reserved.
+ # *
+ # * Redistribution and use in source and binary forms, with or without
+ # * modification, are permitted provided that the following conditions are
+@@ -27,11 +27,6 @@
+ # * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #*/
+ 
+-#/*
+-# * Changes from Qualcomm Innovation Center, Inc. are provided under the following license:
+-# * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+-# * SPDX-License-Identifier: BSD-3-Clause-Clear
+-#*/
+ 
+ [Defines]
+ 	INF_VERSION                    = 0x00010005
+@@ -42,13 +37,13 @@
+ 	LIBRARY_CLASS                  = AvbLib
+ 
+ [BuildOptions]
+-  GCC:*_*_*_CC_FLAGS = -DAVB_COMPILATION -DAVB_ENABLE_DEBUG
+-  GCC:*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
++  *_*_*_CC_FLAGS = -DAVB_COMPILATION -DAVB_ENABLE_DEBUG
++  *_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
+ 
+ [BuildOptions.AARCH64]
+-  GCC:*_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
+-  GCC:*_*_*_CC_FLAGS = $(PVMFW_BCC_ENABLED)
+-  GCC:*_*_*_CC_FLAGS = $(PVMFW_USE_DUMMY_BCC)
++  *_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
++  *_*_*_CC_FLAGS = $(PVMFW_BCC_ENABLED)
++  *_*_*_CC_FLAGS = $(PVMFW_USE_DUMMY_BCC)
+ 
+ [Sources]
+    libavb/avb_chain_partition_descriptor.c
+@@ -73,7 +68,6 @@
+    VerifiedBoot.c
+    KeymasterClient.c
+    Hash2Client.c
+-   AvbPopulateBccParams.c
+ 
+ [Packages]
+ 	ArmPkg/ArmPkg.dec
+@@ -116,4 +110,3 @@
+ 
+ [Depex]
+ 	TRUE
+-
+--- a/QcomModulePkg/Library/avb/VerifiedBoot.c
++++ b/QcomModulePkg/Library/avb/VerifiedBoot.c
+@@ -219,7 +219,7 @@
+     Status = EFI_OUT_OF_RESOURCES;
+     goto out;
+   }
+-  UnicodeStrToAsciiStr (Pname, AsciiPname);
++  UnicodeStrToAsciiStrS (Pname, AsciiPname, MAX_GPT_NAME_SIZE);
+ 
+   AvbStatus = Ops->get_size_of_partition (Ops,
+                                           AsciiPname,
+@@ -345,7 +345,7 @@
+ 
+   /* Flow ahead searches for Images.Name to find "boot" so we make it as "boot"
+    * as if we loaded from the boot partition */
+-  UnicodeStrToAsciiStr (Info->Pname, Info->Images[0].Name);
++  UnicodeStrToAsciiStrS (Info->Pname, Info->Images[0].Name, StrLen (Info->Pname) + 1);
+   return Status;
+ }
+ 
+@@ -385,7 +385,7 @@
+     goto Err;
+   }
+ 
+-  UnicodeStrToAsciiStr (Pname, Info->Images[ImgIdx].Name);
++  UnicodeStrToAsciiStrS (Pname, Info->Images[ImgIdx].Name, StrLen (Pname) + 1);
+   Info-> NumLoadedImages++;
+ 
+   return EFI_SUCCESS;
+@@ -537,7 +537,7 @@
+       Status = EFI_OUT_OF_RESOURCES;
+       goto ErrImg;
+     }
+-    UnicodeStrToAsciiStr (Info->Pname, Info->Images[0].Name);
++    UnicodeStrToAsciiStrS (Info->Pname, Info->Images[0].Name, StrLen (Info->Pname) + 1);
+     Info->NumLoadedImages = 1;
+   }
+ 
+@@ -653,7 +653,7 @@
+       goto Err;
+     }
+ 
+-    UnicodeStrToAsciiStr (Pname, Info->Images[*ImgIdx].Name);
++    UnicodeStrToAsciiStrS (Pname, Info->Images[*ImgIdx].Name, StrLen (Pname) + 1);
+     ++(*ImgIdx);
+   }
+ 
+@@ -753,7 +753,7 @@
+ 
+   AsciiStrnCpyS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), "/",
+                  AsciiStrLen ("/"));
+-  UnicodeStrToAsciiStr (Info->Pname, PnameAscii);
++  UnicodeStrToAsciiStrS (Info->Pname, PnameAscii, MAX_GPT_NAME_SIZE);
+   if (Info->MultiSlotBoot) {
+     AsciiStrnCatS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), PnameAscii,
+                    AsciiStrLen (PnameAscii) - (MAX_SLOT_SUFFIX_SZ - 1));
+@@ -1410,7 +1410,7 @@
+   UserData->IsMultiSlot = Info->MultiSlotBoot;
+ 
+   if (Info->MultiSlotBoot) {
+-    UnicodeStrToAsciiStr (Info->Pname, PnameAscii);
++    UnicodeStrToAsciiStrS (Info->Pname, PnameAscii, MAX_GPT_NAME_SIZE);
+     if ((MAX_SLOT_SUFFIX_SZ + 1) > AsciiStrLen (PnameAscii)) {
+       DEBUG ((EFI_D_ERROR, "ERROR: Can not determine slot suffix\n"));
+       Status = EFI_INVALID_PARAMETER;
+--- a/QcomModulePkg/Library/avb/libavb/avb_ops.c
++++ b/QcomModulePkg/Library/avb/libavb/avb_ops.c
+@@ -111,7 +111,7 @@
+ 		return AVB_IO_RESULT_ERROR_IO;
+ 	}
+ 
+-	AsciiStrToUnicodeStr(Partition, UnicodePartition);
++	AsciiStrToUnicodeStrS(Partition, UnicodePartition, ARRAY_SIZE(UnicodePartition));
+ 
+ 	HandleFilter.RootDeviceType = NULL;
+ 	HandleFilter.PartitionLabel = NULL;
+@@ -616,7 +616,7 @@
+ 		return AVB_IO_RESULT_ERROR_IO;
+ 	}
+ 
+-	AsciiStrToUnicodeStr(PartitionName, UnicodePartition);
++	AsciiStrToUnicodeStrS(PartitionName, UnicodePartition, ARRAY_SIZE(UnicodePartition));
+ 
+ 	if (!(StrnCmp(UnicodePartition, PartEntry->PartitionName,
+ 	              StrLen(UnicodePartition)))) {
+--- a/QcomModulePkg/Library/avb/libavb/avb_sysdeps.h
++++ b/QcomModulePkg/Library/avb/libavb/avb_sysdeps.h
+@@ -40,8 +40,10 @@
+  */
+ #include <Base.h>
+ 
+-#define true ((BOOLEAN) (1 == 1))
+-#define false ((BOOLEAN) (0 == 1))
++#undef true
++#undef false
++#define true   (1 == 1)
++#define false  (1 == 0)
+ 
+ typedef BOOLEAN bool;
+ typedef UINT8 uint8_t;
+--- a/QcomModulePkg/Library/zlib/zlib.inf
++++ b/QcomModulePkg/Library/zlib/zlib.inf
+@@ -7,11 +7,11 @@
+   LIBRARY_CLASS                  = Zlib
+ 
+ [BuildOptions]
+-  GCC:*_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
++  *_*_*_CC_FLAGS = $(LLVM_ENABLE_SAFESTACK) $(LLVM_SAFESTACK_USE_PTR) $(LLVM_SAFESTACK_COLORING)
+ 
+ [BuildOptions.AARCH64]
+-  GCC:*_*_*_CC_FLAGS = -O2 -DZ_SOLO -Wno-deprecated-non-prototype
+-  GCC:*_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
++  *_*_*_CC_FLAGS = -O2 -DZ_SOLO -Wno-deprecated-non-prototype
++  *_*_*_CC_FLAGS = $(SDLLVM_COMPILE_ANALYZE) $(SDLLVM_ANALYZE_REPORT)
+ 
+ [Sources]
+   zutil.c
+--- a/QcomModulePkg/QcomModulePkg.dec
++++ b/QcomModulePkg/QcomModulePkg.dec
+@@ -52,10 +52,11 @@
+   Include/Library
+   Library
+   Library/avb/
+-  Library/aes/
+-  Library/OpenDice/open-dice/include
+-  Library/OpenDice/boringssl/include
+-  Library/OpenDice/open-dice/include/dice/config/boringssl_ed25519
++  Library/LibUfdt
++  Library/LibUfdt/include
++  Library/LibUfdt/sysdeps/include
++  MdePkg/Library/BaseFdtLib/libfdt/libfdt/
++  MdePkg/Library/BaseFdtLib/
+ 
+ [Guids.common]
+   gQcomTokenSpaceGuid =                 { 0x882f8c2b, 0x9646, 0x435f, { 0x8d, 0xe5, 0xf2, 0x08, 0xff, 0x80, 0xc1, 0xbd } }
+@@ -80,36 +81,45 @@
+   gEfiUfsRPMBGuid =                     { 0x5397474e, 0xf75d, 0x44b3, { 0x8e, 0x57, 0xd9, 0x32, 0x4f, 0xcf, 0x6f, 0xe1 } }
+   gEfiNandUserPartitionGuid =           { 0x03ef84a9, 0x60ce, 0x4371, { 0x97, 0xcf, 0x04, 0x84, 0x5a, 0x86, 0x5b, 0x79 } }
+   gEfiNvme0Guid =                       { 0xbb078666, 0xc0ad, 0x411e, { 0x98, 0x18, 0x3a, 0xc5, 0xe7, 0x68, 0x0b, 0x47 } }
+-
+   gEfiPlatPartitionTypeGuid =           { 0x543c031a, 0x4cb6, 0x4897, { 0xbf, 0xfe, 0x4b, 0x48, 0x57, 0x68, 0xa8, 0xad } }
+   gQcomKeypadDeviceGuid =               { 0xd7f58a0e, 0xbed2, 0x4b5a, { 0xbb, 0x43, 0x8a, 0xb2, 0x3d, 0xd0, 0xe2, 0xb0 } }
+   gEfiPlatformInfoGuid=                 { 0x3351baf7, 0x0820, 0x40df, { 0xb3, 0xfd, 0x4b, 0x7a, 0x3d, 0x43, 0x81, 0x88 } }
+   gEfiLogFSPartitionGuid              = { 0xBC0330EB, 0x3410, 0x4951, { 0xA6, 0x17, 0x03, 0x89, 0x8D, 0xBE, 0x33, 0x72 } }
+-  gEfiAblFvNameGuid=                    { 0x046fae99, 0xcf2e, 0x49ed, { 0xA6, 0xA8, 0xA1, 0x48, 0x8b, 0x7E, 0x80, 0xd3 } }
+-  gEfiMiscPartitionGuid =               { 0x82ACC91F, 0x357C, 0x4A68, { 0x9C, 0x8F, 0x68, 0x9E, 0x1B, 0x1A, 0x23, 0xA1 } }
+-  gEfiBootImgPartitionGuid =            { 0x20117f86, 0xe985, 0x4357, { 0xb9, 0xee, 0x37, 0x4b, 0xc1, 0xd8, 0x48, 0x7d } }
+-  gEfiRecoveryImgPartitionGuid =        { 0x9D72D4E4, 0x9958, 0x42DA, { 0xAC, 0x26, 0xBE, 0xA7, 0xA9, 0x0B, 0x04, 0x34 } }
+-  gEfiSystemPartitionGuid =             { 0x97D7B011, 0x54DA, 0x4835, { 0xB3, 0xC4, 0x91, 0x7A, 0xD6, 0xE7, 0x3D, 0x74 } }
+-  gEfiVbmetaPartitionGuid =             { 0x4b7a15d6, 0x322c, 0x42ac, { 0x81, 0x10, 0x88, 0xb7, 0xda, 0x0c, 0x5d, 0x77 } }
+-  gEfiDtboPartitionGuid =               { 0x24d0d418, 0xd31d, 0x4d8d, { 0xac, 0x2c, 0x4d, 0x43, 0x05, 0x18, 0x84, 0x50 } }
+-  gEfiDipPartitionGuid =                { 0x4114B077, 0x005D, 0x4E12, { 0xAC, 0x8C, 0xB4, 0x93, 0xBD, 0xA6, 0x84, 0xFB } }
+-  gEfiMdtpPartitionGuid =               { 0x3878408A, 0xE263, 0x4B67, { 0xB8, 0x78, 0x63, 0x40, 0xB3, 0x5B, 0x11, 0xE3 } }
+-  gBlockIoRefreshGuid =                 { 0xb1eb3d10, 0x9d67, 0x40ca, { 0x95, 0x59, 0xf1, 0x48, 0x8b, 0x1b, 0x2d, 0xdb } }
+-  gEfiRNGAlgRawGuid =                   { 0xe43176d7, 0xb6e8, 0x4827, { 0xb7, 0x84, 0x7f, 0xfd, 0xc4, 0xb6, 0x85, 0x61 } }
++  gEfiBootImgPartitionGuid            = { 0x07A28114, 0x521F, 0x4A2B, { 0x92, 0xD2, 0x15, 0x14, 0xAA, 0xF5, 0x44, 0x16 } }
++  gEfiRecoveryImgPartitionGuid        = { 0x36697139, 0x71E8, 0x45A0, { 0xAF, 0x15, 0x41, 0x36, 0x83, 0xD8, 0xAA, 0xBB } }
++  gEfiDtboPartitionGuid               = { 0x16F27F9E, 0x0C8E, 0x43E3, { 0xAC, 0xED, 0xF8, 0x90, 0x05, 0x56, 0xC6, 0xF3 } }
++  gEfiVbmetaPartitionGuid             = { 0xFE354614, 0x77DE, 0x4230, { 0xB9, 0x85, 0x51, 0xC2, 0x6F, 0xD5, 0xAC, 0x74 } }
++  gEfiMiscPartitionGuid               = { 0x82ACC91F, 0x357C, 0x4A68, { 0x9C, 0x8F, 0x68, 0x9E, 0x1B, 0x1A, 0x23, 0xA1 } }
++  gEfiDdrDebugImagePartitionGuid      = { 0x43511859, 0xC07B, 0x4EE8, { 0x95, 0x9E, 0xDD, 0x83, 0xDD, 0xE6, 0x4B, 0xA2 } }
++  gEfiSystemPartitionGuid             = { 0x97D7B011, 0x54DA, 0x4835, { 0xB3, 0xC4, 0x91, 0x7A, 0xD6, 0xE7, 0x3D, 0x74 } }
++  gEfiMdtpPartitionGuid               = { 0x3878408A, 0xE263, 0x4B67, { 0xB8, 0x78, 0x63, 0x40, 0xB3, 0x5B, 0x11, 0xE3 } }
++  gEfiDipPartitionGuid                = { 0x4114B077, 0x005D, 0x4E12, { 0xAC, 0x8C, 0xB4, 0x93, 0xBD, 0xA6, 0x84, 0xFB } }
++  gEfiAblFvNameGuid                   = { 0x046fae99, 0xcf2e, 0x49ed, { 0xA6, 0xA8, 0xA1, 0x48, 0x8b, 0x7E, 0x80, 0xd3 } }
++  gBlockIoRefreshGuid                 = { 0x8C7D2951, 0x1B2B, 0x4348, { 0xB0, 0x44, 0xD7, 0xAD, 0x93, 0x8B, 0xA1, 0xE5 } }
++  gEfiRNGAlgRawGuid                   = { 0xBA9BB06F, 0xF1C9, 0x4164, { 0xAE, 0x17, 0xFE, 0xB3, 0x0A, 0x24, 0xB6, 0x54 } }
+ 
+-[Protocols]
+-  # SCM
+-  gQcomScmProtocolGuid =                { 0x77ed108d, 0x8524, 0x4b8b, { 0x9d, 0x2e, 0x34, 0x98, 0x7a, 0xec, 0xb9, 0xc1 } }
+-  # PlatformInfo
++  # This is the GUID for EFI_PLATFORMINFO_PROTOCOL_GUID.
++  # It must match the value defined in Protocol/EFIPlatformInfo.h
++  gEfiPlatformInfoProtocolGuid        = { 0x07E9DF33, 0xD143, 0x483C, { 0xBD, 0xD7, 0xE3, 0xD7, 0xD7, 0x82, 0x34, 0x0F } }
++
++[Protocols.common]
++  gEfiSimpleTextInputExProtocolGuid =   { 0xdd9e7534, 0x7762, 0x4698, { 0x8c, 0x14, 0xf5, 0x85, 0x17, 0xa6, 0x25, 0xaa } }
++  gEfiSimpleTextInProtocolGuid =        { 0x387477c1, 0x69c7, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
++  gEfiSimpleTextOutProtocolGuid =       { 0x387477c2, 0x69c7, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
++  gEfiBlockIoProtocolGuid =             { 0x964e5b21, 0x6459, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
++  gEfiLoadedImageProtocolGuid =         { 0x5B1B31A1, 0x9562, 0x11d2, { 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } }
++  gEfiDevicePathToTextProtocolGuid =    { 0x0379be4e, 0xd706, 0x437d, { 0xb0, 0x37, 0xed, 0xb8, 0x2f, 0xb7, 0x72, 0xa4 } }
++  gEfiDevicePathProtocolGuid =          { 0x09576e91, 0x6d3f, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
++  gEfiDevicePathFromTextProtocolGuid =  { 0x05c99a21, 0xc70f, 0x4ad2, { 0x8a, 0x5f, 0x35, 0xdf, 0x33, 0x43, 0xf5, 0x1e } }
++  gEfiSimpleFileSystemProtocolGuid =    { 0x964e5b22, 0x6459, 0x11d2, { 0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
++  gEfiLoadFileProtocolGuid =            { 0x56EC3091, 0x954C, 0x11d2, { 0x8E, 0x3F, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B } }
++  gEfiDiskIoProtocolGuid =              { 0xCE345171, 0xBA0B, 0x11d2, { 0x8e, 0x4F, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b } }
++  gEfiUsbIoProtocolGuid =               { 0x2B2F68D6, 0x0CD2, 0x44cf, { 0x8E, 0x8B, 0xBB, 0xA2, 0x0B, 0x1B, 0x5B, 0x75 } }
+   gEfiPlatformInfoProtocolGuid =        { 0x157a5c45, 0x21b2, 0x43c5, { 0xba, 0x7c, 0x82, 0x2f, 0xee, 0x5f, 0xe5, 0x99 } }
+-  # Sdcc Card Info
+   gEfiMemCardInfoProtocolGuid =        { 0x85c1f7d2, 0xbce6, 0x4f31, { 0x8f, 0x4d, 0xd3, 0x7e, 0x03, 0xd0, 0x5e, 0xaa } }
+-  # USB Function
+   gEfiUsbfnIoProtocolGuid =             { 0x32d2963a, 0xfe5d, 0x4f30, { 0xb6, 0x33, 0x6e, 0x5d, 0xc5, 0x58,  0x3, 0xcc } }
+-  # ChipInfo
+   gEfiChipInfoProtocolGuid =            { 0xb0760469, 0x970c, 0x487a, { 0xa4, 0xb5, 0x28, 0xdb, 0x7b, 0x45, 0xce, 0xf1 } }
+   gEfiPartitionRecordGuid =             { 0xfe2555be, 0xd716, 0x4686, { 0xb9, 0xd0, 0x79, 0xdb, 0x59, 0x21, 0xb7, 0x0d } }
+-  # PMIC VERSION
+   gQcomPmicVersionProtocolGuid =        { 0x4684800a, 0x2755, 0x4edc, { 0xb4, 0x43, 0x7f, 0x8c, 0xeb, 0x32, 0x39, 0xd3 } }
+   # Guid for Fastboot
+   gEfiUsbDeviceProtocolGuid =           { 0xd9d9ce48, 0x44b8, 0x4f49, { 0x8e, 0x3e, 0x2a, 0x3b, 0x92, 0x7d, 0xc6, 0xc1 } }
+@@ -133,6 +143,7 @@
+   gEfiSPSSProtocolGuid =            { 0xa322ff2c, 0x6d1a, 0x44de, { 0xa4, 0x70, 0xc0, 0xa8, 0x9e, 0x48, 0xc2, 0xe6 } }
+   # Scm mode switch Protocol
+   gQcomScmModeSwithProtocolGuid =       { 0xf57f73ed, 0x0afc, 0x4723, { 0x93, 0x74, 0x2c, 0xeb, 0xc0, 0x19, 0x8e, 0xf9 } }
++  gQcomScmProtocolGuid =                { 0x77ed108d, 0x8524, 0x4b8b, { 0x9d, 0x2e, 0x34, 0x98, 0x7a, 0xec, 0xb9, 0xc1 } }
+   # Qseecom Protocol
+   gQcomQseecomProtocolGuid =            { 0xa74862ce, 0x680f, 0x4fe1, { 0xa3, 0x11, 0xdf, 0x41, 0xf4, 0x3, 0x3, 0x91 } }
+   # Mdtp Protocol

@@ -502,13 +502,13 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             assert old_s not in ll_pe, (
                 f"{img_path.name}: LinuxLoader still contains legacy variable {old_s!r}"
             )
-        assert (b"metadata\x00" + b"\x00" * 23 + b"partition-size:") not in ll_pe, (
+        assert (b"metadata\x00" + b"\x00" * 27 + b"partition-size:") not in ll_pe, (
             f"{img_path.name}: LinuxLoader part_info[] still hardcodes metadata (should report raw)"
         )
         for p_entry in [
-            b"system\x00" + b"\x00" * 25 + b"partition-size:",
-            b"userdata\x00" + b"\x00" * 23 + b"partition-size:",
-            b"cache\x00" + b"\x00" * 26 + b"partition-size:",
+            b"system\x00" + b"\x00" * 29 + b"partition-size:",
+            b"userdata\x00" + b"\x00" * 27 + b"partition-size:",
+            b"cache\x00" + b"\x00" * 30 + b"partition-size:",
         ]:
             assert p_entry in ll_pe, (
                 f"{img_path.name}: LinuxLoader part_info[] missing {p_entry[:8]!r}"
@@ -552,6 +552,16 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing MU_RING_LOG logfs persistence symbol {s!r}"
+            )
+
+        for s in [
+            b"init_boot\x00",
+            "init_boot".encode("utf-16le"),
+            b"Failed to load Bootconfig",
+            b"DTBO size is too big: 0x%x\n",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing CLO v4/init_boot/bootconfig/DTBO baseline symbol {s!r}"
             )
 
         mem_checks = {

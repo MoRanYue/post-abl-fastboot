@@ -38,10 +38,17 @@ set -u
 echo "Using python: $(which python3) ($(python3 --version))"
 echo "Using pip: $(which pip)"
 
-# 3. Clone Project-Aloha/mu_aloha_platforms
+# 3. Clone Project-Aloha/mu_aloha_platforms & CodeLinaro ABL baseline
 cd "${WORK}"
 if [ ! -d "${WORK}/mu_aloha_platforms/.git" ]; then
   git clone --depth 1 https://github.com/Project-Aloha/mu_aloha_platforms.git
+fi
+
+CLO_ABL_TAG="${CLO_ABL_TAG:-KERNEL.PLATFORM.4.0.r1-15000-kernel.0}"
+if [ ! -d "${WORK}/clo_abl_edk2/QcomModulePkg" ]; then
+  rm -rf "${WORK}/clo_abl_edk2"
+  GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "${CLO_ABL_TAG}" \
+    https://git.codelinaro.org/clo/la/abl/tianocore/edk2.git "${WORK}/clo_abl_edk2"
 fi
 
 cd "${WORK}/mu_aloha_platforms"

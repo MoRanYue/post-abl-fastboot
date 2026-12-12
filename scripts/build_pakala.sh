@@ -8,6 +8,8 @@ MU_DIR="${WORK_DIR}/mu_aloha_platforms"
 OUT_DIR="${REPO_WIN}/output"
 LOG_DIR="${REPO_WIN}/scripts"
 CLEAN_BUILD="${CLEAN_BUILD:-1}"
+CLO_ABL_TAG="${CLO_ABL_TAG:-KERNEL.PLATFORM.4.0.r1-15000-kernel.0}"
+CLO_DIR="${WORK_DIR}/clo_abl_edk2"
 
 mkdir -p "${WORK_DIR}/.nuget/packages" "${OUT_DIR}"
 export TMPDIR="${TMPDIR:-/tmp}"
@@ -20,7 +22,20 @@ export CLANGPDB_BIN="/usr/lib/llvm-14/bin/"
 # shellcheck disable=SC1091
 source "${WORK_DIR}/venv/bin/activate"
 
+if [ ! -d "${CLO_DIR}/QcomModulePkg" ]; then
+    echo "[0/6] Cloning CLO ABL baseline (${CLO_ABL_TAG}) into ${CLO_DIR}..."
+    rm -rf "${CLO_DIR}"
+    GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "${CLO_ABL_TAG}" \
+        https://git.codelinaro.org/clo/la/abl/tianocore/edk2.git "${CLO_DIR}"
+fi
+
 cd "${MU_DIR}"
+
+if [ ! -d "${WORK_DIR}/mu_libufdt" ]; then
+    echo "[0/6] Caching mu_aloha_platforms LibUfdt..."
+    git checkout HEAD -- Platforms/QcomModulePkg/Library/LibUfdt
+    cp -a Platforms/QcomModulePkg/Library/LibUfdt "${WORK_DIR}/mu_libufdt"
+fi
 
 NEED_CLEAN=0
 if [ "${CLEAN_BUILD}" -eq 1 ] || \
@@ -30,15 +45,57 @@ if [ "${CLEAN_BUILD}" -eq 1 ] || \
     NEED_CLEAN=1
 fi
 
+NEED_QCOM_SYNC=0
+if [ "${NEED_CLEAN}" -eq 1 ] || \
+   [ ! -f "Platforms/QcomModulePkg/.clo_tag" ] || \
+   [ "$(cat Platforms/QcomModulePkg/.clo_tag)" != "${CLO_ABL_TAG}" ]; then
+    NEED_QCOM_SYNC=1
+fi
+
+sync_qcom_clo_baseline() {
+    echo "      Replacing Platforms/QcomModulePkg with CLO ${CLO_ABL_TAG} baseline..."
+    rm -rf Platforms/QcomModulePkg
+    mkdir -p Platforms/QcomModulePkg
+    if command -v rsync >/dev/null 2>&1; then
+        rsync -a \
+            --exclude='Library/OpenDice' \
+            --exclude='Library/aes' \
+            --exclude='Library/lz4' \
+            --exclude='Library/FastbootLib/FastbootSSL' \
+            --exclude='Application/LinuxLoader/hibernation' \
+            --exclude='build.config.*' \
+            "${CLO_DIR}/QcomModulePkg/" Platforms/QcomModulePkg/
+    else
+        cp -a "${CLO_DIR}/QcomModulePkg/." Platforms/QcomModulePkg/
+        rm -rf Platforms/QcomModulePkg/Library/OpenDice \
+               Platforms/QcomModulePkg/Library/aes \
+               Platforms/QcomModulePkg/Library/lz4 \
+               Platforms/QcomModulePkg/Library/FastbootLib/FastbootSSL \
+               Platforms/QcomModulePkg/Application/LinuxLoader/hibernation \
+               Platforms/QcomModulePkg/build.config.*
+    fi
+    rm -rf Platforms/QcomModulePkg/Library/LibUfdt
+    cp -a "${WORK_DIR}/mu_libufdt" Platforms/QcomModulePkg/Library/LibUfdt
+    printf '%s\n' "${CLO_ABL_TAG}" > Platforms/QcomModulePkg/.clo_tag
+}
+
 if [ "${NEED_CLEAN}" -eq 1 ]; then
-    echo "[1/6] Clean sync: Silicon/QC/Sm8750, PakalaPkg, Build/PakalaPkg, and src_overlay..."
+    echo "[1/6] Clean sync: Silicon/QC/Sm8750, PakalaPkg, QcomModulePkg (${CLO_ABL_TAG}), Build/PakalaPkg, and src_overlay..."
     rm -rf Silicon/QC/Sm8750/QcomPkg Platforms/PakalaPkg Build/PakalaPkg
     mkdir -p Silicon/QC/Sm8750
     cp -a Silicon/QC/Sm8850/QcomPkg Silicon/QC/Sm8750/QcomPkg
-    cp -a "${REPO_WIN}/src_overlay/." .
-    rm -rf "${MU_DIR}/patches"
+    sync_qcom_clo_baseline
+    if command -v rsync >/dev/null 2>&1; then
+        rsync -a --exclude=patches "${REPO_WIN}/src_overlay/." .
+    else
+        cp -a "${REPO_WIN}/src_overlay/." .
+        rm -rf "${MU_DIR}/patches"
+    fi
 else
     echo "[1/6] Incremental sync: updating changed files from src_overlay (keeping Build/PakalaPkg)..."
+    if [ "${NEED_QCOM_SYNC}" -eq 1 ]; then
+        sync_qcom_clo_baseline
+    fi
     if command -v rsync >/dev/null 2>&1; then
         rsync -a --exclude=patches "${REPO_WIN}/src_overlay/." .
     else
@@ -47,9 +104,22 @@ else
     fi
 fi
 
-echo "[2/6] Exporting QcomModulePkg patch..."
+echo "[2/6] Exporting QcomModulePkg patch (delta vs CLO ${CLO_ABL_TAG})..."
 mkdir -p "${REPO_WIN}/src_overlay/patches"
-git diff Platforms/QcomModulePkg > "${REPO_WIN}/src_overlay/patches/qcom_fastboot_esp_menu.patch" || true
+PATCH_TMP="$(mktemp)"
+: > "${PATCH_TMP}"
+if [ -d "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg" ]; then
+    while IFS= read -r rel; do
+        clo_f="${CLO_DIR}/QcomModulePkg/${rel}"
+        cur_f="Platforms/QcomModulePkg/${rel}"
+        if [ -f "${clo_f}" ]; then
+            diff -u --label "a/QcomModulePkg/${rel}" --label "b/QcomModulePkg/${rel}" "${clo_f}" "${cur_f}" >> "${PATCH_TMP}" || [ $? -eq 1 ]
+        else
+            diff -u --label "a/QcomModulePkg/${rel}" --label "b/QcomModulePkg/${rel}" /dev/null "${cur_f}" >> "${PATCH_TMP}" || [ $? -eq 1 ]
+        fi
+    done < <(cd "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg" && find . -type f | sed 's|^\./||' | sort)
+fi
+mv -f "${PATCH_TMP}" "${REPO_WIN}/src_overlay/patches/qcom_fastboot_esp_menu.patch"
 
 echo "[3/6] Initializing required submodules..."
 SUBMODS=(

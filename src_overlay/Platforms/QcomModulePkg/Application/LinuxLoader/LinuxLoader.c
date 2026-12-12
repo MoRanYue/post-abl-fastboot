@@ -30,18 +30,48 @@
  *
  */
 
+/*
+ *  Changes from Qualcomm Innovation Center are provided under the following license:
+ *
+ *  Copyright (c) 2022 - 2025 Qualcomm Innovation Center, Inc. All rights
+ *  reserved.
+ *
+ *  Redistribution and use in source and binary forms, with or without
+ *  modification, are permitted (subject to the limitations in the
+ *  disclaimer below) provided that the following conditions are met:
+ *
+ *      * Redistributions of source code must retain the above copyright
+ *        notice, this list of conditions and the following disclaimer.
+ *
+ *      * Redistributions in binary form must reproduce the above
+ *        copyright notice, this list of conditions and the following
+ *        disclaimer in the documentation and/or other materials provided
+ *        with the distribution.
+ *
+ *      * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+ *        contributors may be used to endorse or promote products derived
+ *        from this software without specific prior written permission.
+ *
+ *  NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+ *  GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+ *  HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+ *  WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ *  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ *  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ *  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+ *  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+ *  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ *  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+ *  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
 #include "AutoGen.h"
 #include "BootLinux.h"
 #include "BootStats.h"
 #include "KeyPad.h"
 #include "LinuxLoaderLib.h"
-#include <Protocol/DiskIo.h>
-#include <Protocol/EFIDisplayUtils.h>
-#include <Protocol/BlockIo.h>
-#include <Protocol/SimpleFileSystem.h>
-#include <Library/DevicePathLib.h>
-#include <Library/FastbootMenu.h>
-#include <Library/UefiLib.h>
 #include <FastbootLib/FastbootMain.h>
 #include <Library/DeviceInfo.h>
 #include <Library/DrawUI.h>
@@ -52,14 +82,30 @@
 #include "Library/ThreadStack.h"
 #include <Library/HypervisorMvCalls.h>
 #include <Library/UpdateCmdLine.h>
+#include <Protocol/EFICardInfo.h>
+#include <Protocol/BlockIo.h>
+#include <Protocol/SimpleFileSystem.h>
+#include <Library/DevicePathLib.h>
+#include <Library/FastbootMenu.h>
+#include <Library/UefiLib.h>
 
 #define MAX_APP_STR_LEN 64
 #define MAX_NUM_FS 10
 #define DEFAULT_STACK_CHK_GUARD 0xc0c0c0c0
 
+#if HIBERNATION_SUPPORT_NO_AES
+VOID BootIntoHibernationImage (BootInfo *Info,
+                               BOOLEAN *SetRotAndBootStateAndVBH);
+#endif
+
+#ifndef USE_DUMMY_BCC
+BccParams_t BccParamsRecvdFromAVB = {{0}};
+#endif
 STATIC BOOLEAN BootReasonAlarm = FALSE;
 STATIC BOOLEAN BootIntoFastboot = FALSE;
 STATIC BOOLEAN BootIntoRecovery = FALSE;
+UINT64 FlashlessBootImageAddr = 0;
+STATIC UINT32 BootDeviceType = EFI_MAX_FLASH_TYPE;
 
 // This function is used to Deactivate MDTP by entering recovery UI
 STATIC EFI_STATUS MdtpDisable (VOID)
@@ -111,54 +157,54 @@ GetRebootReason (UINT32 *ResetReason)
 
 BOOLEAN IsABRetryCountUpdateRequired (VOID)
 {
-  BOOLEAN BatteryStatus;
+ BOOLEAN BatteryStatus;
 
-  /* Check power off charging */
-  TargetPauseForBatteryCharge (&BatteryStatus);
+ /* Check power off charging */
+ TargetPauseForBatteryCharge (&BatteryStatus);
 
-  /* Do not decrement bootable retry count in below states:
-     * fastboot, fastbootd, charger, recovery
-     */
-  if ((BatteryStatus &&
-       IsChargingScreenEnable ()) ||
-       BootIntoFastboot ||
-       BootIntoRecovery) {
-    return FALSE;
-  }
+ /* Do not decrement bootable retry count in below states:
+ * fastboot, fastbootd, charger, recovery
+ */
+ if ((BatteryStatus &&
+ IsChargingScreenEnable ()) ||
+ BootIntoFastboot ||
+ BootIntoRecovery) {
+  return FALSE;
+ }
   return TRUE;
 }
 
-#if TARGET_BOARD_TYPE_AUTO
-STATIC UINT8
-WaitForDisplayCompletion (VOID)
-{
-  EFI_STATUS Status;
-  EfiQcomDisplayUtilsProtocol *pDisplayUtilsProtocol = NULL;
-  CHAR8 *sLockName = "DispInit";
+/**
+  This function is used to check for boot type:
+    FlashlessBoot, NetworkBoot, Fastboot.
+ **/
 
-  Status = gBS->LocateProtocol (&gQcomDisplayUtilsProtocolGuid,
-                                NULL,
-                                (VOID **)&pDisplayUtilsProtocol);
-  if ((EFI_ERROR (Status)) ||
-      (pDisplayUtilsProtocol == NULL)) {
-    DEBUG ((EFI_D_ERROR, "Failed to locate DisplayUtils protocol, Status=%r\n",
-                Status));
-    return Status;
-  } else {
-    Status = pDisplayUtilsProtocol->DisplayUtilsSetProperty (
-                                     EFI_DISPLAY_UTILS_WAIT_FOR_EVENT,
-                                     sLockName, strlen (sLockName));
+UINT32 GetBootDeviceType ()
+{
+  UINTN  DataSize = sizeof (BootDeviceType);
+  EFI_STATUS Status = EFI_SUCCESS;
+
+  if (BootDeviceType == EFI_MAX_FLASH_TYPE) {
+    Status = gRT->GetVariable (L"SharedImemBootCfgVal",
+               &gQcomTokenSpaceGuid, NULL, &DataSize, &BootDeviceType);
+    if (Status != EFI_SUCCESS) {
+        DEBUG ((EFI_D_ERROR, "Failed to get boot device type, %r\n", Status));
+    }
   }
 
-  return Status;
+  return BootDeviceType;
 }
-#else
-STATIC UINT8
-WaitForDisplayCompletion (VOID)
-{
-  return EFI_SUCCESS;
-}
-#endif
+
+/**
+  Linux Loader Application EntryPoint
+
+  @param[in] ImageHandle    The firmware allocated handle for the EFI image.
+  @param[in] SystemTable    A pointer to the EFI System Table.
+
+  @retval EFI_SUCCESS       The entry point is executed successfully.
+  @retval other             Some error occurs when executing this entry point.
+
+ **/
 
 STATIC EFI_STATUS
 BootFromEsp (IN EFI_HANDLE ParentImageHandle)
@@ -256,17 +302,6 @@ BootFromEsp (IN EFI_HANDLE ParentImageHandle)
   return EFI_NOT_FOUND;
 }
 
-/**
-  Linux Loader Application EntryPoint
-
-  @param[in] ImageHandle    The firmware allocated handle for the EFI image.
-  @param[in] SystemTable    A pointer to the EFI System Table.
-
-  @retval EFI_SUCCESS       The entry point is executed successfully.
-  @retval other             Some error occurs when executing this entry point.
-
- **/
-
 STATIC VOID
 ConnectAllBlockDevices (VOID)
 {
@@ -288,14 +323,17 @@ EFI_STATUS EFIAPI  __attribute__ ( (no_sanitize ("safe-stack")))
 LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 {
   EFI_STATUS Status;
-
   UINT32 BootReason = FASTBOOT_MODE;
   UINT32 KeyPressed = SCAN_NULL;
   UINT8 OneShotAction = POST_ABL_ONESHOT_NONE;
+  /* SilentMode Boot */
+  CHAR8 SilentBootMode = NON_SILENT_MODE;
   /* MultiSlot Boot */
   BOOLEAN MultiSlotBoot = FALSE;
 
   DEBUG ((EFI_D_WARN, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
+
+  BootStatsSetInitTimeStamp ();
 
   Status = InitThreadUnsafeStack ();
 
@@ -392,6 +430,18 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
       DEBUG ((EFI_D_ERROR, "VB Reset Device State error: %r\n", Status));
     }
     break;
+  case SILENT_MODE:
+    SilentBootMode = SILENT_MODE;
+    break;
+  case NON_SILENT_MODE:
+    SilentBootMode = NON_SILENT_MODE;
+    break;
+  case FORCED_SILENT:
+    SilentBootMode = FORCED_SILENT;
+    break;
+  case FORCED_NON_SILENT:
+    SilentBootMode = FORCED_NON_SILENT;
+    break;
   default:
     if (BootReason != NORMAL_MODE) {
       DEBUG ((EFI_D_ERROR,
@@ -411,9 +461,10 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     DEBUG ((EFI_D_ERROR, "Error finding board information (non-fatal): %r\n", Status));
   }
 
-  DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u\n", KeyPressed, BootReason));
+  DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u, SilentBoot:%u\n",
+          KeyPressed, BootReason, SilentBootMode));
   DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
-                                          BootIntoFastboot, BootIntoRecovery));
+          BootIntoFastboot, BootIntoRecovery));
 
   FlushMuRingLogToLogFs ("fastboot-init");
 
@@ -425,11 +476,6 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 fastboot:
   while (TRUE) {
     ClearBootToEspRequest ();
-    Status = WaitForDisplayCompletion ();
-    if (Status != EFI_SUCCESS) {
-      DEBUG ((EFI_D_ERROR, "Failed to wait for display completion: %r\n",
-                  Status));
-    }
 
     DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
     Status = FastbootInitialize ();
@@ -447,5 +493,6 @@ fastboot:
 
   /* Unreachable */
   __stack_chk_guard = DEFAULT_STACK_CHK_GUARD;
+  DeInitThreadUnsafeStack ();
   return EFI_SUCCESS;
 }

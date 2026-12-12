@@ -1,4 +1,5 @@
-/* Copyright (c) 2015-2018, 2020-2021, The Linux Foundation. All rights reserved.
+/* Copyright (c) 2015-2018, 2020-2021, The Linux Foundation. All rights
+ * reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions are
@@ -24,16 +25,48 @@
  * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
  * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
- *
- * Changes from Qualcomm Innovation Center are provided under the following
- * license:
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
 */
-// SPDX-License-Identifier: BSD-3-Clause-Clear
+
+/*
+ * Changes from Qualcomm Innovation Center are provided under the following license:
+ *
+ * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
+ *  Redistribution and use in source and binary forms, with or without
+ *  modification, are permitted (subject to the limitations in the
+ *  disclaimer below) provided that the following conditions are met:
+ *
+ *      * Redistributions of source code must retain the above copyright
+ *        notice, this list of conditions and the following disclaimer.
+ *
+ *      * Redistributions in binary form must reproduce the above
+ *        copyright notice, this list of conditions and the following
+ *        disclaimer in the documentation and/or other materials provided
+ *        with the distribution.
+ *
+ *      * Neither the name of Qualcomm Innovation Center, Inc. nor the names of its
+ *        contributors may be used to endorse or promote products derived
+ *        from this software without specific prior written permission.
+ *
+ *  NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+ *  GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+ *  HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+ *  WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+ *  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ *  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ *  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+ *  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+ *  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+ *  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+ *  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 
 #include "AutoGen.h"
 #include <Board.h>
 #include <Library/BootImage.h>
+#include <Library/UpdateCmdLine.h>
 #include <Library/UpdateDeviceTree.h>
 #include <Protocol/EFICardInfo.h>
 #include <Protocol/EFIPlatformInfoTypes.h>
@@ -43,7 +76,20 @@
 STATIC struct BoardInfo platform_board_info;
 
 STATIC CONST CHAR8 *DeviceType[] = {
-        [EMMC] = "EMMC", [UFS] = "UFS", [NAND] = "NAND", [UNKNOWN] = "Unknown",
+        [EMMC] = "EMMC",
+        [UFS] = "UFS",
+        [NAND] = "NAND",
+        [NVME] = "NVME",
+        [VBLK] = "VBLK",
+        [UNKNOWN] = "Unknown",
+};
+
+STATIC CONST UINT32 DeviceTypeMedia[] = {
+        [EMMC] = SIGNATURE_32 ('e', 'm', 'm', 'c'),
+        [UFS] = SIGNATURE_32 ('u', 'f', 's', ' '),
+        [NAND] = SIGNATURE_32 ('n', 'a', 'n', 'd'),
+        [NVME] = SIGNATURE_32 ('n', 'v' , 'm', 'e'),
+        [VBLK] = SIGNATURE_32 ('V', 'B', 'L', 'K'),
 };
 
 RamPartitionEntry *RamPartitionEntries = NULL;
@@ -98,15 +144,7 @@ ReadRamPartitions (RamPartitionEntry **RamPartitions, UINT32 *NumPartitions)
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR, "Error returned from GetRamPartitions %r\n",
               Status));
-      //return Status;
-
-      NumPartitionEntries = 1;
-      RamPartitionEntries = AllocateZeroPool (NumPartitionEntries * sizeof (RamPartitionEntry));
-
-      RamPartitionEntries->Base = FixedPcdGet64(PcdSystemMemoryBase);
-      RamPartitionEntries->AvailableLength = FixedPcdGet64(PcdSystemMemorySize);
-      
-      Status = EFI_SUCCESS;
+      return Status;
     }
     if (!RamPartitionEntries) {
       DEBUG ((EFI_D_ERROR, "RamPartitions is NULL\n"));
@@ -156,6 +194,12 @@ EFI_STATUS
 BaseMem (UINT64 *BaseMemory)
 {
   EFI_STATUS Status = EFI_NOT_FOUND;
+#ifdef AUTO_VIRT_ABL
+  UINTN DataSize = 0;
+  DataSize = sizeof (*BaseMemory);
+  Status = gRT->GetVariable ((CHAR16 *)L"MemoryBase", &gQcomTokenSpaceGuid,
+                          NULL, &DataSize, BaseMemory);
+#else
   RamPartitionEntry *RamPartitions = NULL;
   UINT32 NumPartitions = 0;
   UINT64 SmallestBase;
@@ -172,6 +216,7 @@ BaseMem (UINT64 *BaseMemory)
       SmallestBase = RamPartitions[i].Base;
   }
   *BaseMemory = SmallestBase;
+#endif
   DEBUG ((EFI_D_INFO, "Memory Base Address: 0x%x\n", *BaseMemory));
 
   return Status;
@@ -200,6 +245,15 @@ GetChipInfo (struct BoardInfo *platform_board_info,
                                             &platform_board_info->FoundryId);
   if (EFI_ERROR (Status))
     return Status;
+  if (pChipInfoProtocol->Revision >= EFI_CHIPINFO_VERSION (1, 6)) {
+    Status = pChipInfoProtocol->GetRawPackageType (
+        pChipInfoProtocol, &platform_board_info->PackageId);
+    if (EFI_ERROR (Status)) {
+      platform_board_info->PackageId = 0;
+    }
+  } else {
+    platform_board_info->PackageId = 0;
+  }
   Status = pChipInfoProtocol->GetModemSupport (
       pChipInfoProtocol, ModemType);
   if (EFI_ERROR (Status))
@@ -230,8 +284,10 @@ GetPlatformInfo (struct BoardInfo *platform_board_info)
 
   if (platform_board_info->PlatformInfo.platform >=
       EFI_PLATFORMINFO_NUM_TYPES) {
-    AsciiPrint ("Warning: Unknown platform type (%d).\n",
+    AsciiPrint ("Error: Unknown platform type (%d).\n",
                 platform_board_info->PlatformInfo.platform);
+    eResult = EFI_PROTOCOL_ERROR;
+    goto endtest;
   }
 
   DEBUG ((EFI_D_VERBOSE, "Platform Info : 0x%x\n",
@@ -296,7 +352,8 @@ GetPmicInfo (UINT32 PmicDeviceIndex,
  @param[in, out] MaxHandles  : On input, max number of handle structures
                                the buffer can hold, On output, the number
                                of handle structures returned.
- @param[in]      Type        : Device Type : UNKNOWN, UFS, EMMC, NAND
+ @param[in]      Type        : Device Type : UNKNOWN, UFS, EMMC, NAND, NVME,
+                                             VBLK
  @retval         EFI_STATUS  : Return Success on getting Handler Info
  **/
 
@@ -322,7 +379,16 @@ GetDeviceHandleInfo (VOID *HndlInfo, UINT32 MaxHandles, MemCardType Type)
   case NAND:
     HandleFilter.RootDeviceType = &gEfiNandUserPartitionGuid;
     break;
+  case NVME:
+    HandleFilter.RootDeviceType = &gEfiNvme0Guid;
+    break;
+#ifdef AUTO_VIRT_ABL
+  case VBLK:
+    HandleFilter.RootDeviceType = &gVirtioMmioTransportGuid;
+    break;
+#endif
   case UNKNOWN:
+  default:
     DEBUG ((EFI_D_ERROR, "Device type unknown\n"));
     return Status;
   }
@@ -339,7 +405,7 @@ GetDeviceHandleInfo (VOID *HndlInfo, UINT32 MaxHandles, MemCardType Type)
 
 /**
  Return a device type
- @retval         Device type : UNKNOWN | UFS | EMMC | NAND
+ @retval         Device type : UNKNOWN | UFS | EMMC | NAND | NVME | VBLK
  **/
 STATIC UINT32
 GetCompatibleRootDeviceType (VOID)
@@ -361,7 +427,8 @@ GetCompatibleRootDeviceType (VOID)
 
 /**
  Return a device type
- @retval         Device type : UNKNOWN | UFS | EMMC | NAND, default is UNKNOWN
+ @retval         Device type : UNKNOWN | UFS | EMMC | NAND | NVME | VBLK
+                               default is UNKNOWN
  **/
 
 MemCardType
@@ -371,6 +438,13 @@ CheckRootDeviceType (VOID)
   STATIC MemCardType Type = UNKNOWN;
   MEM_CARD_INFO CardInfoData;
   EFI_MEM_CARDINFO_PROTOCOL *CardInfo;
+  /*For network boot, avoid uefi call to get the root device type
+  and return UNKNOWN. */
+  UINT32 Val = GetBootDeviceType ();
+
+  if (Val == EFI_EMMC_NETWORK_FLASH_TYPE) {
+    return UNKNOWN;
+  }
 
   if (Type == UNKNOWN) {
     Status = gBS->LocateProtocol (&gEfiMemCardInfoProtocolGuid, NULL,
@@ -380,7 +454,6 @@ CheckRootDeviceType (VOID)
       Status = CardInfo->GetCardInfo (CardInfo, &CardInfoData);
 
       if (!EFI_ERROR (Status)) {
-
         if (!AsciiStrnCmp ((CHAR8 *)CardInfoData.card_type, "UFS",
                            AsciiStrLen ("UFS"))) {
           Type = UFS;
@@ -390,6 +463,12 @@ CheckRootDeviceType (VOID)
         } else if (!AsciiStrnCmp ((CHAR8 *)CardInfoData.card_type, "NAND",
                                   AsciiStrLen ("NAND"))) {
           Type = NAND;
+        } else if (!AsciiStrnCmp ((CHAR8 *)CardInfoData.card_type, "NVME",
+                                  AsciiStrLen ("NVME"))) {
+          Type = NVME;
+        } else if (!AsciiStrnCmp ((CHAR8 *)CardInfoData.card_type, "VBLK",
+                                  AsciiStrLen ("VBLK"))) {
+          Type = VBLK;
         } else {
           Type = GetCompatibleRootDeviceType ();
         }
@@ -442,6 +521,10 @@ BoardPmicModel (UINT32 PmicDeviceIndex)
   EFI_PM_DEVICE_INFO_TYPE pmic_info;
   UINT64 Revision;
 
+  if ( BoardPlatformType () == EFI_PLATFORMINFO_TYPE_RUMI ) {
+    return 0;
+  }
+
   Status = GetPmicInfo (PmicDeviceIndex, &pmic_info, &Revision);
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Error getting pmic model info: %r\n", Status));
@@ -461,14 +544,17 @@ BoardPmicTarget (UINT32 PmicDeviceIndex)
   EFI_PM_DEVICE_INFO_TYPE pmic_info;
   EFI_PM_DEVICE_INFO_EXT_TYPE pmic_info_ext;
 
+  if ( BoardPlatformType () == EFI_PLATFORMINFO_TYPE_RUMI ) {
+    return 0;
+  }
+
   Status = GetPmicInfo (PmicDeviceIndex, &pmic_info, &Revision);
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Error finding board pmic info: %r\n", Status));
     ASSERT (0);
   }
 
-  /* GetPmicInfoExt API is only supported for Protocol Revsion v3 */
-  if (Revision == PMIC_VERSION_REVISION) {
+  if (Revision == PMIC_EXT_VERSION) {
     Status = GetPmicInfoExt (PmicDeviceIndex, &pmic_info_ext);
     if (Status != EFI_SUCCESS) {
       DEBUG ((EFI_D_VERBOSE, "Error finding board pmic info: %r\n", Status));
@@ -492,6 +578,7 @@ EFI_STATUS BoardInit (VOID)
   EFI_STATUS Status;
   EFIChipInfoModemType ModemType;
   UINT32 DdrType;
+  UINT32 BootDeviceType;
   EFI_SOFT_SKU_ID SKUId;
 
   Status = GetChipInfo (&platform_board_info, &ModemType);
@@ -506,7 +593,10 @@ EFI_STATUS BoardInit (VOID)
   if (EFI_ERROR (Status))
     return Status;
 
-  platform_board_info.HlosSubType = (DdrType << DDR_SHIFT);
+  BootDeviceType = CheckRootDeviceType ();
+
+  platform_board_info.HlosSubType = (BootDeviceType << BOOT_DEVICE_SHIFT);
+  platform_board_info.HlosSubType |= (DdrType << DDR_SHIFT);
 
   BoardSoftSku (&SKUId);
   platform_board_info.SoftSkuId = SKUId.eSoftSKUId;
@@ -570,7 +660,7 @@ UfsGetSetBootLun (UINT32 *UfsBootlun, BOOLEAN IsGet)
     return Status;
   }
 
-  if (CardInfo->Revision < EFI_MEM_CARD_INFO_PROTOCOL_REVISION) {
+  if (CardInfo->Revision < EFI_MEM_CARD_INFO_PROTOCOL_REVISION_3) {
     DEBUG ((EFI_D_ERROR, "This API not supported in Revision =%u\n",
             CardInfo->Revision));
     return EFI_NOT_FOUND;
@@ -583,6 +673,72 @@ UfsGetSetBootLun (UINT32 *UfsBootlun, BOOLEAN IsGet)
     if (CardInfo->SetBootLU (CardInfo, *UfsBootlun) == EFI_SUCCESS)
       DEBUG ((EFI_D_VERBOSE, "SetBootLun =%u\n", *UfsBootlun));
   }
+  return Status;
+}
+
+EFI_STATUS
+GetMemCardInfo (VOID **MemCardInfo)
+{
+  EFI_STATUS Status = EFI_INVALID_PARAMETER;
+  EFI_MEM_CARDINFO_PROTOCOL *CardInfo = NULL;
+  EFI_HANDLE *Handles = NULL;
+  UINTN NumHandles = 0;
+  UINT8 Index = 0;
+  UINT8 Count = 0;
+  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+  BOOLEAN CardFound = FALSE;
+  UINT32 MediaSignature = 0;
+  BOOLEAN RemovableMedia = FALSE;
+
+  // Locate all instances of MemCardInfoProtocol
+  Status = gBS->LocateHandleBuffer (ByProtocol,
+    &gEfiMemCardInfoProtocolGuid, NULL, &NumHandles, &Handles);
+  if (EFI_ERROR (Status) ||
+     !Handles) {
+    DEBUG ((EFI_D_ERROR,
+      "LocateHandleBuffer(gEfiMemCardInfoProtocolGuid) failed: %r\n",
+      Status));
+    return Status;
+  }
+
+  for (Index = 0; Index < NumHandles; Index++) {
+    Status = gBS->HandleProtocol (Handles[Index],
+                 &gEfiMemCardInfoProtocolGuid, (VOID **)&CardInfo);
+    if (EFI_ERROR (Status)) {
+      continue;
+    }
+
+    if (CardInfo->Revision >= EFI_MEM_CARD_INFO_PROTOCOL_REVISION_4 &&
+        CardInfo->Media != NULL) {
+      RemovableMedia = CardInfo->Media->RemovableMedia;
+      MediaSignature = CardInfo->Media->MediaId;
+    } else {
+      Status = gBS->HandleProtocol (Handles[Index],
+               &gEfiBlockIoProtocolGuid, (VOID **) &BlkIo);
+      if (EFI_ERROR (Status)) {
+        continue;
+      }
+      RemovableMedia = BlkIo->Media->RemovableMedia;
+      MediaSignature = BlkIo->Media->MediaId;
+    }
+
+    if (RemovableMedia == FALSE) {
+      for (Count = 0; Count < ARRAY_SIZE (DeviceTypeMedia); Count++) {
+        if (DeviceTypeMedia[Count] == MediaSignature) {
+          CardFound = TRUE;
+          break;
+        }
+      }
+    }
+
+    if (CardFound) {
+      *MemCardInfo = (VOID *) CardInfo;
+      break;
+    }
+  }
+
+  // free the buffer for the handles
+  gBS->FreePool (Handles);
   return Status;
 }
 
@@ -1008,10 +1164,9 @@ BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len)
 {
   EFI_STATUS Status = EFI_INVALID_PARAMETER;
   MEM_CARD_INFO CardInfoData;
-  EFI_MEM_CARDINFO_PROTOCOL *CardInfo;
+  EFI_MEM_CARDINFO_PROTOCOL *CardInfo = NULL;
+  EFI_CHIPINFO_PROTOCOL *ChipInfo;
   UINT32 SerialNo;
-  HandleInfo HandleInfoList[HANDLE_MAX_INFO_LIST];
-  UINT32 MaxHandles = ARRAY_SIZE (HandleInfoList);
   MemCardType Type = EMMC;
 
   if ((StrSerialNum == NULL) || (Len == 0)) {
@@ -1024,19 +1179,31 @@ BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len)
   }
 
   Type = CheckRootDeviceType ();
-  if (Type == UNKNOWN)
-    return EFI_NOT_FOUND;
+  if ((Type == UNKNOWN) ||
+        (Type == VBLK)) {
+    Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL,
+                                  (VOID **)&ChipInfo);
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "Error locating ChipInfoProtocol: %x\n", Status));
+      return Status;
+    }
 
-  Status = GetDeviceHandleInfo (HandleInfoList, MaxHandles, Type);
-  if (EFI_ERROR (Status)) {
+    Status = ChipInfo->GetSerialNumber (ChipInfo, &SerialNo);
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "Error getting serial number from ChipInfo: %x\n",
+              Status));
+      return Status;
+    }
+
+    AsciiSPrint (StrSerialNum, Len, "%x", SerialNo);
+    ToLower (StrSerialNum);
     return Status;
   }
 
-  Status =
-      gBS->HandleProtocol (HandleInfoList[0].Handle,
-                           &gEfiMemCardInfoProtocolGuid, (VOID **)&CardInfo);
-  if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Error locating MemCardInfoProtocol:%x\n", Status));
+  Status = GetMemCardInfo ((VOID **)&CardInfo);
+  if (Status != EFI_SUCCESS ||
+     !CardInfo) {
+    DEBUG ((EFI_D_ERROR, "Failed to get memory card info\n"));
     return Status;
   }
 
@@ -1079,6 +1246,11 @@ EFIChipInfoFoundryIdType BoardPlatformFoundryId (VOID)
   return platform_board_info.FoundryId;
 }
 
+UINT32 BoardPlatformPackageId (VOID)
+{
+  return platform_board_info.PackageId;
+}
+
 CHAR8 *BoardPlatformChipBaseBand (VOID)
 {
   return platform_board_info.ChipBaseBand;
@@ -1097,6 +1269,11 @@ UINT32 BoardPlatformVersion (VOID)
 UINT32 BoardPlatformSubType (VOID)
 {
   return platform_board_info.PlatformInfo.subtype;
+}
+
+UINT32 BoardOEMVariantId (VOID)
+{
+  return platform_board_info.PlatformInfo.OEMVariantID;
 }
 
 BOOLEAN BoardPlatformFusion (VOID)
@@ -1150,13 +1327,22 @@ BoardHwPlatformName (CHAR8 *StrHwPlatform, UINT32 Len)
     StrHwPlatform[ChipIdValidLen - 1] = '\0';
 }
 
-EFI_STATUS BoardDdrType (UINT32 *Type)
+EFI_STATUS GetDdrSize (UINT64 *DdrSizeRet)
 {
   EFI_STATUS Status;
   RamPartitionEntry *RamPartitions = NULL;
   UINT32 i = 0;
+  STATIC UINT64 DdrSize;
   UINT32 NumPartitions = 0;
-  UINT64 DdrSize = 0;
+
+  if (DdrSizeRet == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (DdrSize) {
+    *DdrSizeRet = DdrSize;
+    return EFI_SUCCESS;
+  }
 
   Status = ReadRamPartitions (&RamPartitions, &NumPartitions);
   if (EFI_ERROR (Status)) {
@@ -1164,13 +1350,34 @@ EFI_STATUS BoardDdrType (UINT32 *Type)
     return Status;
   }
 
+  *DdrSizeRet = 0;
+
   for (i = 0; i < NumPartitions; i++) {
-    DdrSize += RamPartitions[i].AvailableLength;
+    *DdrSizeRet += RamPartitions[i].AvailableLength;
   }
+
+  DdrSize = *DdrSizeRet;
+
+  return Status;
+}
+
+EFI_STATUS BoardDdrType (UINT32 *Type)
+{
+  EFI_STATUS Status;
+  UINT64 DdrSize = 0;
+
+  Status = GetDdrSize (&DdrSize);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "Error getting DDR size %r\n", Status));
+    return Status;
+  }
+
   DEBUG ((EFI_D_INFO, "Total DDR Size: 0x%016lx \n", DdrSize));
 
   *Type = 0;
-  if (DdrSize <= DDR_256MB) {
+  if (DdrSize <= DDR_128MB) {
+    *Type = DDRTYPE_128MB;
+  } else if (DdrSize <= DDR_256MB) {
     *Type = DDRTYPE_256MB;
   } else if (DdrSize <= DDR_512MB) {
     *Type = DDRTYPE_512MB;
@@ -1178,6 +1385,10 @@ EFI_STATUS BoardDdrType (UINT32 *Type)
     *Type = DDRTYPE_1024MB;
   } else if (DdrSize <= DDR_2048MB) {
     *Type = DDRTYPE_2048MB;
+  } else if (DdrSize <= DDR_3072MB) {
+    *Type = DDRTYPE_3072MB;
+  } else if (DdrSize <= DDR_4096MB) {
+    *Type = DDRTYPE_4096MB;
   }
 
   return Status;
