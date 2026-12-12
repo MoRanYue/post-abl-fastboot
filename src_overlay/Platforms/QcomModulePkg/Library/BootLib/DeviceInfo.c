@@ -46,6 +46,7 @@
 
 STATIC DeviceInfo DevInfo;
 STATIC BOOLEAN FirstReadDevInfo = TRUE;
+STATIC DEVICE_INFO_SOURCE DevInfoSource = DEVICE_INFO_SOURCE_UNKNOWN;
 
 BOOLEAN IsSnapshotGolden (VOID)
 {
@@ -420,14 +421,18 @@ EFI_STATUS DeviceInfoInit (VOID)
     gBS->SetMem (&DevInfo, sizeof (DevInfo), 0);
     Status =
         ReadWriteDeviceInfo (READ_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
-    if (EFI_ERROR (Status) ||
-        (CompareMem (DevInfo.magic, DEVICE_MAGIC, DEVICE_MAGIC_SIZE) != 0)) {
+    if (!EFI_ERROR (Status) &&
+        (CompareMem (DevInfo.magic, DEVICE_MAGIC, DEVICE_MAGIC_SIZE) == 0)) {
+      DevInfoSource = DEVICE_INFO_SOURCE_RPMB;
+    } else {
       DEBUG ((EFI_D_ERROR,
               "Unable to Read Device Info via VBRwDeviceState (%r), trying devinfo\n",
               Status));
       gBS->SetMem (&DevInfo, sizeof (DevInfo), 0);
       Status = ReadDevInfoFromPartition (&DevInfo);
-      if (EFI_ERROR (Status)) {
+      if (!EFI_ERROR (Status)) {
+        DevInfoSource = DEVICE_INFO_SOURCE_DEVINFO_PART;
+      } else {
         DEBUG ((EFI_D_ERROR,
                 "Unable to Read devinfo partition (%r), using read-only defaults\n",
                 Status));
@@ -437,6 +442,7 @@ EFI_STATUS DeviceInfoInit (VOID)
         DevInfo.is_unlock_critical = DevInfo.is_unlocked;
         DevInfo.is_charger_screen_enabled = FALSE;
         DevInfo.verity_mode = TRUE;
+        DevInfoSource = DEVICE_INFO_SOURCE_DEFAULTS;
         Status = EFI_SUCCESS;
       }
     }
@@ -483,10 +489,98 @@ EFI_STATUS DeviceInfoInit (VOID)
     }
     DevInfo.is_charger_screen_enabled = FALSE;
     DevInfo.verity_mode = TRUE;
+    DevInfoSource = DEVICE_INFO_SOURCE_DEFAULTS;
     /* Keep strictly read-only during init so RPMB/devinfo is never overwritten. */
   }
 
   return Status;
+}
+
+DEVICE_INFO_SOURCE
+GetDeviceInfoSource (VOID)
+{
+  return DevInfoSource;
+}
+
+CONST CHAR8 *
+GetDeviceInfoSourceString (VOID)
+{
+  switch (DevInfoSource) {
+  case DEVICE_INFO_SOURCE_RPMB:
+    return "rpmb";
+  case DEVICE_INFO_SOURCE_DEVINFO_PART:
+    return "devinfo-part";
+  case DEVICE_INFO_SOURCE_DEFAULTS:
+    return "defaults";
+  default:
+    return "unknown";
+  }
+}
+
+EFI_STATUS
+ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen)
+{
+  BOOLEAN Magic1Ok;
+  BOOLEAN Magic2Ok;
+  UINT32 MaxCopy;
+  UINT32 OutLen = 0;
+  UINT32 i;
+
+  if ((RegionBuf == NULL) || (RegionBufLen < LENOVO_REGION_STR_LEN)) {
+    if ((RegionBuf != NULL) && (RegionBufLen > 0)) {
+      RegionBuf[0] = '\0';
+    }
+    return EFI_INVALID_PARAMETER;
+  }
+
+  RegionBuf[0] = '\0';
+
+  if (FirstReadDevInfo || (DevInfoSource != DEVICE_INFO_SOURCE_RPMB)) {
+    AsciiStrCpyS (RegionBuf, RegionBufLen, "unavailable");
+    return EFI_NOT_READY;
+  }
+
+  Magic1Ok = (CompareMem (DevInfo.OemRegion.Magic1,
+                          LENOVO_REGION_MAGIC1,
+                          LENOVO_REGION_MAGIC_LEN) == 0);
+  Magic2Ok = (CompareMem (DevInfo.OemRegion.Magic2,
+                          LENOVO_REGION_MAGIC2,
+                          LENOVO_REGION_MAGIC_LEN) == 0);
+
+  if (!Magic1Ok && !Magic2Ok) {
+    AsciiStrCpyS (RegionBuf, RegionBufLen, "unset");
+    return EFI_NOT_FOUND;
+  }
+
+  if (!Magic1Ok || !Magic2Ok ||
+      (DevInfo.OemRegion.Version >= LENOVO_REGION_MAX_VER)) {
+    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
+    return EFI_COMPROMISED_DATA;
+  }
+
+  MaxCopy = MIN (LENOVO_REGION_STR_LEN, RegionBufLen - 1);
+  for (i = 0; i < MaxCopy; i++) {
+    CHAR8 Ch = DevInfo.OemRegion.Region[i];
+    if (Ch == '\0') {
+      break;
+    }
+    if ((Ch >= ' ') && (Ch < 0x7F)) {
+      RegionBuf[OutLen++] = Ch;
+    }
+  }
+
+  while ((OutLen > 0) &&
+         ((RegionBuf[OutLen - 1] == ' ') || (RegionBuf[OutLen - 1] == '\t'))) {
+    OutLen--;
+  }
+  RegionBuf[OutLen] = '\0';
+
+  if (OutLen == 0) {
+    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
+    return EFI_COMPROMISED_DATA;
+  }
+
+  return EFI_SUCCESS;
 }
 
 EFI_STATUS

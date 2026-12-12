@@ -162,6 +162,10 @@ STATIC CHAR8 StrBlUnlockSn2[LENOVO_BL_UNLOCK_SN_HALF_LEN + 1];
 STATIC CHAR8 StrBuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
 STATIC CHAR8 StrHwBoardId[MAX_RSP_SIZE];
 STATIC CHAR8 StrModelName[LENOVO_OEMOWNINFO_MODELNAME_LEN + 1];
+STATIC CHAR8 StrRpmbRegion[MAX_RSP_SIZE];
+STATIC CHAR8 StrOemOwnInfoRegion[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
+STATIC CHAR8 RollbackIndexVar[MAX_VB_PARTITIONS][24];
+STATIC CHAR8 RollbackIndexVal[MAX_VB_PARTITIONS][MAX_RSP_SIZE];
 STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
 STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
 STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
@@ -4494,6 +4498,33 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   Status = BoardReadLenovoModelName (StrModelName, sizeof (StrModelName));
   if (!EFI_ERROR (Status) && (StrModelName[0] != '\0')) {
     FastbootPublishVar ("modelname", StrModelName);
+  }
+  FastbootPublishVar ("devinfo-source", GetDeviceInfoSourceString ());
+  ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
+  FastbootPublishVar ("rpmb-region", StrRpmbRegion);
+  Status = BoardReadLenovoCountryCode (StrOemOwnInfoRegion,
+                                       sizeof (StrOemOwnInfoRegion));
+  if (!EFI_ERROR (Status) && (StrOemOwnInfoRegion[0] != '\0')) {
+    FastbootPublishVar ("oemowninfo-region", StrOemOwnInfoRegion);
+  }
+  {
+    INT32 RbIdx;
+    UINT64 RollbackVal = 0;
+    BOOLEAN IsRpmbSource = (GetDeviceInfoSource () == DEVICE_INFO_SOURCE_RPMB);
+
+    for (RbIdx = MAX_VB_PARTITIONS - 1; RbIdx >= 0; RbIdx--) {
+      AsciiSPrint (RollbackIndexVar[RbIdx], sizeof (RollbackIndexVar[RbIdx]),
+                   "rollback-index:%u", (UINT32)RbIdx);
+      if (IsRpmbSource &&
+          !EFI_ERROR (ReadRollbackIndex ((UINT32)RbIdx, &RollbackVal))) {
+        AsciiSPrint (RollbackIndexVal[RbIdx], sizeof (RollbackIndexVal[RbIdx]),
+                     "%lu", RollbackVal);
+      } else {
+        AsciiStrCpyS (RollbackIndexVal[RbIdx], sizeof (RollbackIndexVal[RbIdx]),
+                      "unavailable");
+      }
+      FastbootPublishVar (RollbackIndexVar[RbIdx], RollbackIndexVal[RbIdx]);
+    }
   }
   FastbootPublishVar ("imei1", "NotSupport!");
   FastbootPublishVar ("imei2", "NotSupport!");

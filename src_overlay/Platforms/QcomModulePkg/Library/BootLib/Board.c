@@ -879,6 +879,15 @@ BoardReadLenovoModelName (CHAR8 *StrModelName, UINT32 Len)
                                     Len);
 }
 
+EFI_STATUS
+BoardReadLenovoCountryCode (CHAR8 *StrCountryCode, UINT32 Len)
+{
+  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET,
+                                    LENOVO_OEMOWNINFO_COUNTRYCODE_LEN,
+                                    StrCountryCode,
+                                    Len);
+}
+
 STATIC EFI_GUID mQcomBoardIdProtocolGuid = {
     0xb1289d2a, 0x80f5, 0x4034, {0x88, 0xf0, 0x57, 0x6d, 0x1f, 0x7d, 0xd2, 0xb2}
 };

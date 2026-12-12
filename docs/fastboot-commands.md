@@ -64,3 +64,12 @@ fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem devi
 | `fastboot getvar gsn` | 读取从 `oemowninfo` 解析的设备 GSN |
 | `fastboot getvar psn` | 读取从 `oemowninfo` 解析的设备 PSN |
 | `fastboot getvar serialno` | 读取用于 Fastboot 与 USB `iSerialNumber` 的序列号（优先大写 GSN） |
+| `fastboot getvar devinfo-source` | 读取当前 `DeviceInfo` 的实际数据源：`rpmb`、`devinfo-part` 或 `defaults` |
+| `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |
+| `fastboot getvar oemowninfo-region` | 只读读取 `oemowninfo` 分区 `+0x00E4` 的 `countrycode` 字段（例如 `CNXX`） |
+| `fastboot getvar rollback-index:0` ~ `31` | 只读输出 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable` |
+
+## RPMB 状态与回滚索引说明
+
+- 只读访问约束：`DeviceInfoInit()` 仅通过 `QCOM_VERIFIEDBOOT_PROTOCOL->VBRwDeviceState(READ_CONFIG)` 读取 `DeviceInfo`（扩展至 3352 字节以覆盖联想 76 字节区域锁结构），初始化与 Fastboot 变量读取全程不触发 `WRITE_CONFIG`。
+- `TZ_HLOS_BL_MILESTONE_FUSE` 门控：`keymaster64` TA 在读写 RPMB `DeviceInfo` 前会检查软件熔丝 `TZ_HLOS_BL_MILESTONE_FUSE`。在当前 `NO_AVB`（活动槽位无 `vbmeta`）布局下，原厂 ABL 在启动前不发送里程碑调用，Post-ABL 阶段可正常通过 RPMB 读取 `rpmb-region` 与 `rollback-index:0`..`31`（`devinfo-source` 为 `rpmb`）；若原厂槽位保留了完整 `vbmeta` 并经过原厂 ABL 的 `VBSendMilestone()` 流程，则进入 Post-ABL 后 `keymaster64` 会拒绝 RPMB 读写（返回 `-15` / `0x50`），此时 `devinfo-source` 会回退为 `devinfo-part` 或 `defaults`，并将 `rpmb-region` 与 `rollback-index:0`..`31` 标记为 `unavailable` 以避免误把默认值 `0` 当作真实 RPMB 基线。
