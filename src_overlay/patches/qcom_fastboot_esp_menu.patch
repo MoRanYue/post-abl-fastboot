@@ -844,10 +844,28 @@
    OPTION_ACTION_MAX,
  } OPTION_ITEM_ACTION;
  
-@@ -198,6 +203,12 @@
+@@ -186,6 +191,12 @@
+   UINT32 LastMenuType;
+ } OPTION_MENU_INFO;
+ 
++typedef struct {
++  CONST CHAR8 *Word;
++  UINT32 StartRgb;
++  UINT32 EndRgb;
++} MENU_COLOR_SPAN;
++
+ VOID
+ SetMenuMsgInfo (MENU_MSG_INFO *MenuMsgInfo,
+                 CHAR8 *Msg,
+@@ -198,6 +209,17 @@
  EFI_STATUS
  DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *Height);
  EFI_STATUS
++DrawMenuWithColorSpans (MENU_MSG_INFO *TargetMenu,
++                        CONST MENU_COLOR_SPAN *Spans,
++                        UINTN SpanCount,
++                        UINT32 *Height);
++EFI_STATUS
 +DrawMenuWithGradient (MENU_MSG_INFO *TargetMenu,
 +                      CONST CHAR8 *HighlightWord,
 +                      UINT32 StartRgb,
@@ -4586,20 +4604,29 @@
        DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
        return 0;
      }
-@@ -474,23 +472,35 @@
+@@ -473,24 +471,43 @@
+   }
  }
  
++#define MAX_MENU_COLOR_SPANS 8
++
++typedef struct {
++  UINTN Start;
++  UINTN Len;
++  UINT32 StartRgb;
++  UINT32 EndRgb;
++} RESOLVED_MENU_COLOR_SPAN;
++
  /**
 -  Draw menu on the screen
 -  @param[in] TargetMenu    The message info.
 -  @param[in, out] pHeight  The Pointer for increased height.
 -  @retval EFI_SUCCESS      The entry point is executed successfully.
 -  @retval other            Some error occurs when executing this entry point.
-+  Draw menu on the screen with optional per-character RGB gradient highlight
++  Draw menu on the screen with optional per-character RGB color spans
 +  @param[in] TargetMenu      The message info.
-+  @param[in] HighlightWord   Optional substring to overdraw with gradient.
-+  @param[in] StartRgb        Start color in 0x00RRGGBB format.
-+  @param[in] EndRgb          End color in 0x00RRGGBB format.
++  @param[in] Spans           Optional array of substring color spans.
++  @param[in] SpanCount       Number of entries in Spans.
 +  @param[in, out] pHeight    The Pointer for increased height.
 +  @retval EFI_SUCCESS        The entry point is executed successfully.
 +  @retval other              Some error occurs when executing this entry point.
@@ -4608,9 +4635,8 @@
 -DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
 +STATIC EFI_STATUS
 +DrawMenuInternal (MENU_MSG_INFO *TargetMenu,
-+                  CONST CHAR8 *HighlightWord,
-+                  UINT32 StartRgb,
-+                  UINT32 EndRgb,
++                  CONST MENU_COLOR_SPAN *Spans,
++                  UINTN SpanCount,
 +                  UINT32 *pHeight)
  {
    EFI_STATUS Status = EFI_SUCCESS;
@@ -4624,13 +4650,13 @@
    UINT32 Height = GetResolutionHeight ();
    UINT32 Width = GetResolutionWidth ();
 +  UINTN MsgLen = 0;
-+  UINTN MatchStart = 0;
-+  UINTN MatchLen = 0;
-+  BOOLEAN HasHighlight = FALSE;
++  RESOLVED_MENU_COLOR_SPAN Resolved[MAX_MENU_COLOR_SPANS];
++  UINTN ResolvedCount = 0;
++  UINTN SpanIdx;
  
    if (!Height || !Width) {
      Status = EFI_OUT_OF_RESOURCES;
-@@ -523,7 +533,21 @@
+@@ -523,7 +540,29 @@
    SetDisplayInfo (TargetMenu, FontDisplayInfo);
  
    ManipulateMenuMsg (TargetMenu);
@@ -4638,22 +4664,30 @@
 +  AsciiStrToUnicodeStrS (TargetMenu->Msg, FontMessage, MAX_MSG_SIZE);
 +  MsgLen = StrLen (FontMessage);
 +
-+  if (HighlightWord != NULL && HighlightWord[0] != '\0') {
-+    CONST CHAR8 *MatchPtr = AsciiStrStr (TargetMenu->Msg, HighlightWord);
-+    if (MatchPtr != NULL) {
-+      HasHighlight = TRUE;
-+      MatchStart = (UINTN)(MatchPtr - TargetMenu->Msg);
-+      MatchLen = AsciiStrLen (HighlightWord);
++  if (Spans != NULL && SpanCount > 0) {
++    for (SpanIdx = 0;
++         SpanIdx < SpanCount && ResolvedCount < MAX_MENU_COLOR_SPANS;
++         SpanIdx++) {
++      if (Spans[SpanIdx].Word != NULL && Spans[SpanIdx].Word[0] != '\0') {
++        CONST CHAR8 *MatchPtr = AsciiStrStr (TargetMenu->Msg, Spans[SpanIdx].Word);
++        if (MatchPtr != NULL) {
++          Resolved[ResolvedCount].Start = (UINTN)(MatchPtr - TargetMenu->Msg);
++          Resolved[ResolvedCount].Len = AsciiStrLen (Spans[SpanIdx].Word);
++          Resolved[ResolvedCount].StartRgb = Spans[SpanIdx].StartRgb;
++          Resolved[ResolvedCount].EndRgb = Spans[SpanIdx].EndRgb;
++          ResolvedCount++;
++        }
++      }
 +    }
 +  }
 +
-+  if (HasHighlight && MsgLen > 0) {
++  if (ResolvedCount > 0 && MsgLen > 0) {
 +    ColumnInfoArray = AllocateZeroPool ((MsgLen + 1) * sizeof (UINTN));
 +  }
  
    Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
                                 (VOID **) &gHiiFont);
-@@ -537,7 +561,7 @@
+@@ -537,7 +576,7 @@
        EFI_HII_DIRECT_TO_SCREEN | EFI_HII_OUT_FLAG_WRAP, FontMessage,
        FontDisplayInfo, &BltBuffer, 0, /* BltX */
        TargetMenu->Location,           /* BltY */
@@ -4662,19 +4696,12 @@
    if (Status != EFI_SUCCESS) {
      DEBUG ((EFI_D_ERROR, "Failed to render a string to the display: %r\n",
              Status));
-@@ -548,6 +572,70 @@
+@@ -548,6 +587,77 @@
      *pHeight = RowInfoArraySize * RowInfoArray[0].LineHeight;
    }
  
-+  if (HasHighlight && ColumnInfoArray != NULL &&
++  if (ResolvedCount > 0 && ColumnInfoArray != NULL &&
 +      RowInfoArray != NULL && RowInfoArraySize > 0) {
-+    UINTN StartR = (StartRgb >> 16) & 0xFFU;
-+    UINTN StartG = (StartRgb >> 8) & 0xFFU;
-+    UINTN StartB = StartRgb & 0xFFU;
-+    UINTN EndR = (EndRgb >> 16) & 0xFFU;
-+    UINTN EndG = (EndRgb >> 8) & 0xFFU;
-+    UINTN EndB = EndRgb & 0xFFU;
-+    UINTN Denom = (MatchLen > 1) ? (MatchLen - 1) : 1;
 +    UINTN ColIdx = 0;
 +    UINTN RowY = TargetMenu->Location;
 +    UINTN RowIdx;
@@ -4697,32 +4724,46 @@
 +        UINTN CharX = (ColIdx < MsgLen) ? ColumnInfoArray[ColIdx] : (UINTN)~0;
 +        ColIdx++;
 +
-+        if (CharIdx >= MatchStart && CharIdx < (MatchStart + MatchLen) &&
-+            CharX != (UINTN)~0 && CharX < Width && RowY < Height) {
-+          UINTN Step = CharIdx - MatchStart;
-+          CHAR16 CharStr[2];
-+          EFI_IMAGE_OUTPUT *CharBlt = BltBuffer;
++        if (CharX == (UINTN)~0 || CharX >= Width || RowY >= Height) {
++          continue;
++        }
 +
-+          FontDisplayInfo->ForegroundColor.Red =
-+              (UINT8)((StartR * (Denom - Step) + EndR * Step + (Denom / 2)) / Denom);
-+          FontDisplayInfo->ForegroundColor.Green =
-+              (UINT8)((StartG * (Denom - Step) + EndG * Step + (Denom / 2)) / Denom);
-+          FontDisplayInfo->ForegroundColor.Blue =
-+              (UINT8)((StartB * (Denom - Step) + EndB * Step + (Denom / 2)) / Denom);
-+          CharStr[0] = FontMessage[CharIdx];
-+          CharStr[1] = L'\0';
++        for (SpanIdx = 0; SpanIdx < ResolvedCount; SpanIdx++) {
++          if (CharIdx >= Resolved[SpanIdx].Start &&
++              CharIdx < (Resolved[SpanIdx].Start + Resolved[SpanIdx].Len)) {
++            UINTN StartR = (Resolved[SpanIdx].StartRgb >> 16) & 0xFFU;
++            UINTN StartG = (Resolved[SpanIdx].StartRgb >> 8) & 0xFFU;
++            UINTN StartB = Resolved[SpanIdx].StartRgb & 0xFFU;
++            UINTN EndR = (Resolved[SpanIdx].EndRgb >> 16) & 0xFFU;
++            UINTN EndG = (Resolved[SpanIdx].EndRgb >> 8) & 0xFFU;
++            UINTN EndB = Resolved[SpanIdx].EndRgb & 0xFFU;
++            UINTN Denom = (Resolved[SpanIdx].Len > 1) ? (Resolved[SpanIdx].Len - 1) : 1;
++            UINTN Step = CharIdx - Resolved[SpanIdx].Start;
++            CHAR16 CharStr[2];
++            EFI_IMAGE_OUTPUT *CharBlt = BltBuffer;
 +
-+          gHiiFont->StringToImage (
-+              gHiiFont,
-+              EFI_HII_DIRECT_TO_SCREEN,
-+              CharStr,
-+              FontDisplayInfo,
-+              &CharBlt,
-+              CharX,
-+              RowY,
-+              NULL,
-+              NULL,
-+              NULL);
++            FontDisplayInfo->ForegroundColor.Red =
++                (UINT8)((StartR * (Denom - Step) + EndR * Step + (Denom / 2)) / Denom);
++            FontDisplayInfo->ForegroundColor.Green =
++                (UINT8)((StartG * (Denom - Step) + EndG * Step + (Denom / 2)) / Denom);
++            FontDisplayInfo->ForegroundColor.Blue =
++                (UINT8)((StartB * (Denom - Step) + EndB * Step + (Denom / 2)) / Denom);
++            CharStr[0] = FontMessage[CharIdx];
++            CharStr[1] = L'\0';
++
++            gHiiFont->StringToImage (
++                gHiiFont,
++                EFI_HII_DIRECT_TO_SCREEN,
++                CharStr,
++                FontDisplayInfo,
++                &CharBlt,
++                CharX,
++                RowY,
++                NULL,
++                NULL,
++                NULL);
++            break;
++          }
 +        }
 +      }
 +
@@ -4733,7 +4774,7 @@
    /* For Bitmap mode, use EfiBltBufferToVideo, and set DestX,DestY as needed */
    GraphicsOutputProtocol->Blt (GraphicsOutputProtocol, BltBuffer->Image.Bitmap,
                                 EfiBltVideoToVideo, 0, /* SrcX */
-@@ -559,6 +647,11 @@
+@@ -559,6 +669,11 @@
                                     sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
  
  Exit:
@@ -4745,7 +4786,7 @@
    if (RowInfoArray) {
      FreePool (RowInfoArray);
      RowInfoArray = NULL;
-@@ -577,6 +670,39 @@
+@@ -577,6 +692,62 @@
  }
  
  /**
@@ -4758,7 +4799,25 @@
 +EFI_STATUS
 +DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
 +{
-+  return DrawMenuInternal (TargetMenu, NULL, 0, 0, pHeight);
++  return DrawMenuInternal (TargetMenu, NULL, 0, pHeight);
++}
++
++/**
++  Draw menu on the screen with multiple per-character RGB color spans
++  @param[in] TargetMenu    The message info.
++  @param[in] Spans         Array of substring color spans.
++  @param[in] SpanCount     Number of entries in Spans.
++  @param[in, out] pHeight  The Pointer for increased height.
++  @retval EFI_SUCCESS      The entry point is executed successfully.
++  @retval other            Some error occurs when executing this entry point.
++**/
++EFI_STATUS
++DrawMenuWithColorSpans (MENU_MSG_INFO *TargetMenu,
++                        CONST MENU_COLOR_SPAN *Spans,
++                        UINTN SpanCount,
++                        UINT32 *pHeight)
++{
++  return DrawMenuInternal (TargetMenu, Spans, SpanCount, pHeight);
 +}
 +
 +/**
@@ -4778,7 +4837,12 @@
 +                      UINT32 EndRgb,
 +                      UINT32 *pHeight)
 +{
-+  return DrawMenuInternal (TargetMenu, HighlightWord, StartRgb, EndRgb, pHeight);
++  MENU_COLOR_SPAN Span;
++
++  Span.Word = HighlightWord;
++  Span.StartRgb = StartRgb;
++  Span.EndRgb = EndRgb;
++  return DrawMenuInternal (TargetMenu, &Span, 1, pHeight);
 +}
 +
 +/**
@@ -4868,7 +4932,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +154,173 @@
+@@ -110,144 +154,178 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -4889,8 +4953,13 @@
 -STATIC MENU_MSG_INFO mFastbootCommonWarnMsgInfo[] = {
 -    {{"Press volume key to select, "
 -      "and press power key to select."},
++STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
++    {"Gemini", 0x4796E3U, 0x9177C7U},
++    {"DeepSeek", 0x4D6BFEU, 0x4D6BFEU},
++};
++
 +STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
-+    {{"\nPost-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series)\n"
++    {{"\nPost-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\n"
 +      "Volume up/down to browse menu, Power to select\n\n"},
       COMMON_FACTOR,
       BGR_WHITE,
@@ -5066,14 +5135,14 @@
 -  if (MessageLen > sizeof (MessageInfo->Msg)) {
 -    DEBUG ((EFI_D_ERROR, "Invalid message length: %d\n", MessageLen));
 -    return EFI_OUT_OF_RESOURCES;
+-  }
+-  for (Count = 0; Count < MessageLen; Count++) {
+-    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
 +  Status = ChgDetectProtocol->GetBatteryVoltage (&BattVoltage);
 +  if (!EFI_ERROR (Status)) {
 +    AsciiSPrint (Msg, MsgSize, "Battery Voltage - %u mV", BattVoltage);
 +    *FgColor = BGR_WHITE;
    }
--  for (Count = 0; Count < MessageLen; Count++) {
--    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
--  }
 -
 -  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
 -                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
@@ -5105,7 +5174,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +336,6 @@
+@@ -263,7 +341,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -5113,7 +5182,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +347,7 @@
+@@ -275,38 +352,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -5153,7 +5222,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,36 +359,25 @@
+@@ -318,36 +364,25 @@
    return Status;
  }
  
@@ -5194,7 +5263,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,85 +386,179 @@
+@@ -356,85 +391,178 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -5359,11 +5428,10 @@
      mFastbootCommonMsgInfo[i].Location = Location;
 -    Status = DrawMenu (&mFastbootCommonMsgInfo[i], &Height);
 +    if (i == 0) {
-+      Status = DrawMenuWithGradient (&mFastbootCommonMsgInfo[i],
-+                                     "Gemini",
-+                                     0x4796E3U,
-+                                     0x9177C7U,
-+                                     &Height);
++      Status = DrawMenuWithColorSpans (&mFastbootCommonMsgInfo[i],
++                                       mFastbootPromptSpans,
++                                       ARRAY_SIZE (mFastbootPromptSpans),
++                                       &Height);
 +    } else {
 +      Status = DrawMenu (&mFastbootCommonMsgInfo[i], &Height);
 +    }
@@ -5422,7 +5490,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +567,7 @@
+@@ -443,6 +571,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -5430,7 +5498,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +579,5 @@
+@@ -454,7 +583,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -5445,7 +5513,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "5e0bfbe (2026-12-13)"
++#define PABL_FB_VERSION_STR "0fcfc78 (2026-12-13)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c

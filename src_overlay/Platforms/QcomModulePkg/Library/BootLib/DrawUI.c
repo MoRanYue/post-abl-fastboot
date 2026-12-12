@@ -471,21 +471,28 @@ ManipulateMenuMsg (MENU_MSG_INFO *TargetMenu)
   }
 }
 
+#define MAX_MENU_COLOR_SPANS 8
+
+typedef struct {
+  UINTN Start;
+  UINTN Len;
+  UINT32 StartRgb;
+  UINT32 EndRgb;
+} RESOLVED_MENU_COLOR_SPAN;
+
 /**
-  Draw menu on the screen with optional per-character RGB gradient highlight
+  Draw menu on the screen with optional per-character RGB color spans
   @param[in] TargetMenu      The message info.
-  @param[in] HighlightWord   Optional substring to overdraw with gradient.
-  @param[in] StartRgb        Start color in 0x00RRGGBB format.
-  @param[in] EndRgb          End color in 0x00RRGGBB format.
+  @param[in] Spans           Optional array of substring color spans.
+  @param[in] SpanCount       Number of entries in Spans.
   @param[in, out] pHeight    The Pointer for increased height.
   @retval EFI_SUCCESS        The entry point is executed successfully.
   @retval other              Some error occurs when executing this entry point.
 **/
 STATIC EFI_STATUS
 DrawMenuInternal (MENU_MSG_INFO *TargetMenu,
-                  CONST CHAR8 *HighlightWord,
-                  UINT32 StartRgb,
-                  UINT32 EndRgb,
+                  CONST MENU_COLOR_SPAN *Spans,
+                  UINTN SpanCount,
                   UINT32 *pHeight)
 {
   EFI_STATUS Status = EFI_SUCCESS;
@@ -498,9 +505,9 @@ DrawMenuInternal (MENU_MSG_INFO *TargetMenu,
   UINT32 Height = GetResolutionHeight ();
   UINT32 Width = GetResolutionWidth ();
   UINTN MsgLen = 0;
-  UINTN MatchStart = 0;
-  UINTN MatchLen = 0;
-  BOOLEAN HasHighlight = FALSE;
+  RESOLVED_MENU_COLOR_SPAN Resolved[MAX_MENU_COLOR_SPANS];
+  UINTN ResolvedCount = 0;
+  UINTN SpanIdx;
 
   if (!Height || !Width) {
     Status = EFI_OUT_OF_RESOURCES;
@@ -536,16 +543,24 @@ DrawMenuInternal (MENU_MSG_INFO *TargetMenu,
   AsciiStrToUnicodeStrS (TargetMenu->Msg, FontMessage, MAX_MSG_SIZE);
   MsgLen = StrLen (FontMessage);
 
-  if (HighlightWord != NULL && HighlightWord[0] != '\0') {
-    CONST CHAR8 *MatchPtr = AsciiStrStr (TargetMenu->Msg, HighlightWord);
-    if (MatchPtr != NULL) {
-      HasHighlight = TRUE;
-      MatchStart = (UINTN)(MatchPtr - TargetMenu->Msg);
-      MatchLen = AsciiStrLen (HighlightWord);
+  if (Spans != NULL && SpanCount > 0) {
+    for (SpanIdx = 0;
+         SpanIdx < SpanCount && ResolvedCount < MAX_MENU_COLOR_SPANS;
+         SpanIdx++) {
+      if (Spans[SpanIdx].Word != NULL && Spans[SpanIdx].Word[0] != '\0') {
+        CONST CHAR8 *MatchPtr = AsciiStrStr (TargetMenu->Msg, Spans[SpanIdx].Word);
+        if (MatchPtr != NULL) {
+          Resolved[ResolvedCount].Start = (UINTN)(MatchPtr - TargetMenu->Msg);
+          Resolved[ResolvedCount].Len = AsciiStrLen (Spans[SpanIdx].Word);
+          Resolved[ResolvedCount].StartRgb = Spans[SpanIdx].StartRgb;
+          Resolved[ResolvedCount].EndRgb = Spans[SpanIdx].EndRgb;
+          ResolvedCount++;
+        }
+      }
     }
   }
 
-  if (HasHighlight && MsgLen > 0) {
+  if (ResolvedCount > 0 && MsgLen > 0) {
     ColumnInfoArray = AllocateZeroPool ((MsgLen + 1) * sizeof (UINTN));
   }
 
@@ -572,15 +587,8 @@ DrawMenuInternal (MENU_MSG_INFO *TargetMenu,
     *pHeight = RowInfoArraySize * RowInfoArray[0].LineHeight;
   }
 
-  if (HasHighlight && ColumnInfoArray != NULL &&
+  if (ResolvedCount > 0 && ColumnInfoArray != NULL &&
       RowInfoArray != NULL && RowInfoArraySize > 0) {
-    UINTN StartR = (StartRgb >> 16) & 0xFFU;
-    UINTN StartG = (StartRgb >> 8) & 0xFFU;
-    UINTN StartB = StartRgb & 0xFFU;
-    UINTN EndR = (EndRgb >> 16) & 0xFFU;
-    UINTN EndG = (EndRgb >> 8) & 0xFFU;
-    UINTN EndB = EndRgb & 0xFFU;
-    UINTN Denom = (MatchLen > 1) ? (MatchLen - 1) : 1;
     UINTN ColIdx = 0;
     UINTN RowY = TargetMenu->Location;
     UINTN RowIdx;
@@ -603,32 +611,46 @@ DrawMenuInternal (MENU_MSG_INFO *TargetMenu,
         UINTN CharX = (ColIdx < MsgLen) ? ColumnInfoArray[ColIdx] : (UINTN)~0;
         ColIdx++;
 
-        if (CharIdx >= MatchStart && CharIdx < (MatchStart + MatchLen) &&
-            CharX != (UINTN)~0 && CharX < Width && RowY < Height) {
-          UINTN Step = CharIdx - MatchStart;
-          CHAR16 CharStr[2];
-          EFI_IMAGE_OUTPUT *CharBlt = BltBuffer;
+        if (CharX == (UINTN)~0 || CharX >= Width || RowY >= Height) {
+          continue;
+        }
 
-          FontDisplayInfo->ForegroundColor.Red =
-              (UINT8)((StartR * (Denom - Step) + EndR * Step + (Denom / 2)) / Denom);
-          FontDisplayInfo->ForegroundColor.Green =
-              (UINT8)((StartG * (Denom - Step) + EndG * Step + (Denom / 2)) / Denom);
-          FontDisplayInfo->ForegroundColor.Blue =
-              (UINT8)((StartB * (Denom - Step) + EndB * Step + (Denom / 2)) / Denom);
-          CharStr[0] = FontMessage[CharIdx];
-          CharStr[1] = L'\0';
+        for (SpanIdx = 0; SpanIdx < ResolvedCount; SpanIdx++) {
+          if (CharIdx >= Resolved[SpanIdx].Start &&
+              CharIdx < (Resolved[SpanIdx].Start + Resolved[SpanIdx].Len)) {
+            UINTN StartR = (Resolved[SpanIdx].StartRgb >> 16) & 0xFFU;
+            UINTN StartG = (Resolved[SpanIdx].StartRgb >> 8) & 0xFFU;
+            UINTN StartB = Resolved[SpanIdx].StartRgb & 0xFFU;
+            UINTN EndR = (Resolved[SpanIdx].EndRgb >> 16) & 0xFFU;
+            UINTN EndG = (Resolved[SpanIdx].EndRgb >> 8) & 0xFFU;
+            UINTN EndB = Resolved[SpanIdx].EndRgb & 0xFFU;
+            UINTN Denom = (Resolved[SpanIdx].Len > 1) ? (Resolved[SpanIdx].Len - 1) : 1;
+            UINTN Step = CharIdx - Resolved[SpanIdx].Start;
+            CHAR16 CharStr[2];
+            EFI_IMAGE_OUTPUT *CharBlt = BltBuffer;
 
-          gHiiFont->StringToImage (
-              gHiiFont,
-              EFI_HII_DIRECT_TO_SCREEN,
-              CharStr,
-              FontDisplayInfo,
-              &CharBlt,
-              CharX,
-              RowY,
-              NULL,
-              NULL,
-              NULL);
+            FontDisplayInfo->ForegroundColor.Red =
+                (UINT8)((StartR * (Denom - Step) + EndR * Step + (Denom / 2)) / Denom);
+            FontDisplayInfo->ForegroundColor.Green =
+                (UINT8)((StartG * (Denom - Step) + EndG * Step + (Denom / 2)) / Denom);
+            FontDisplayInfo->ForegroundColor.Blue =
+                (UINT8)((StartB * (Denom - Step) + EndB * Step + (Denom / 2)) / Denom);
+            CharStr[0] = FontMessage[CharIdx];
+            CharStr[1] = L'\0';
+
+            gHiiFont->StringToImage (
+                gHiiFont,
+                EFI_HII_DIRECT_TO_SCREEN,
+                CharStr,
+                FontDisplayInfo,
+                &CharBlt,
+                CharX,
+                RowY,
+                NULL,
+                NULL,
+                NULL);
+            break;
+          }
         }
       }
 
@@ -679,7 +701,25 @@ Exit:
 EFI_STATUS
 DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *pHeight)
 {
-  return DrawMenuInternal (TargetMenu, NULL, 0, 0, pHeight);
+  return DrawMenuInternal (TargetMenu, NULL, 0, pHeight);
+}
+
+/**
+  Draw menu on the screen with multiple per-character RGB color spans
+  @param[in] TargetMenu    The message info.
+  @param[in] Spans         Array of substring color spans.
+  @param[in] SpanCount     Number of entries in Spans.
+  @param[in, out] pHeight  The Pointer for increased height.
+  @retval EFI_SUCCESS      The entry point is executed successfully.
+  @retval other            Some error occurs when executing this entry point.
+**/
+EFI_STATUS
+DrawMenuWithColorSpans (MENU_MSG_INFO *TargetMenu,
+                        CONST MENU_COLOR_SPAN *Spans,
+                        UINTN SpanCount,
+                        UINT32 *pHeight)
+{
+  return DrawMenuInternal (TargetMenu, Spans, SpanCount, pHeight);
 }
 
 /**
@@ -699,7 +739,12 @@ DrawMenuWithGradient (MENU_MSG_INFO *TargetMenu,
                       UINT32 EndRgb,
                       UINT32 *pHeight)
 {
-  return DrawMenuInternal (TargetMenu, HighlightWord, StartRgb, EndRgb, pHeight);
+  MENU_COLOR_SPAN Span;
+
+  Span.Word = HighlightWord;
+  Span.StartRgb = StartRgb;
+  Span.EndRgb = EndRgb;
+  return DrawMenuInternal (TargetMenu, &Span, 1, pHeight);
 }
 
 /**
