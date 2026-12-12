@@ -26,8 +26,8 @@
  * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 #include "AutoGen.h"
+#include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
-#include <Library/DeviceInfo.h>
 #include <Library/DeviceInfo.h>
 #include <Library/DrawUI.h>
 #include <Library/FastbootMenu.h>
@@ -50,6 +50,208 @@
 STATIC UINT64 StartTimer;
 STATIC EFI_EVENT CallbackKeyDetection;
 STATIC BOOLEAN mBootToEspRequested = FALSE;
+STATIC BOOLEAN mPostAblCfgLoaded = FALSE;
+STATIC BOOLEAN mPrimaryBootEspCached = FALSE;
+
+#define POST_ABL_MISC_OFFSET   0x1000U
+#define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
+#define POST_ABL_MISC_VERSION  1U
+
+typedef struct {
+  UINT32 Magic;
+  UINT16 Version;
+  UINT8  PrimaryBootEsp;
+  UINT8  OneShotAction;
+  UINT8  Reserved[20];
+  UINT32 Crc32;
+} POST_ABL_MISC_CFG;
+
+STATIC EFI_STATUS
+LocateMiscPartitionBlkIo (
+  OUT EFI_BLOCK_IO_PROTOCOL **OutBlkIo
+  )
+{
+  EFI_STATUS        Status;
+  PartiSelectFilter HandleFilter;
+  HandleInfo        HandleInfoList[1];
+  UINT32            MaxHandles;
+  UINT32            BlkIOAttrib;
+  CHAR16            MiscLabel[] = L"misc";
+  EFI_GUID          MiscGuid = gEfiMiscPartitionGuid;
+
+  if (OutBlkIo == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  *OutBlkIo = NULL;
+
+  BlkIOAttrib = BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
+                BLK_IO_SEL_PARTITIONED_GPT |
+                BLK_IO_SEL_MATCH_PARTITION_LABEL;
+  ZeroMem (&HandleFilter, sizeof (HandleFilter));
+  HandleFilter.PartitionLabel = MiscLabel;
+  MaxHandles = ARRAY_SIZE (HandleInfoList);
+
+  Status = GetBlkIOHandles (BlkIOAttrib, &HandleFilter, HandleInfoList, &MaxHandles);
+  if (EFI_ERROR (Status) || MaxHandles == 0) {
+    BlkIOAttrib = BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
+                  BLK_IO_SEL_PARTITIONED_GPT |
+                  BLK_IO_SEL_MATCH_PARTITION_TYPE_GUID;
+    ZeroMem (&HandleFilter, sizeof (HandleFilter));
+    HandleFilter.PartitionType = &MiscGuid;
+    MaxHandles = ARRAY_SIZE (HandleInfoList);
+    Status = GetBlkIOHandles (BlkIOAttrib, &HandleFilter, HandleInfoList, &MaxHandles);
+  }
+
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if (MaxHandles == 0 || HandleInfoList[0].BlkIo == NULL ||
+      HandleInfoList[0].BlkIo->Media == NULL ||
+      HandleInfoList[0].BlkIo->Media->BlockSize == 0) {
+    return EFI_NOT_FOUND;
+  }
+
+  *OutBlkIo = HandleInfoList[0].BlkIo;
+  return EFI_SUCCESS;
+}
+
+STATIC EFI_STATUS
+ReadPostAblMiscCfg (
+  OUT BOOLEAN *OutPrimaryBootEsp,
+  OUT UINT8   *OutOneShotAction
+  )
+{
+  EFI_STATUS            Status;
+  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+  UINT32                BlockSize;
+  EFI_LBA               Lba;
+  UINTN                 OffsetInBlock;
+  UINT8                 *Buf = NULL;
+  POST_ABL_MISC_CFG     Cfg;
+  UINT32                CalcCrc = 0;
+
+  if (OutPrimaryBootEsp != NULL) {
+    *OutPrimaryBootEsp = FALSE;
+  }
+  if (OutOneShotAction != NULL) {
+    *OutOneShotAction = POST_ABL_ONESHOT_NONE;
+  }
+
+  Status = LocateMiscPartitionBlkIo (&BlkIo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  Lba = POST_ABL_MISC_OFFSET / BlockSize;
+  OffsetInBlock = POST_ABL_MISC_OFFSET % BlockSize;
+  if (OffsetInBlock + sizeof (POST_ABL_MISC_CFG) > BlockSize ||
+      Lba > BlkIo->Media->LastBlock) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Buf = AllocateZeroPool (BlockSize);
+  if (Buf == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+  if (EFI_ERROR (Status)) {
+    FreePool (Buf);
+    return Status;
+  }
+
+  CopyMem (&Cfg, Buf + OffsetInBlock, sizeof (Cfg));
+  FreePool (Buf);
+
+  if (Cfg.Magic != POST_ABL_MISC_MAGIC ||
+      Cfg.Version != POST_ABL_MISC_VERSION) {
+    return EFI_NOT_FOUND;
+  }
+
+  Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &CalcCrc);
+  if (EFI_ERROR (Status) || CalcCrc != Cfg.Crc32) {
+    DEBUG ((EFI_D_ERROR,
+            "Post-ABL misc cfg CRC mismatch (got 0x%08x, expected 0x%08x)\n",
+            CalcCrc,
+            Cfg.Crc32));
+    return EFI_CRC_ERROR;
+  }
+
+  if (OutPrimaryBootEsp != NULL) {
+    *OutPrimaryBootEsp = (Cfg.PrimaryBootEsp != 0);
+  }
+  if (OutOneShotAction != NULL) {
+    *OutOneShotAction = Cfg.OneShotAction;
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC EFI_STATUS
+WritePostAblMiscCfg (
+  IN BOOLEAN PrimaryBootEsp,
+  IN UINT8   OneShotAction
+  )
+{
+  EFI_STATUS            Status;
+  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+  UINT32                BlockSize;
+  EFI_LBA               Lba;
+  UINTN                 OffsetInBlock;
+  UINT8                 *Buf = NULL;
+  POST_ABL_MISC_CFG     Cfg;
+
+  Status = LocateMiscPartitionBlkIo (&BlkIo);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "WritePostAblMiscCfg: locate misc failed: %r\n", Status));
+    return Status;
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  Lba = POST_ABL_MISC_OFFSET / BlockSize;
+  OffsetInBlock = POST_ABL_MISC_OFFSET % BlockSize;
+  if (OffsetInBlock + sizeof (POST_ABL_MISC_CFG) > BlockSize ||
+      Lba > BlkIo->Media->LastBlock) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Buf = AllocateZeroPool (BlockSize);
+  if (Buf == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+  if (EFI_ERROR (Status)) {
+    ZeroMem (Buf, BlockSize);
+  }
+
+  ZeroMem (&Cfg, sizeof (Cfg));
+  Cfg.Magic = POST_ABL_MISC_MAGIC;
+  Cfg.Version = POST_ABL_MISC_VERSION;
+  Cfg.PrimaryBootEsp = PrimaryBootEsp ? 1U : 0U;
+  Cfg.OneShotAction = OneShotAction;
+  Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
+  if (EFI_ERROR (Status)) {
+    FreePool (Buf);
+    return Status;
+  }
+
+  CopyMem (Buf + OffsetInBlock, &Cfg, sizeof (Cfg));
+  Status = BlkIo->WriteBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+  FreePool (Buf);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "WritePostAblMiscCfg: WriteBlocks failed: %r\n", Status));
+    return Status;
+  }
+
+  if (BlkIo->FlushBlocks != NULL) {
+    BlkIo->FlushBlocks (BlkIo);
+  }
+
+  mPrimaryBootEspCached = PrimaryBootEsp;
+  mPostAblCfgLoaded = TRUE;
+  return EFI_SUCCESS;
+}
 
 BOOLEAN IsBootToEspRequested (VOID)
 {
@@ -66,44 +268,88 @@ VOID ClearBootToEspRequest (VOID)
   mBootToEspRequested = FALSE;
 }
 
-BOOLEAN IsPrimaryBootEspEnabled (VOID)
+VOID
+ConsumePostAblOneShotAndInitCfg (
+  OUT UINT8 *OutOneShotAction
+  )
 {
   EFI_STATUS Status;
-  UINT8 Value = 0;
-  UINTN DataSize = sizeof (Value);
+  BOOLEAN    PrimaryBootEsp = FALSE;
+  UINT8      OneShotAction = POST_ABL_ONESHOT_NONE;
 
-  Status = gRT->GetVariable ((CHAR16 *)L"PrimaryBootEsp",
-                             &gQcomTokenSpaceGuid,
-                             NULL,
-                             &DataSize,
-                             &Value);
-  if (!EFI_ERROR (Status) && (Value != 0)) {
-    return TRUE;
+  Status = ReadPostAblMiscCfg (&PrimaryBootEsp, &OneShotAction);
+  if (EFI_ERROR (Status)) {
+    mPrimaryBootEspCached = FALSE;
+    mPostAblCfgLoaded = TRUE;
+    if (OutOneShotAction != NULL) {
+      *OutOneShotAction = POST_ABL_ONESHOT_NONE;
+    }
+    return;
   }
-  return FALSE;
+
+  mPrimaryBootEspCached = PrimaryBootEsp;
+  mPostAblCfgLoaded = TRUE;
+
+  if (OneShotAction != POST_ABL_ONESHOT_NONE) {
+    Status = WritePostAblMiscCfg (PrimaryBootEsp, POST_ABL_ONESHOT_NONE);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR,
+              "Failed to clear Post-ABL one-shot flag (%u): %r\n",
+              OneShotAction,
+              Status));
+    }
+  }
+
+  if (OutOneShotAction != NULL) {
+    *OutOneShotAction = OneShotAction;
+  }
+}
+
+BOOLEAN IsPrimaryBootEspEnabled (VOID)
+{
+  if (!mPostAblCfgLoaded) {
+    BOOLEAN PrimaryBootEsp = FALSE;
+    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootEsp, NULL))) {
+      mPrimaryBootEspCached = PrimaryBootEsp;
+    } else {
+      mPrimaryBootEspCached = FALSE;
+    }
+    mPostAblCfgLoaded = TRUE;
+  }
+  return mPrimaryBootEspCached;
 }
 
 STATIC VOID
 TogglePrimaryBootOs (VOID)
 {
   EFI_STATUS Status;
-  UINT8 Value = IsPrimaryBootEspEnabled () ? 0 : 1;
+  BOOLEAN    NewValue = !IsPrimaryBootEspEnabled ();
 
-  Status = gRT->SetVariable ((CHAR16 *)L"PrimaryBootEsp",
-                             &gQcomTokenSpaceGuid,
-                             EFI_VARIABLE_NON_VOLATILE |
-                             EFI_VARIABLE_BOOTSERVICE_ACCESS |
-                             EFI_VARIABLE_RUNTIME_ACCESS,
-                             sizeof (Value),
-                             &Value);
+  Status = WritePostAblMiscCfg (NewValue, POST_ABL_ONESHOT_NONE);
   if (EFI_ERROR (Status)) {
-    gRT->SetVariable ((CHAR16 *)L"PrimaryBootEsp",
-                      &gQcomTokenSpaceGuid,
-                      EFI_VARIABLE_BOOTSERVICE_ACCESS |
-                      EFI_VARIABLE_RUNTIME_ACCESS,
-                      sizeof (Value),
-                      &Value);
+    DEBUG ((EFI_D_ERROR, "TogglePrimaryBootOs: persist to misc failed: %r\n", Status));
+    mPrimaryBootEspCached = NewValue;
+    mPostAblCfgLoaded = TRUE;
   }
+}
+
+EFI_STATUS
+RequestPostAblFastbootOneShot (VOID)
+{
+  return WritePostAblMiscCfg (IsPrimaryBootEspEnabled (),
+                              POST_ABL_ONESHOT_FASTBOOT_MENU);
+}
+
+VOID
+RebootToPostAblFastboot (VOID)
+{
+  EFI_STATUS Status = RequestPostAblFastbootOneShot ();
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "RebootToPostAblFastboot: failed to write misc flag: %r\n",
+            Status));
+  }
+  RebootDevice (NORMAL_MODE);
 }
 
 STATIC VOID
@@ -119,7 +365,7 @@ SwitchToAlternateSlotAndReboot (VOID)
     DEBUG ((EFI_D_ERROR, "Failed to switch active slot\n"));
     return;
   }
-  RebootDevice (FASTBOOT_MODE);
+  RebootDevice (NORMAL_MODE);
 }
 
 typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
@@ -196,13 +442,23 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     RebootDevice (RECOVERY_MODE);
     break;
   case RESTART:
-    RebootDevice (NORMAL_MODE);
+    if (IsPrimaryBootEspEnabled ()) {
+      RequestBootToEsp ();
+      ExitMenuKeysDetection ();
+    } else {
+      DEBUG ((EFI_D_WARN,
+              "[Fastboot] Primary Boot OS is Post-ABL Fastboot; staying in menu\n"));
+      DisplayFastbootMenu ();
+    }
     break;
   case POWEROFF:
     ShutdownDevice ();
     break;
   case FASTBOOT:
     RebootDevice (FASTBOOT_MODE);
+    break;
+  case REBOOT_POST_ABL_FASTBOOT:
+    RebootToPostAblFastboot ();
     break;
   case CONTINUE:
     /* Continue boot, no need to detect the keys'status */

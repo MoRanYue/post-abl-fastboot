@@ -2693,27 +2693,15 @@ CmdUpdateSnapshot (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
 STATIC VOID
 CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
 {
-  EFI_STATUS Status = EFI_SUCCESS;
-  CHAR8 Resp[MAX_RSP_SIZE];
-  BootInfo Info = {0};
-
-  Info.MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
-  Status = LoadImageAndAuth (&Info);
-  if (Status != EFI_SUCCESS) {
-    AsciiSPrint (Resp, sizeof (Resp), "Failed to load image from partition: %r",
-                 Status);
-    FastbootFail (Resp);
+  if (IsPrimaryBootEspEnabled ()) {
+    ExitMenuKeysDetection ();
+    FastbootOkay ("");
+    RequestBootToEsp ();
+    Finished = TRUE;
     return;
   }
 
-  /* Exit keys' detection firstly */
-  ExitMenuKeysDetection ();
-
-  FastbootOkay ("");
-  FastbootUsbDeviceStop ();
-  Finished = TRUE;
-  // call start Linux here
-  BootLinux (&Info);
+  FastbootFail ("Primary Boot OS is Post-ABL Fastboot");
 }
 
 STATIC VOID UpdateGetVarVariable (VOID)
@@ -2917,6 +2905,25 @@ CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
   DEBUG ((EFI_D_INFO, "Rebooting the device into bootloader mode\n"));
   FastbootOkay ("");
   RebootDevice (FASTBOOT_MODE);
+
+  // Shouldn't get here
+  FastbootFail ("Failed to reboot");
+}
+
+STATIC VOID
+CmdOemRebootPostAbl (CONST CHAR8 *arg, VOID *data, UINT32 sz)
+{
+  EFI_STATUS Status;
+
+  DEBUG ((EFI_D_INFO, "Rebooting the device into Post-ABL Fastboot\n"));
+  Status = RequestPostAblFastbootOneShot ();
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to write Post-ABL reboot flag to misc");
+    return;
+  }
+
+  FastbootOkay ("");
+  RebootDevice (NORMAL_MODE);
 
   // Shouldn't get here
   FastbootFail ("Failed to reboot");
@@ -3746,6 +3753,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem off-mode-charge", CmdOemOffModeCharger},
       {"oem select-display-panel", CmdOemSelectDisplayPanel},
       {"oem device-info", CmdOemDevinfo},
+      {"oem reboot-post-abl", CmdOemRebootPostAbl},
       {"continue", CmdContinue},
       {"reboot", CmdReboot},
 #ifdef DYNAMIC_PARTITION_SUPPORT

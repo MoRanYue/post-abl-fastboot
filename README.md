@@ -39,7 +39,9 @@
 3. **Post-ABL DXE 二进制兼容性补丁（共 6 个驱动）**：
    - `ClockDxe.efi`（`@0x427c -> 13000014`）：跳过 `Clock_DriverInit` 末尾的 SM8750 **CESTA**（`disp_cesta` `/soc/cesta@af27000`）重初始化循环，避免清除 ABL 留下的显示硬件投票导致灰屏。
    - `SPMIDxe` / `PmicDxe` / `QcomWDogDxe` / `UFSDxe` / `UsbConfigDxe`：跳过 post-ExitBootServices 二次 IOMMU/外设初始化并保留 USB/UFS 状态（排除 `GlinkDxe`）。
-4. **BDS 与 Fastboot 菜单**：移除多余启动项，直接引导 `LinuxLoader.efi` 进入带 `Boot to ESP`（`\EFI\BOOT\BOOTAA64.EFI`）的 Fastboot UI。
+4. **BDS 与 Fastboot 菜单**：移除多余启动项，直接引导 `LinuxLoader.efi` 进入带 `Boot to ESP`（`\EFI\BOOT\BOOTAA64.EFI`）的 Fastboot UI：
+   - **定向 `PM_PON_SOFT_SPARE`（`PMK8550 SDAM_2 0x7148`）写入**：保留 `SPMIDxe` / `PmicDxe` 启动期全部 PMIC 写屏蔽补丁不动，仅在 `ShutdownServices.c` 的 `RebootDevice()` 即将重启前通过未修改的 `gQcomSpmiProtocolGuid`（`ReadLong` / `WriteLong`）按需写入 `0x7148`（`bits[7:1]`，保留 `bit 0`），使 **`Reboot to ABL`** 与 **`fastboot reboot bootloader`** 能够真正冷重启进入原厂 ABL Fastboot；`NORMAL_MODE`（`Reboot to Post-ABL Fastboot` / `fastboot reboot`）在位域已清零时不产生额外 SPMI 写。
+   - **`misc`（`+0x1000` Vendor Bootloader 块）持久化与一次性标志**：在 `misc` 偏移 `0x1000`（LBA 1，与 `0x0000` AOSP BCB 及 `0x8000` Virtual A/B 隔离）保存带 `'PABL'` 魔数与 CRC32 校验的配置，用于持久化 **`Toggle Primary Boot OS`**（`UEFI ESP` / `Post-ABL Fastboot`）以及一次性标记 **`Reboot to Post-ABL Fastboot`** / **`fastboot oem reboot-post-abl`**（进入 `LinuxLoader` 后立即消费并清零该一次性标记；平时只读不写）。当默认启动目标为 `UEFI ESP` 时，正常开机（或 `fastboot reboot`）直通 ESP，通过 `Reboot to Post-ABL Fastboot`、`fastboot oem reboot-post-abl` 或开机按住 `Vol Down` 可停留在菜单；菜单 **`START`** 与 **`fastboot continue`** 则直接继续引导默认启动目标。
 5. **VerifiedBoot 状态、USB 描述符与联想 GSN/PSN**：
    - 在 `LinuxLoaderLib.c` 与 `DeviceInfo.c` 中恢复对 `QCOM_VERIFIEDBOOT_PROTOCOL` 的 `VBIsDeviceSecure` 与 `VBRwDeviceState (READ_CONFIG)` 调用，并在其失败或 magic 不匹配时只读回退解析 GPT `devinfo` 分区。
    - `UsbDescriptors.c` 已切换至联想原厂/标准 Fastboot USB VID/PID `0x18D1:0xD00D`（`Google` / `Android` / `fastboot`）。

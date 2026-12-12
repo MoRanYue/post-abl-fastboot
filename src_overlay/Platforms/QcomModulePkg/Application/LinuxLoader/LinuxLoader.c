@@ -291,6 +291,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 
   UINT32 BootReason = FASTBOOT_MODE;
   UINT32 KeyPressed = SCAN_NULL;
+  UINT8 OneShotAction = POST_ABL_ONESHOT_NONE;
   /* MultiSlot Boot */
   BOOLEAN MultiSlotBoot = FALSE;
 
@@ -335,7 +336,13 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     }
   }
 
-  if (IsPrimaryBootEspEnabled ()) {
+  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
+
+  if (OneShotAction == POST_ABL_ONESHOT_FASTBOOT_MENU) {
+    DEBUG ((EFI_D_WARN,
+            "LinuxLoader: Post-ABL Fastboot one-shot flag detected\n"));
+    BootIntoFastboot = TRUE;
+  } else if (IsPrimaryBootEspEnabled ()) {
     Status = GetKeyPress (&KeyPressed);
     if (Status == EFI_SUCCESS && KeyPressed == SCAN_DOWN) {
       BootIntoFastboot = TRUE;

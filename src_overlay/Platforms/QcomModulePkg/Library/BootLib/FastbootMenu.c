@@ -44,7 +44,14 @@ STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
      OPTION_ITEM,
      0,
      TOGGLE_PRIMARY_OS},
-    {{"Restart bootloader"},
+    {{"Reboot to Post-ABL Fastboot"},
+     BIG_FACTOR,
+     BGR_CYAN,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     REBOOT_POST_ABL_FASTBOOT},
+    {{"Reboot to ABL"},
      BIG_FACTOR,
      BGR_RED,
      BGR_BLACK,
@@ -307,7 +314,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Primary Boot OS - %a",
-                   IsPrimaryBootEspEnabled () ? "UEFI ESP" : "Android");
+                   IsPrimaryBootEspEnabled () ? "UEFI ESP" : "Post-ABL Fastboot");
       break;
     }
 

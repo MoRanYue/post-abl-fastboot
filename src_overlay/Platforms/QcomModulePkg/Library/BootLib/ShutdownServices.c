@@ -30,6 +30,113 @@
 #include <Library/TimerLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 
+#define PMK8550_PON_SOFT_SPARE_BUS_ID    0U
+#define PMK8550_PON_SOFT_SPARE_SLAVE_ID  0U
+#define PMK8550_SDAM2_RESTART_REG        0x7148U
+#define PMK8550_PON_SOFT_SPARE_MASK      0xFEU
+
+typedef struct _EFI_QCOM_SPMI_PROTOCOL EFI_QCOM_SPMI_PROTOCOL;
+
+typedef
+UINT32
+(EFIAPI *EFI_SPMI_READ_LONG) (
+  IN EFI_QCOM_SPMI_PROTOCOL *This,
+  IN UINT32                  BusId,
+  IN UINT32                  SlaveId,
+  IN UINT32                  Priority,
+  IN UINT32                  RegAddr,
+  OUT UINT8                 *Data,
+  IN UINT32                  DataLen,
+  OUT UINT32                *TotalBytesRead OPTIONAL
+  );
+
+typedef
+UINT32
+(EFIAPI *EFI_SPMI_WRITE_LONG) (
+  IN EFI_QCOM_SPMI_PROTOCOL *This,
+  IN UINT32                  BusId,
+  IN UINT32                  SlaveId,
+  IN UINT32                  Priority,
+  IN UINT32                  RegAddr,
+  IN UINT8                  *Data,
+  IN UINT32                  DataLen
+  );
+
+struct _EFI_QCOM_SPMI_PROTOCOL {
+  UINT64              Revision;
+  EFI_SPMI_READ_LONG  ReadLong;
+  EFI_SPMI_WRITE_LONG WriteLong;
+};
+
+STATIC EFI_GUID mQcomSpmiProtocolGuid = {
+  0xfa5f306b,
+  0xf47d,
+  0x4ac4,
+  { 0xa4, 0x7d, 0x88, 0x2f, 0x82, 0x04, 0xec, 0x30 }
+};
+
+STATIC VOID
+SyncPmicSoftSpareRebootReason (
+  IN UINT8 RebootReason
+  )
+{
+  EFI_STATUS             Status;
+  EFI_QCOM_SPMI_PROTOCOL *Spmi = NULL;
+  UINT8                  OldVal = 0;
+  UINT8                  NewVal = 0;
+  UINT32                 BytesRead = 0;
+  UINT32                 SpmiRes;
+
+  Status = gBS->LocateProtocol (&mQcomSpmiProtocolGuid, NULL, (VOID **)&Spmi);
+  if (EFI_ERROR (Status) || Spmi == NULL ||
+      Spmi->ReadLong == NULL || Spmi->WriteLong == NULL) {
+    DEBUG ((EFI_D_ERROR,
+            "PM_PON_SOFT_SPARE(0x7148): LocateProtocol(SPMI) failed: %r\n",
+            Status));
+    return;
+  }
+
+  SpmiRes = Spmi->ReadLong (Spmi,
+                            PMK8550_PON_SOFT_SPARE_BUS_ID,
+                            PMK8550_PON_SOFT_SPARE_SLAVE_ID,
+                            0,
+                            PMK8550_SDAM2_RESTART_REG,
+                            &OldVal,
+                            1,
+                            &BytesRead);
+  if (SpmiRes != 0) {
+    DEBUG ((EFI_D_ERROR,
+            "PM_PON_SOFT_SPARE(0x7148): ReadLong failed: res=0x%x\n",
+            SpmiRes));
+    return;
+  }
+
+  NewVal = (UINT8)((OldVal & 0x01U) |
+                   (((UINT32)RebootReason << 1) & PMK8550_PON_SOFT_SPARE_MASK));
+  if (NewVal != OldVal) {
+    SpmiRes = Spmi->WriteLong (Spmi,
+                               PMK8550_PON_SOFT_SPARE_BUS_ID,
+                               PMK8550_PON_SOFT_SPARE_SLAVE_ID,
+                               0,
+                               PMK8550_SDAM2_RESTART_REG,
+                               &NewVal,
+                               1);
+    if (SpmiRes != 0) {
+      DEBUG ((EFI_D_ERROR,
+              "PM_PON_SOFT_SPARE(0x7148): WriteLong(0x%02x) failed: res=0x%x\n",
+              NewVal,
+              SpmiRes));
+      return;
+    }
+  }
+
+  DEBUG ((EFI_D_WARN,
+          "PM_PON_SOFT_SPARE(0x7148): 0x%02x -> 0x%02x (reason=%u)\n",
+          OldVal,
+          NewVal,
+          RebootReason));
+}
+
 EFI_STATUS ShutdownUefiBootServices (VOID)
 {
   EFI_STATUS Status;
@@ -41,7 +148,6 @@ EFI_STATUS ShutdownUefiBootServices (VOID)
   UINTN Pages;
 
   WaitForFlashFinished ();
-  FlushMuRingLogToLogFs ("exit-bs");
 
   MemoryMap = NULL;
   MemoryMapSize = 0;
@@ -106,7 +212,10 @@ RebootDevice (UINT8 RebootReason)
   EFI_STATUS Status = EFI_INVALID_PARAMETER;
 
   WaitForFlashFinished ();
-  FlushMuRingLogToLogFs ("reboot");
+
+  if (RebootReason != EMERGENCY_DLOAD) {
+    SyncPmicSoftSpareRebootReason (RebootReason);
+  }
 
   StrnCpyS (ResetData.DataBuffer, ARRAY_SIZE (ResetData.DataBuffer),
             (CONST CHAR16 *)STR_RESET_PARAM, ARRAY_SIZE (STR_RESET_PARAM) - 1);
@@ -128,7 +237,6 @@ VOID ShutdownDevice (VOID)
   EFI_STATUS Status = EFI_INVALID_PARAMETER;
 
   WaitForFlashFinished ();
-  FlushMuRingLogToLogFs ("shutdown");
 
   gRT->ResetSystem (EfiResetShutdown, Status, 0, NULL);
 

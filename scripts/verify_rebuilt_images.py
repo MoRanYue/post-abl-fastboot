@@ -442,8 +442,28 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
 
         assert b"Lenovo" in smbios_pe and b"TB522FU" in smbios_pe, f"{img_path.name}: SmBiosTableDxe missing Lenovo/TB522FU"
 
-        for s in [b"Boot to ESP", b"Toggle Primary Boot OS", b"Boot to Alternate Slot"]:
-            assert s in ll_pe, f"{img_path.name}: LinuxLoader missing menu string {s!r}"
+        for s in [
+            b"Boot to ESP",
+            b"Toggle Primary Boot OS",
+            b"Reboot to Post-ABL Fastboot",
+            b"Reboot to ABL",
+            b"Boot to Alternate Slot",
+            b"oem reboot-post-abl",
+            b"PM_PON_SOFT_SPARE(0x7148)",
+            b"Post-ABL misc cfg CRC mismatch",
+            b"LinuxLoader: Post-ABL Fastboot one-shot flag detected",
+        ]:
+            assert s in ll_pe, f"{img_path.name}: LinuxLoader missing menu/reboot string {s!r}"
+        assert (
+            struct.pack("<I", 0x4C424150) in ll_pe
+            or has_arm64_movz_imm16(ll_pe, 0x4150)
+        ), (
+            f"{img_path.name}: LinuxLoader missing misc control magic 'PABL' (0x4C424150)"
+        )
+        spmi_guid_bytes = uuid.UUID("fa5f306b-f47d-4ac4-a47d-882f8204ec30").bytes_le
+        assert spmi_guid_bytes in ll_pe, (
+            f"{img_path.name}: LinuxLoader missing gQcomSpmiProtocolGuid"
+        )
         esp_u16 = "\\EFI\\BOOT\\BOOTAA64.EFI".encode("utf-16le")
         assert esp_u16 in ll_pe, f"{img_path.name}: LinuxLoader missing UTF-16LE BOOTAA64.EFI path"
         for s in [b"Error Reading the secure state", b"VBRwDevice failed with", "devinfo".encode("utf-16le")]:
