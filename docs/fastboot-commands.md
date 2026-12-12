@@ -58,6 +58,7 @@ fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem devi
 | 命令 | 说明 |
 | --- | --- |
 | `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
+| `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot to EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
 | `fastboot continue` | 退出当前 Fastboot 菜单并继续引导默认启动目标 |
 | `fastboot getvar gsn` | 读取从 `oemowninfo` 解析的设备 GSN |

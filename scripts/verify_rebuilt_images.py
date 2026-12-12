@@ -447,13 +447,23 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"Toggle Primary Boot OS",
             b"Reboot to Post-ABL Fastboot",
             b"Reboot to ABL",
+            b"Reboot to EDL\x00",
             b"Boot to Alternate Slot",
             b"oem reboot-post-abl",
+            b"oem reboot-edl\x00",
+            b"Rebooting the device into EDL mode",
             b"PM_PON_SOFT_SPARE(0x7148)",
             b"Post-ABL misc cfg CRC mismatch",
             b"LinuxLoader: Post-ABL Fastboot one-shot flag detected",
         ]:
             assert s in ll_pe, f"{img_path.name}: LinuxLoader missing menu/reboot string {s!r}"
+        edl_u16 = "EDL".encode("utf-16le") + b"\x00\x00"
+        assert edl_u16 in ll_pe, (
+            f"{img_path.name}: LinuxLoader missing UTF-16LE STR_RESET_PLAT_SPECIFIC_EDL ('EDL')"
+        )
+        assert b"DloadCookieAddr" in pei_pe and struct.pack("<I", 0x01FD9000) in pei_pe, (
+            f"{img_path.name}: PeiUniCore missing DloadCookieAddr=0x01FD9000 in PlatformConfigurationMap"
+        )
         assert (
             struct.pack("<I", 0x4C424150) in ll_pe
             or has_arm64_movz_imm16(ll_pe, 0x4150)

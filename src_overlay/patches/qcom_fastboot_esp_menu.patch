@@ -719,7 +719,7 @@
  #endif
 --- a/QcomModulePkg/Include/Library/DrawUI.h
 +++ b/QcomModulePkg/Include/Library/DrawUI.h
-@@ -150,7 +150,11 @@
+@@ -150,7 +150,12 @@
    FFBM,
    QMMI,
    ALTERNATESLOT,
@@ -728,6 +728,7 @@
 +  BOOT_ESP,
 +  TOGGLE_PRIMARY_OS,
 +  REBOOT_POST_ABL_FASTBOOT,
++  REBOOT_EDL,
    OPTION_ACTION_MAX,
  } OPTION_ITEM_ACTION;
  
@@ -4190,7 +4191,21 @@
       BIG_FACTOR,
       BGR_RED,
       BGR_BLACK,
-@@ -110,144 +134,109 @@
+@@ -102,6 +126,13 @@
+      OPTION_ITEM,
+      0,
+      RECOVER},
++    {{"Reboot to EDL"},
++     BIG_FACTOR,
++     BGR_RED,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
++     REBOOT_EDL},
+     {{"Power off"},
+      BIG_FACTOR,
+      BGR_WHITE,
+@@ -110,144 +141,109 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -4369,7 +4384,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +252,6 @@
+@@ -263,7 +259,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -4377,7 +4392,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +263,7 @@
+@@ -275,38 +270,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -4417,7 +4432,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,12 +275,6 @@
+@@ -318,12 +282,6 @@
    return Status;
  }
  
@@ -4430,7 +4445,7 @@
  STATIC EFI_STATUS
  FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
  {
-@@ -335,19 +286,12 @@
+@@ -335,19 +293,12 @@
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
    CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
@@ -4452,7 +4467,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,68 +300,82 @@
+@@ -356,68 +307,82 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -4579,7 +4594,7 @@
        break;
      }
  
-@@ -429,12 +387,11 @@
+@@ -429,12 +394,11 @@
    }
  
    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
@@ -4593,7 +4608,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +400,7 @@
+@@ -443,6 +407,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -4601,7 +4616,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +412,5 @@
+@@ -454,7 +419,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -6012,17 +6027,20 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +495,9 @@
+@@ -168,6 +495,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
 +  case REBOOT_POST_ABL_FASTBOOT:
 +    RebootToPostAblFastboot ();
 +    break;
++  case REBOOT_EDL:
++    RebootDevice (EMERGENCY_DLOAD);
++    break;
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +532,17 @@
+@@ -202,6 +535,17 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -6879,7 +6897,7 @@
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -229,7 +241,22 @@
+@@ -229,8 +241,23 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -6890,18 +6908,19 @@
 +{
 +  return (IsUnlocked () || mAllowDangerousCommands);
 +}
- 
++
 +STATIC BOOLEAN
 +IsCriticalCmdAllowed (VOID)
 +{
 +  return (IsUnlockCritical () || mAllowDangerousCommands);
 +}
-+
-+STATIC EFI_STATUS
-+GetPartitionSizeViaName (IN CHAR16 *PartName, OUT CHAR8 *PartSize);
+ 
  STATIC EFI_STATUS
++GetPartitionSizeViaName (IN CHAR16 *PartName, OUT CHAR8 *PartSize);
++STATIC EFI_STATUS
  FastbootCommandSetup (VOID *Base, UINT64 Size);
  STATIC VOID
+ AcceptCmd (IN UINT64 Size, IN CHAR8 *Data);
 @@ -351,8 +378,8 @@
    if (Reason == NULL)
      Reason = "";
@@ -7749,7 +7768,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +3417,25 @@
+@@ -3024,6 +3417,41 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -7772,10 +7791,26 @@
 +  FastbootFail ("Failed to reboot");
 +}
 +
++STATIC VOID
++CmdOemRebootEdl (CONST CHAR8 *arg, VOID *data, UINT32 sz)
++{
++  if ((arg != NULL) && (arg[0] != '\0')) {
++    FastbootFail ("Unknown command");
++    return;
++  }
++
++  DEBUG ((EFI_D_INFO, "Rebooting the device into EDL mode\n"));
++  FastbootOkay ("");
++  RebootDevice (EMERGENCY_DLOAD);
++
++  // Shouldn't get here
++  FastbootFail ("Failed to reboot");
++}
++
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +3870,11 @@
+@@ -3458,6 +3886,11 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -7787,7 +7822,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3742,7 +4159,7 @@
+@@ -3742,7 +4175,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -7796,7 +7831,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3826,15 +4243,25 @@
+@@ -3826,15 +4259,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -7827,7 +7862,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +4276,12 @@
+@@ -3849,10 +4292,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -7843,16 +7878,17 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +4415,8 @@
+@@ -3986,6 +4431,9 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
 +      {"oem reboot-post-abl", CmdOemRebootPostAbl},
++      {"oem reboot-edl", CmdOemRebootEdl},
 +      {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +4425,7 @@
+@@ -3994,6 +4442,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -7860,7 +7896,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +4440,50 @@
+@@ -4008,14 +4457,50 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -7915,7 +7951,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +4594,9 @@
+@@ -4126,3 +4611,9 @@
  {
    return mState;
  }

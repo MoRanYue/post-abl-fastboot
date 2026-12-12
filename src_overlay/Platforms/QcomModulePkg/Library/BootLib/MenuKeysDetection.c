@@ -498,6 +498,9 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
   case REBOOT_POST_ABL_FASTBOOT:
     RebootToPostAblFastboot ();
     break;
+  case REBOOT_EDL:
+    RebootDevice (EMERGENCY_DLOAD);
+    break;
   case CONTINUE:
     /* Continue boot, no need to detect the keys'status */
     ExitMenuKeysDetection ();

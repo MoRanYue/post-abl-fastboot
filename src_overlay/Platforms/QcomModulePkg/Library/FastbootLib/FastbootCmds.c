@@ -3436,6 +3436,22 @@ CmdOemRebootPostAbl (CONST CHAR8 *arg, VOID *data, UINT32 sz)
   FastbootFail ("Failed to reboot");
 }
 
+STATIC VOID
+CmdOemRebootEdl (CONST CHAR8 *arg, VOID *data, UINT32 sz)
+{
+  if ((arg != NULL) && (arg[0] != '\0')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  DEBUG ((EFI_D_INFO, "Rebooting the device into EDL mode\n"));
+  FastbootOkay ("");
+  RebootDevice (EMERGENCY_DLOAD);
+
+  // Shouldn't get here
+  FastbootFail ("Failed to reboot");
+}
+
 #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
      defined(ENABLE_UPDATE_PARTITIONS_CMDS))
 STATIC UINT8
@@ -4416,6 +4432,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
       {"oem device-info", CmdOemDevinfo},
       {"oem reboot-post-abl", CmdOemRebootPostAbl},
+      {"oem reboot-edl", CmdOemRebootEdl},
       {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
