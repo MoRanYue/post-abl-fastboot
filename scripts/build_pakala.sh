@@ -7,6 +7,7 @@ WORK_DIR="${WORK_DIR:-$HOME/edkii_tb522_work}"
 MU_DIR="${WORK_DIR}/mu_aloha_platforms"
 OUT_DIR="${REPO_WIN}/output"
 LOG_DIR="${REPO_WIN}/scripts"
+CLEAN_BUILD="${CLEAN_BUILD:-1}"
 
 mkdir -p "${WORK_DIR}/.nuget/packages" "${OUT_DIR}"
 export TMPDIR="${TMPDIR:-/tmp}"
@@ -21,12 +22,30 @@ source "${WORK_DIR}/venv/bin/activate"
 
 cd "${MU_DIR}"
 
-echo "[1/6] Syncing Silicon/QC/Sm8750 and src_overlay..."
-rm -rf Silicon/QC/Sm8750/QcomPkg Platforms/PakalaPkg
-mkdir -p Silicon/QC/Sm8750
-cp -a Silicon/QC/Sm8850/QcomPkg Silicon/QC/Sm8750/QcomPkg
-cp -a "${REPO_WIN}/src_overlay/." .
-rm -rf "${MU_DIR}/patches"
+NEED_CLEAN=0
+if [ "${CLEAN_BUILD}" -eq 1 ] || \
+   [ ! -d "Silicon/QC/Sm8750/QcomPkg" ] || \
+   [ ! -d "Platforms/PakalaPkg" ] || \
+   [ ! -d "Build/PakalaPkg" ]; then
+    NEED_CLEAN=1
+fi
+
+if [ "${NEED_CLEAN}" -eq 1 ]; then
+    echo "[1/6] Clean sync: Silicon/QC/Sm8750, PakalaPkg, Build/PakalaPkg, and src_overlay..."
+    rm -rf Silicon/QC/Sm8750/QcomPkg Platforms/PakalaPkg Build/PakalaPkg
+    mkdir -p Silicon/QC/Sm8750
+    cp -a Silicon/QC/Sm8850/QcomPkg Silicon/QC/Sm8750/QcomPkg
+    cp -a "${REPO_WIN}/src_overlay/." .
+    rm -rf "${MU_DIR}/patches"
+else
+    echo "[1/6] Incremental sync: updating changed files from src_overlay (keeping Build/PakalaPkg)..."
+    if command -v rsync >/dev/null 2>&1; then
+        rsync -a --exclude=patches "${REPO_WIN}/src_overlay/." .
+    else
+        cp -au "${REPO_WIN}/src_overlay/." .
+        rm -rf "${MU_DIR}/patches"
+    fi
+fi
 
 echo "[2/6] Exporting QcomModulePkg patch..."
 mkdir -p "${REPO_WIN}/src_overlay/patches"
@@ -75,12 +94,18 @@ if [ ! -x "MU_BASECORE/BaseTools/Source/C/bin/GenFv" ]; then
 fi
 
 echo "[5/6] Building BootShim (UEFI_BASE=0xFF300000, UEFI_SIZE=0x00400000)..."
-chmod +x build_boot_shim.sh
-./build_boot_shim.sh -b 0xFF300000 -s 0x00400000
+if [ "${NEED_CLEAN}" -eq 0 ] && [ -f "BootShim/BootShim.bin" ]; then
+    echo "Incremental mode: BootShim/BootShim.bin exists, skipping BootShim rebuild."
+else
+    chmod +x build_boot_shim.sh
+    ./build_boot_shim.sh -b 0xFF300000 -s 0x00400000
+fi
 ls -la BootShim/BootShim.bin
 
 echo "[6/6] Building PakalaPkg NoSb for lenovo-tb522 (V4 image only)..."
-rm -rf Build/PakalaPkg
+if [ "${NEED_CLEAN}" -eq 1 ]; then
+    rm -rf Build/PakalaPkg
+fi
 python3 Platforms/PakalaPkg/PlatformBuildNoSb.py TARGET=DEBUG TARGET_DEVICE=lenovo-tb522
 
 cp -f Build/PakalaPkg/DEBUG_CLANGPDB/FV/SM8750_EFI.fd "${OUT_DIR}/SM8750_EFI_TB522_NOSB.fd"

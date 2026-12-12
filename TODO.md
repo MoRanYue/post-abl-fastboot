@@ -2,9 +2,8 @@
 
 当前版本已完成基础启动验证（DXE / BDS / `LinuxLoader` / Fastboot UI / 按键与 USB Gadget 均工作），但在产品化与原厂行为对齐方面仍有以下待办事项：
 
-## 1. 恢复或替代 `VBRWStateApp` 以修复安全启动与解锁状态读取
-- **现状问题**：当前 post-ABL UEFI 引导链路未拉起联想原厂 `VBRWStateApp`，导致 Fastboot UI 中显示的 `Secure Boot` 与 `Device State`（解锁状态）读取存在误差。
-- **后续方向**：分析原厂 `abl` / `uefi_a` 中 `VBRWStateApp` 与 `VerifiedBootDxe` / `QcomModulePkg` 之间传递 AVB / RPMB / UEFI 变量状态的协议或时机，在进入 `LinuxLoader` 前补齐状态初始化，使解锁与安全启动状态与设备实际一致。
+## 1. [x] 恢复 `VBIsDeviceSecure` 与 `VBRwDeviceState`（含只读 `devinfo` 分区回退）以修复安全启动与解锁状态读取
+- **已解决**：已确认原厂由 `VerifiedBootDxe` 提供 `QCOM_VERIFIEDBOOT_PROTOCOL`（`VBIsDeviceSecure` + `VBRwDeviceState`），而非 `VBRWStateApp`；现已在 `LinuxLoaderLib.c` 与 `DeviceInfo.c` 中恢复对 `VBIsDeviceSecure` 和 `VBRwDeviceState (READ_CONFIG)` 的调用，并在 `VBRwDeviceState` 失败或 magic 校验不匹配时只读回退解析 GPT `devinfo` 分区（仅当两者均失败时使用只读内存默认值，初始化全程不触发 `WRITE_CONFIG`）。
 
 ## 2. 修正 Fastboot USB VID/PID（当前沿用 Surface Duo ID）
 - **现状问题**：目前 `src_overlay/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c` 中的 Fastboot Gadget 描述符沿用了 Project Mu / Surface Duo 的 USB ID：
