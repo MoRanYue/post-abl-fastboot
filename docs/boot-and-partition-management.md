@@ -2,7 +2,7 @@
 
 [返回 README](../README.md)
 
-本文档说明 BDS 启动链路、Fastboot 菜单与默认系统切换、EDL 暖重启、`misc` 持久化标志、VerifiedBoot 状态读取、联想 GSN/PSN 标识以及 A/B 槽位重试计数保护的实现机制。
+本文档说明 BDS 启动链路、Fastboot 菜单与默认系统切换、EDL 暖重启、`misc` 持久化标志、VerifiedBoot 状态读取、联想 GSN/PSN 与区域标识以及 A/B 槽位重试计数保护的实现机制。
 
 ## BDS 与 Fastboot 菜单启动链路
 
@@ -48,6 +48,54 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 - VerifiedBoot 与 `devinfo` 只读回退：在 `LinuxLoaderLib.c` 与 `DeviceInfo.c` 中恢复对 `QCOM_VERIFIEDBOOT_PROTOCOL` 的 `VBIsDeviceSecure` 与 `VBRwDeviceState (READ_CONFIG)` 调用；当协议调用失败或 magic 校验不匹配时，只读回退解析 GPT `devinfo` 分区（初始化阶段严格只读，绝不触发 `WRITE_CONFIG`）。
 - USB Gadget 描述符：`UsbDescriptors.c` 已切换至联想原厂 / 标准 Android Fastboot USB VID/PID `0x18D1:0xD00D`（厂商 / 产品 / 接口字符串为 `Google` / `Android` / `fastboot`），在 Windows 设备管理器中枚举为标准 `Android Bootloader Interface`。
 - 联想 GSN 与 PSN 动态读取：`Board.h` / `Board.c`、`FastbootCmds.c` 与 `FastbootMenu.c` 支持从 GPT `oemowninfo` 分区动态读取联想 GSN（偏移 `+0x00`，32 字节）与 PSN（偏移 `+0x21`，32 字节），保留原始大写 GSN 作为 `serialno` 与 USB `iSerialNumber`，并额外暴露 `fastboot getvar gsn` / `psn` 及 Fastboot UI 的 `PSN -` 显示行（当 `oemowninfo` 不可用时自动回退至备用序列号逻辑）。
+
+## 扩展 `DeviceInfo` 布局、地区锁与 Fastboot 菜单地区显示
+
+### `DeviceInfo.h` 3352 字节扩展布局与联想区域锁字段
+
+在 `DeviceInfo.h` 中将 `DeviceInfo` 结构体在原有 3272 字节（至 `FrsSec[32]` 结束）的基础上向后扩展，使其与 TB522FU 原厂 `LinuxLoader` 的 `3352` 字节（`0x0D18`）结构完全对齐：
+
+- 现有关键字段偏移保持不变：`magic` 位于 `+0x0000`（13 字节），`rollback_index[32]`（32 个 `UINT64`）位于 `+0x0898`（2200 字节处，共 256 字节）。
+- 在 `FrsSec[32]` 之后（`+0x0CC8` / 3272 字节处）追加 76 字节联想私有结构 `OemRegionInfo`，其后为 4 字节结构尾部 8 字节对齐填充（总长 `3352` 字节 / `0x0D18`），非 `AUTO_VIRT_ABL` 构建下通过 `STATIC_ASSERT` 在编译期强制校验各偏移与尺寸。
+
+`OemRegionInfo`（`DeviceInfo + 0x0CC8`，76 字节）内部布局如下：
+
+| 相对偏移 | 长度 | 字段名 | 说明 |
+| --- | --- | --- | --- |
+| `+0x00` | 8 B | `Magic1` | 固定魔数 `LENOVO_REGION_MAGIC1`（`"deadbeef"`） |
+| `+0x08` | 4 B | `Version` | 区域锁结构版本号（`UINT32`，合法范围 `< 2`，即 `< LENOVO_REGION_MAX_VER`） |
+| `+0x0C` | 16 B | `Region` | NUL 结尾的 3 字符 ASCII 区域码（如 `PRC` 或 `ROW`） |
+| `+0x1C` | 8 B | `Magic2` | 固定魔数 `LENOVO_REGION_MAGIC2`（`"beefdead"`） |
+| `+0x24` | 40 B | `Reserved` | 保留字节 |
+
+`DeviceInfo.c` 在 `DeviceInfoInit()` 全程保持只读（不调用 `WRITE_CONFIG`），并同步记录实际命中的数据源 `DEVICE_INFO_SOURCE`（`GetDeviceInfoSourceString()` 返回 `"rpmb"`、`"devinfo-part"`、`"defaults"` 或 `"unknown"`）。`ReadOemRegionString()` 的解析规则如下：
+
+- 若 `FirstReadDevInfo` 尚未完成初始化，或 `DevInfoSource != DEVICE_INFO_SOURCE_RPMB`，输出 `"unavailable"` 并返回 `EFI_NOT_READY`。
+- 若 `Magic1` 与 `Magic2` 均不匹配，检查整个 76 字节 `OemRegion`：若全为 `0x00` 或全为 `0xFF`，判定 RPMB 可用但尚未写入地区锁，输出 `"unset"` 并返回 `EFI_NOT_FOUND`；若包含非空白数据则判定损坏，输出 `"corrupt"` 并返回 `EFI_COMPROMISED_DATA`。
+- 若仅单侧魔数无效、`Version >= 2`、遇到非可打印 ASCII 字符或去除尾部空白后长度不等于 3 字符，输出 `"corrupt"` 并返回 `EFI_COMPROMISED_DATA`。
+- 校验通过则输出 3 字符区域码并返回 `EFI_SUCCESS`。
+
+### `oemowninfo` `+0x00E4` 处 `countrycode` 读取逻辑
+
+`Board.h` 与 `Board.c` 新增 `BoardReadLenovoCountryCode()`，复用 `ReadLenovoOemOwnInfoField()` 从裸 GPT 分区 `oemowninfo` 偏移 `0x00E4`（`LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET`）读取长度 `0x0020`（`LENOVO_OEMOWNINFO_COUNTRYCODE_LEN`，32 字节）的 `countrycode` 字段（例如 `CNXX`）。`ReadLenovoOemOwnInfoField()` 对错误码进行了如下细分以区分异常与空字段：
+
+- 未找到 `oemowninfo` 分区返回 `EFI_NO_MEDIA`；块设备协议缺失或分区尺寸不足返回 `EFI_DEVICE_ERROR`；磁盘读块失败直接透传底层错误码。
+- 目标 32 字节字段全为 `0x00` 或全为 `0xFF`（或裁剪空白后为空且区域内仅含 `0x00`/`0xFF`/空白符）时，判定分区正常但该标志位未填写，返回 `EFI_NOT_FOUND`。
+- 若字段首字节为 `0x00`/`0xFF` 但后续包含非空白残余，或存在不可打印 ASCII 字符（`< 0x20` 或 `> 0x7E`），返回 `EFI_COMPROMISED_DATA`。
+- 成功读取有效 ASCII 字符串则返回 `EFI_SUCCESS`。
+
+### Fastboot 屏幕 `RPMB Region Info` 与 `Oemownerinfo Region Info` 显示规则
+
+`FastbootMenu.c` 在 `mFastbootCommonMsgInfo[]` 末尾追加了两行只读信息展示（格式 `<Key> - <value>`），对应变量同步通过 Fastboot `getvar` 发布（命令详见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)）：
+
+- `RPMB Region Info - <value>`：调用 `ReadOemRegionString()`：
+  - 返回 `EFI_NOT_FOUND`（RPMB 正常可用，但未检测到地区锁信息）：打印错误日志 `"No region lock info detected in RPMB, this is abnormal!"`，屏幕显示 `unknown`。
+  - 返回其他错误（`EFI_NOT_READY` 表示 `DevInfoSource != rpmb`，`EFI_COMPROMISED_DATA` 表示魔数损坏、版本 `>= 2` 或非 3 字码）：信息不具备诊断意义，屏幕统一显示 `unavailable` 以与 `unknown` 区分。
+  - 返回 `EFI_SUCCESS`：屏幕显示解析出的三字码（例如 `PRC`、`ROW`）。
+- `Oemownerinfo Region Info - <value>`：调用 `BoardReadLenovoCountryCode()`：
+  - 返回 `EFI_NOT_FOUND`（标志位为空，如全 `\0` 或全 `0xFF`）：屏幕显示 `unknown`。
+  - 返回其他错误（如找不到分区、读盘失败、字段损坏）或输出字符串为空：屏幕显示 `unavailable`。
+  - 返回 `EFI_SUCCESS`：屏幕显示正常解析的 `countrycode` 字符串（例如 `CNXX`）。
 
 ## A/B 槽位重试计数保护（`PartitionTableUpdate`）
 
