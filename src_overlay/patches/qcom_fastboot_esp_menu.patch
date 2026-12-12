@@ -1326,9 +1326,20 @@ index e06cf3bc..f718ed03
 diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c b/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
 old mode 100644
 new mode 100755
-index 84db2fa7..d5105c53
+index 84db2fa7..213fbe20
 --- a/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
 +++ b/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
+@@ -30,8 +30,8 @@
+ #include "FastbootCmds.h"
+ #include <Library/Board.h>
+ 
+-#define FAST_BOOT_VENDOR 0x045E
+-#define FAST_BOOT_IDPRODUCT 0x0C2F
++#define FAST_BOOT_VENDOR 0x18D1
++#define FAST_BOOT_IDPRODUCT 0xD00D
+ #define MAX_DESC_LEN 62
+ #define UUID_STR_LEN 36
+ 
 @@ -289,34 +289,27 @@ BuildDefaultDescriptors (OUT USB_DEVICE_DESCRIPTOR **DevDesc,
    UINT8 NumCfg = 0;
    CHAR8 Str_UUID[UUID_STR_LEN];

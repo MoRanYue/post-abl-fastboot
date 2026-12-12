@@ -446,6 +446,15 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         for s in [b"Error Reading the secure state", b"VBRwDevice failed with", "devinfo".encode("utf-16le")]:
             assert s in ll_pe, f"{img_path.name}: LinuxLoader missing VB/devinfo check string {s!r}"
 
+        expected_vidpid = struct.pack("<HH", 0x18D1, 0xD00D)
+        old_vidpid = struct.pack("<HH", 0x045E, 0x0C2F)
+        assert ll_pe.count(expected_vidpid) >= 2, (
+            f"{img_path.name}: LinuxLoader missing expected Fastboot USB VID/PID 18D1:D00D (HS+SS)"
+        )
+        assert old_vidpid not in ll_pe, (
+            f"{img_path.name}: LinuxLoader still contains old Surface Duo USB VID/PID 045E:0C2F"
+        )
+
         mem_checks = {
             "Global SYNC": check_mem_pair(pei_pe, 0x82600000, 0x00100000) and b"Global SYNC" in pei_pe,
             "FD Reserved I": check_mem_pair(pei_pe, 0xA7000000, 0x00400000) and b"FD Reserved I" in pei_pe,

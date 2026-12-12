@@ -61,4 +61,4 @@ fastboot boot output/uefi_tb522_nosb_v4.img
 ```
 
 > [!NOTE]
-> 如 [TODO.md](TODO.md) 第 2 项所述，当前版本在 Windows 设备管理器中会枚举为 **Surface Duo Fastboot**（`VID_045E&PID_0C2F` / `WinUSB`），可正常响应 `fastboot devices` 与各类 `fastboot` 命令。
+> 本镜像的 Fastboot USB Gadget 描述符已对齐联想原厂 `abl_a.img`（`VID_18D1&PID_D00D`，厂商/产品/接口字符串为 `Google` / `Android` / `fastboot`），在 Windows 设备管理器中会枚举为标准 **`Android Bootloader Interface`**，可正常响应 `fastboot devices` 与各类 `fastboot` 命令。更多待办与已知局限请见 [TODO.md](TODO.md)。
