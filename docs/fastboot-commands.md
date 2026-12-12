@@ -53,11 +53,54 @@ fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem devi
 - `oem device-info` 中的 `Device unlocked` / `Device critical unlocked` 行
 - `flashing unlock` / `lock` / `unlock_critical` / `lock_critical` 仍校验真实状态，避免误触发状态修改或擦除操作
 
+## `fastboot oem allow-rpmb-operations <0|1>`（RPMB 写操作易失开关）
+
+仿照 `oem allow-dangerous-commands` 的当次启动易失开关，只门控会改写 RPMB `DeviceInfo` 的两个命令（`oem clearindex` 与 `oem toggle-region`），不影响解锁状态判定，也不会改变 `fetch` / `flash` / `erase` 等命令的放行规则。开关仅保存在易失内存中，重启后自动失效（默认关闭）。
+
+用法与状态查询：
+
+```powershell
+fastboot oem allow-rpmb-operations 1   # 开启当次启动 RPMB 写操作（返回 allow-rpmb-operations: 1 (volatile)）
+fastboot oem allow-rpmb-operations 0   # 关闭（返回 allow-rpmb-operations: 0）
+fastboot oem allow-rpmb-operations     # 查询当前状态
+fastboot getvar allow-rpmb-operations  # 返回 yes / no（亦会在 oem device-info 中显示）
+```
+
+未开启时执行 RPMB 写命令会返回 `FAIL RPMB operations disabled, enable allow-rpmb-operations first`。
+
+## `fastboot oem clearindex`（清空全部回滚索引）
+
+将 RPMB `DeviceInfo.rollback_index[0..31]` 全部写为 `0` 并回写 RPMB，用于在 `NO_AVB` 布局下把回滚基线复位。写入前要求 `allow-rpmb-operations 1`，且当前 `devinfo-source` 必须为 `rpmb`（否则返回 `FAIL RPMB DeviceInfo unavailable`）。成功后同步刷新 `getvar rollback-index:0..31` 的缓存值。
+
+```powershell
+fastboot oem allow-rpmb-operations 1
+fastboot oem clearindex                # 返回 OKAY Cleared rollback indices: 0..31
+fastboot getvar rollback-index:0       # 返回 0
+```
+
+该命令会整体重写 3352 字节 `DeviceInfo`，其余字段（解锁状态、user key、persistent value、区域锁）沿用内存中的当前值。
+
+## `fastboot oem toggle-region <PRC|ROW>`（切换联想区域锁）
+
+重写 `DeviceInfo` 尾部 `+0x0CC8` 的 76 字节 `OemRegionInfo`：写入 `Magic1 = "deadbeef"`、`Version = 1`、`Region = <PRC|ROW>`、`Magic2 = "beefdead"`，其余保留字节清零，然后整结构回写 RPMB。写入前要求 `allow-rpmb-operations 1` 且数据源为 `rpmb`；参数字母大小写均可，长度必须为 3。
+
+```powershell
+fastboot oem allow-rpmb-operations 1
+fastboot oem toggle-region PRC         # 返回 OKAY RPMB region set to PRC
+fastboot getvar rpmb-region            # 返回 PRC
+```
+
+> [!WARNING]
+> 区域锁写入 RPMB 后立即生效且会改变设备地区判定，**错误的区域值可能导致系统或原厂组件行为异常，且无法在丢失 RPMB 写权限后回退**。请在确认目标地区后再执行。
+
 ## 其他扩展与常用命令速查
 
 | 命令 | 说明 |
 | --- | --- |
 | `fastboot flash <part>_ab <img_file>` | 在 A/B 多槽设备上一次刷写 `<part>_a` 与 `<part>_b` 两个槽位；预先校验两个槽位均存在，每刷完一个槽位发送一条 `INFO` 消息 `Flash <part>_a success` / `Flash <part>_b success`（若 GPT 中实际存在同名 `*_ab` 分区则按原名直刷） |
+| `fastboot oem allow-rpmb-operations <0\|1>` | 当次启动易失性 RPMB 写操作开关，仅门控 `oem clearindex` 与 `oem toggle-region` |
+| `fastboot oem clearindex` | 将 RPMB `DeviceInfo.rollback_index[0..31]` 全部清零并回写（需先开启 `allow-rpmb-operations`） |
+| `fastboot oem toggle-region <PRC\|ROW>` | 重写 RPMB `DeviceInfo` 尾部联想区域锁结构（需先开启 `allow-rpmb-operations`） |
 | `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot to EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
@@ -71,6 +114,7 @@ fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem devi
 | `fastboot getvar hwboardid` | 读取 `BoardIdDxe` 提供的硬件板号（`GetProjectHwID`） |
 | `fastboot getvar BL_UNLOCK_SN1` / `BL_UNLOCK_SN2` | 读取由 SoC 序列号与 UFS 产品序列号 SHA-256 派生的两部分解锁校验串 |
 | `fastboot getvar devinfo-source` | 读取当前 `DeviceInfo` 的实际数据源：`rpmb`、`devinfo-part` 或 `defaults` |
+| `fastboot getvar allow-rpmb-operations` | 读取当次启动 RPMB 写操作开关状态：`yes` / `no` |
 | `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |
 | `fastboot getvar oemowninfo-region` | 只读读取 `oemowninfo` 分区 `+0x00E4` 的 `countrycode` 字段（例如 `CNXX`） |
 | `fastboot getvar rollback-index:0` ~ `31` | 只读输出 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable` |
@@ -97,5 +141,5 @@ fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem devi
 
 ## RPMB 状态与回滚索引说明
 
-- 只读访问约束：`DeviceInfoInit()` 仅通过 `QCOM_VERIFIEDBOOT_PROTOCOL->VBRwDeviceState(READ_CONFIG)` 读取 `DeviceInfo`（扩展至 3352 字节以覆盖联想 76 字节区域锁结构），初始化与 Fastboot 变量读取全程不触发 `WRITE_CONFIG`。
+- 只读访问约束：`DeviceInfoInit()` 仅通过 `QCOM_VERIFIEDBOOT_PROTOCOL->VBRwDeviceState(READ_CONFIG)` 读取 `DeviceInfo`（扩展至 3352 字节以覆盖联想 76 字节区域锁结构），初始化与 Fastboot 变量读取全程不触发 `WRITE_CONFIG`；唯一的 RPMB 写入路径是显式且受 `allow-rpmb-operations` 门控的 `oem clearindex` / `oem toggle-region`。
 - `TZ_HLOS_BL_MILESTONE_FUSE` 门控：`keymaster64` TA 在读写 RPMB `DeviceInfo` 前会检查软件熔丝 `TZ_HLOS_BL_MILESTONE_FUSE`。在当前 `NO_AVB`（活动槽位无 `vbmeta`）布局下，原厂 ABL 在启动前不发送里程碑调用，Post-ABL 阶段可正常通过 RPMB 读取 `rpmb-region` 与 `rollback-index:0`..`31`（`devinfo-source` 为 `rpmb`）；若原厂槽位保留了完整 `vbmeta` 并经过原厂 ABL 的 `VBSendMilestone()` 流程，则进入 Post-ABL 后 `keymaster64` 会拒绝 RPMB 读写（返回 `-15` / `0x50`），此时 `devinfo-source` 会回退为 `devinfo-part` 或 `defaults`，并将 `rpmb-region` 与 `rollback-index:0`..`31` 标记为 `unavailable` 以避免误把默认值 `0` 当作真实 RPMB 基线。

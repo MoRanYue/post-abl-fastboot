@@ -604,6 +604,87 @@ ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen)
 }
 
 EFI_STATUS
+WriteOemRegion (IN CONST CHAR8 *Region)
+{
+  EFI_STATUS Status;
+  OemRegionInfo Backup;
+  UINTN RegionLen;
+
+  if (FirstReadDevInfo) {
+    DEBUG ((EFI_D_ERROR, "WriteOemRegion DeviceInfo not initalized \n"));
+    return EFI_NOT_STARTED;
+  }
+
+  if (Region == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  RegionLen = AsciiStrLen (Region);
+  if ((RegionLen == 0) || (RegionLen > LENOVO_REGION_STR_LEN)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (DevInfoSource != DEVICE_INFO_SOURCE_RPMB) {
+    DEBUG ((EFI_D_ERROR,
+            "WriteOemRegion: RPMB DeviceInfo unavailable (source=%a)\n",
+            GetDeviceInfoSourceString ()));
+    return EFI_NOT_READY;
+  }
+
+  gBS->CopyMem (&Backup, &DevInfo.OemRegion, sizeof (Backup));
+
+  gBS->SetMem (&DevInfo.OemRegion, sizeof (DevInfo.OemRegion), 0);
+  gBS->CopyMem (DevInfo.OemRegion.Magic1, LENOVO_REGION_MAGIC1,
+                LENOVO_REGION_MAGIC_LEN);
+  DevInfo.OemRegion.Version = LENOVO_REGION_VERSION;
+  AsciiStrnCpyS (DevInfo.OemRegion.Region, sizeof (DevInfo.OemRegion.Region),
+                 Region, RegionLen);
+  gBS->CopyMem (DevInfo.OemRegion.Magic2, LENOVO_REGION_MAGIC2,
+                LENOVO_REGION_MAGIC_LEN);
+
+  Status =
+      ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
+  if (EFI_ERROR (Status)) {
+    gBS->CopyMem (&DevInfo.OemRegion, &Backup, sizeof (Backup));
+    DEBUG ((EFI_D_ERROR, "Unable to write RPMB region lock: %r\n", Status));
+  }
+
+  return Status;
+}
+
+EFI_STATUS
+ClearAllRollbackIndices (VOID)
+{
+  EFI_STATUS Status;
+  UINT64 Backup[MAX_VB_PARTITIONS];
+
+  if (FirstReadDevInfo) {
+    DEBUG ((EFI_D_ERROR, "ClearAllRollbackIndices DeviceInfo not initalized \n"));
+    return EFI_NOT_STARTED;
+  }
+
+  if (DevInfoSource != DEVICE_INFO_SOURCE_RPMB) {
+    DEBUG ((EFI_D_ERROR,
+            "ClearAllRollbackIndices: RPMB DeviceInfo unavailable (source=%a)\n",
+            GetDeviceInfoSourceString ()));
+    return EFI_NOT_READY;
+  }
+
+  gBS->CopyMem (Backup, DevInfo.rollback_index, sizeof (Backup));
+  gBS->SetMem (DevInfo.rollback_index, sizeof (DevInfo.rollback_index), 0);
+
+  Status =
+      ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
+  if (EFI_ERROR (Status)) {
+    gBS->CopyMem (DevInfo.rollback_index, Backup, sizeof (Backup));
+    DEBUG ((EFI_D_ERROR, "Unable to clear RPMB rollback indices: %r\n",
+            Status));
+  }
+
+  return Status;
+}
+
+EFI_STATUS
 ReadRollbackIndex (UINT32 Loc, UINT64 *RollbackIndex)
 {
   EFI_STATUS Status = EFI_SUCCESS;

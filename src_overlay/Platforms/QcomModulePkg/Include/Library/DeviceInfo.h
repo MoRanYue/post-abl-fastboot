@@ -86,6 +86,7 @@
 #define LENOVO_REGION_STR_LEN   16
 #define LENOVO_REGION_RSVD_LEN  40
 #define LENOVO_REGION_MAX_VER   2
+#define LENOVO_REGION_VERSION   1
 
 #ifdef HIBERNATION_SWAP_PARTITION_NAME
 #define SWAP_PARTITION_NAME     HIBERNATION_SWAP_PARTITION_NAME
@@ -176,6 +177,8 @@ EFI_STATUS DeviceInfoInit (VOID);
 DEVICE_INFO_SOURCE GetDeviceInfoSource (VOID);
 CONST CHAR8 *GetDeviceInfoSourceString (VOID);
 EFI_STATUS ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen);
+EFI_STATUS WriteOemRegion (IN CONST CHAR8 *Region);
+EFI_STATUS ClearAllRollbackIndices (VOID);
 EFI_STATUS ReadRollbackIndex (UINT32 Loc, UINT64 *RollbackIndex);
 EFI_STATUS WriteRollbackIndex (UINT32 Loc, UINT64 RollbackIndex);
 EFI_STATUS StoreUserKey (CHAR8 *UserKey, UINT32 UserKeySize);
