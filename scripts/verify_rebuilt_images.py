@@ -563,6 +563,8 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"allow-dangerous-commands\x00",
             b"Fetch is not allowed in Lock State\x00",
             b"allow-dangerous-commands: 1 (volatile)\x00",
+            b"Flash %s success\x00",
+            "_ab".encode("utf-16le"),
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing fetch/dangerous-cmd string {s!r}"

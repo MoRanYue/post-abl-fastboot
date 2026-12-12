@@ -1798,28 +1798,210 @@ ReenumeratePartTable (VOID)
 }
 
 
-/* Handle Flash Command */
-STATIC VOID
-CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
+STATIC BOOLEAN
+IsDualSlotAbTarget (IN CONST CHAR16 *PartitionName,
+                    OUT CHAR16 *SlotAName,
+                    IN UINT32 SlotAMaxLen,
+                    OUT CHAR16 *SlotBName,
+                    IN UINT32 SlotBMaxLen)
+{
+  UINTN Len;
+  CHAR16 BaseName[MAX_GPT_NAME_SIZE];
+
+  if ((PartitionName == NULL) || (SlotAName == NULL) || (SlotBName == NULL)) {
+    return FALSE;
+  }
+
+  if (!PartitionHasMultiSlot ((CONST CHAR16 *)L"boot")) {
+    return FALSE;
+  }
+
+  Len = StrLen (PartitionName);
+  if ((Len <= 3) || (StrCmp (PartitionName + Len - 3, L"_ab") != 0)) {
+    return FALSE;
+  }
+
+  /* Respect an actual GPT partition if one is literally named *_ab. */
+  if (GetPartitionIndex ((CHAR16 *)PartitionName) != INVALID_PTN) {
+    return FALSE;
+  }
+
+  if ((Len - 3 + 2 >= SlotAMaxLen) || (Len - 3 + 2 >= SlotBMaxLen) ||
+      (Len - 3 >= ARRAY_SIZE (BaseName))) {
+    return FALSE;
+  }
+
+  StrnCpyS (BaseName, ARRAY_SIZE (BaseName), PartitionName, Len - 3);
+  BaseName[Len - 3] = L'\0';
+
+  UnicodeSPrint (SlotAName, SlotAMaxLen * sizeof (CHAR16), L"%s_a", BaseName);
+  UnicodeSPrint (SlotBName, SlotBMaxLen * sizeof (CHAR16), L"%s_b", BaseName);
+  return TRUE;
+}
+
+STATIC EFI_STATUS
+FlashPartitionTarget (IN CHAR16 *PartitionName,
+                      IN UINT32 PartitionNameMaxLen,
+                      IN BOOLEAN AllowParallelSparse,
+                      IN BOOLEAN SendOkayOnSuccess)
 {
   EFI_STATUS Status = EFI_SUCCESS;
+  EFI_STATUS RetStatus = EFI_SUCCESS;
   sparse_header_t *sparse_header;
   meta_header_t *meta_header;
   UbiHeader_t *UbiHeader;
-  CHAR16 PartitionName[MAX_GPT_NAME_SIZE];
-  CHAR16 *Token = NULL;
-  LunSet = FALSE;
   BOOLEAN MultiSlotBoot = FALSE;
-  UINT32 UfsBootLun = 0;
-  CHAR8 BootDeviceType[BOOT_DEV_NAME_SIZE_MAX];
-  /* For partition info */
   EFI_BLOCK_IO_PROTOCOL *BlockIo = NULL;
   EFI_HANDLE *Handle = NULL;
   BOOLEAN HasSlot = FALSE;
   CHAR16 SlotSuffix[MAX_SLOT_SUFFIX_SZ];
   CHAR8 FlashResultStr[MAX_RSP_SIZE] = "";
   UINT64 PartitionSize = 0;
+
+  sparse_header = (sparse_header_t *)mFlashDataBuffer;
+  meta_header = (meta_header_t *)mFlashDataBuffer;
+  UbiHeader = (UbiHeader_t *)mFlashDataBuffer;
+
+  /* Send okay for next data sending */
+  if (sparse_header->magic == SPARSE_HEADER_MAGIC) {
+    MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
+    if (MultiSlotBoot) {
+      HasSlot = GetPartitionHasSlot (PartitionName,
+                                     PartitionNameMaxLen,
+                                     SlotSuffix, MAX_SLOT_SUFFIX_SZ);
+      if (HasSlot) {
+        DEBUG ((EFI_D_VERBOSE, "Partition %s has slot\n", PartitionName));
+      }
+    }
+
+    Status = PartitionGetInfo (PartitionName, &BlockIo, &Handle);
+    if (EFI_ERROR (Status)) {
+      FastbootFail ("Partition not found");
+      return Status;
+    }
+
+    PartitionSize = GetPartitionSize (BlockIo);
+    if (!PartitionSize) {
+      FastbootFail ("Partition error size");
+      return EFI_BAD_BUFFER_SIZE;
+    }
+
+    if (AllowParallelSparse && (PartitionSize > MaxDownLoadSize) &&
+         !IsDisableParallelDownloadFlash ()) {
+      if (IsUseMThreadParallel ()) {
+        FlashInfo* ThreadFlashInfo = AllocateZeroPool (sizeof (FlashInfo));
+        if (!ThreadFlashInfo) {
+          DEBUG ((EFI_D_ERROR,
+                  "ERROR: Failed to allocate memory for ThreadFlashInfo\n"));
+          return EFI_OUT_OF_RESOURCES;
+        }
+
+        ThreadFlashInfo->FlashDataBuffer = mFlashDataBuffer,
+        ThreadFlashInfo->FlashNumDataBytes = mFlashNumDataBytes;
+
+        StrnCpyS (ThreadFlashInfo->PartitionName, MAX_GPT_NAME_SIZE,
+                PartitionName, PartitionNameMaxLen);
+        ThreadFlashInfo->PartitionSize = PartitionNameMaxLen;
+
+        Status = CreateSparseImgFlashThread (ThreadFlashInfo);
+      } else {
+        IsFlashComplete = FALSE;
+
+        Status = HandleUsbEventsInTimer ();
+        if (EFI_ERROR (Status)) {
+          DEBUG ((EFI_D_ERROR, "Failed to handle usb event: %r\n", Status));
+          IsFlashComplete = TRUE;
+          StopUsbTimer ();
+        } else {
+          UsbTimerStarted = TRUE;
+        }
+      }
+
+      if (!EFI_ERROR (Status) && SendOkayOnSuccess) {
+        FastbootOkay ("");
+      }
+    }
+
+    if (EFI_ERROR (Status) ||
+      !AllowParallelSparse ||
+      !IsUseMThreadParallel () ||
+      (PartitionSize <= MaxDownLoadSize)) {
+      FlashResult = HandleSparseImgFlash (PartitionName,
+                                        PartitionNameMaxLen,
+                                        mFlashDataBuffer, mFlashNumDataBytes);
+      IsFlashComplete = TRUE;
+      StopUsbTimer ();
+    }
+  } else if (!AsciiStrnCmp (UbiHeader->HdrMagic, UBI_HEADER_MAGIC, 4)) {
+    FlashResult = HandleUbiImgFlash (PartitionName,
+                                     PartitionNameMaxLen,
+                                     mFlashDataBuffer,
+                                     mFlashNumDataBytes);
+  } else if (meta_header->magic == META_HEADER_MAGIC) {
+    FlashResult = HandleMetaImgFlash (PartitionName,
+                                      PartitionNameMaxLen,
+                                      mFlashDataBuffer, mFlashNumDataBytes);
+  } else {
+    FlashResult = HandleRawImgFlash (PartitionName,
+                                     PartitionNameMaxLen,
+                                     mFlashDataBuffer, mFlashNumDataBytes);
+  }
+
+  /*
+   * For Non-sparse image: Check flash result and update the result
+   * Also, Handle if there is Failure in handling USB events especially for
+   * sparse images.
+   */
+  if ((sparse_header->magic != SPARSE_HEADER_MAGIC) ||
+        !AllowParallelSparse ||
+        (PartitionSize < MaxDownLoadSize) ||
+        ((PartitionSize > MaxDownLoadSize) &&
+        (IsDisableParallelDownloadFlash () ||
+        (Status != EFI_SUCCESS)))) {
+    if (EFI_ERROR (FlashResult)) {
+      if (FlashResult == EFI_NOT_FOUND) {
+        AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "(%s) No such partition",
+                     PartitionName);
+      } else {
+        AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "%a : %r",
+                     "Error flashing partition", FlashResult);
+      }
+
+      DEBUG ((EFI_D_ERROR, "%a\n", FlashResultStr));
+      FastbootFail (FlashResultStr);
+
+      /* Reset the Flash Result for next flash command */
+      RetStatus = FlashResult;
+      FlashResult = EFI_SUCCESS;
+      return RetStatus;
+    } else {
+      DEBUG ((EFI_D_INFO, "flash image status:  %r\n", FlashResult));
+      if (SendOkayOnSuccess) {
+        FastbootOkay ("");
+      }
+    }
+  }
+
+  return EFI_SUCCESS;
+}
+
+/* Handle Flash Command */
+STATIC VOID
+CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  CHAR16 PartitionName[MAX_GPT_NAME_SIZE];
+  CHAR16 SlotNames[2][MAX_GPT_NAME_SIZE];
+  CHAR16 *Token = NULL;
+  LunSet = FALSE;
+  UINT32 UfsBootLun = 0;
+  CHAR8 BootDeviceType[BOOT_DEV_NAME_SIZE_MAX];
+  /* For partition info */
+  EFI_BLOCK_IO_PROTOCOL *BlockIo = NULL;
+  EFI_HANDLE *Handle = NULL;
+  CHAR8 FlashResultStr[MAX_RSP_SIZE] = "";
   UINT32 Ret;
+  UINT32 SlotIdx;
   VirtualAbMergeStatus SnapshotMergeStatus;
 
   ExchangeFlashAndUsbDataBuf ();
@@ -1953,126 +2135,34 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
     goto out;
   }
 
-  sparse_header = (sparse_header_t *)mFlashDataBuffer;
-  meta_header = (meta_header_t *)mFlashDataBuffer;
-  UbiHeader = (UbiHeader_t *)mFlashDataBuffer;
-
-  /* Send okay for next data sending */
-  if (sparse_header->magic == SPARSE_HEADER_MAGIC) {
-
-    MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
-    if (MultiSlotBoot) {
-      HasSlot = GetPartitionHasSlot (PartitionName,
-                                     ARRAY_SIZE (PartitionName),
-                                     SlotSuffix, MAX_SLOT_SUFFIX_SZ);
-      if (HasSlot) {
-        DEBUG ((EFI_D_VERBOSE, "Partition %s has slot\n", PartitionName));
-      }
-    }
-
-    Status = PartitionGetInfo (PartitionName, &BlockIo, &Handle);
-    if (EFI_ERROR (Status)) {
-      FastbootFail ("Partition not found");
-      goto out;
-    }
-
-    PartitionSize = GetPartitionSize (BlockIo);
-    if (!PartitionSize) {
-      FastbootFail ("Partition error size");
-      goto out;
-    }
-
-    if ((PartitionSize > MaxDownLoadSize) &&
-         !IsDisableParallelDownloadFlash ()) {
-      if (IsUseMThreadParallel ()) {
-        FlashInfo* ThreadFlashInfo = AllocateZeroPool (sizeof (FlashInfo));
-        if (!ThreadFlashInfo) {
-          DEBUG ((EFI_D_ERROR,
-                  "ERROR: Failed to allocate memory for ThreadFlashInfo\n"));
-          return ;
-        }
-
-        ThreadFlashInfo->FlashDataBuffer = mFlashDataBuffer,
-        ThreadFlashInfo->FlashNumDataBytes = mFlashNumDataBytes;
-
-        StrnCpyS (ThreadFlashInfo->PartitionName, MAX_GPT_NAME_SIZE,
-                PartitionName, ARRAY_SIZE (PartitionName));
-        ThreadFlashInfo->PartitionSize = ARRAY_SIZE (PartitionName);
-
-        Status = CreateSparseImgFlashThread (ThreadFlashInfo);
-      } else {
-        IsFlashComplete = FALSE;
-
-        Status = HandleUsbEventsInTimer ();
-        if (EFI_ERROR (Status)) {
-          DEBUG ((EFI_D_ERROR, "Failed to handle usb event: %r\n", Status));
-          IsFlashComplete = TRUE;
-          StopUsbTimer ();
-        } else {
-          UsbTimerStarted = TRUE;
-        }
-      }
-
-      if (!EFI_ERROR (Status)) {
-        FastbootOkay ("");
-      }
-    }
-
-    if (EFI_ERROR (Status) ||
-      !IsUseMThreadParallel () ||
-      (PartitionSize <= MaxDownLoadSize)) {
-      FlashResult = HandleSparseImgFlash (PartitionName,
-                                        ARRAY_SIZE (PartitionName),
-                                        mFlashDataBuffer, mFlashNumDataBytes);
-      IsFlashComplete = TRUE;
-      StopUsbTimer ();
-    }
-  } else if (!AsciiStrnCmp (UbiHeader->HdrMagic, UBI_HEADER_MAGIC, 4)) {
-    FlashResult = HandleUbiImgFlash (PartitionName,
-                                     ARRAY_SIZE (PartitionName),
-                                     mFlashDataBuffer,
-                                     mFlashNumDataBytes);
-  } else if (meta_header->magic == META_HEADER_MAGIC) {
-
-    FlashResult = HandleMetaImgFlash (PartitionName,
-                                      ARRAY_SIZE (PartitionName),
-                                      mFlashDataBuffer, mFlashNumDataBytes);
-  } else {
-
-    FlashResult = HandleRawImgFlash (PartitionName,
-                                     ARRAY_SIZE (PartitionName),
-                                     mFlashDataBuffer, mFlashNumDataBytes);
-  }
-
-  /*
-   * For Non-sparse image: Check flash result and update the result
-   * Also, Handle if there is Failure in handling USB events especially for
-   * sparse images.
-   */
-  if ((sparse_header->magic != SPARSE_HEADER_MAGIC) ||
-        (PartitionSize < MaxDownLoadSize) ||
-        ((PartitionSize > MaxDownLoadSize) &&
-        (IsDisableParallelDownloadFlash () ||
-        (Status != EFI_SUCCESS)))) {
-    if (EFI_ERROR (FlashResult)) {
-      if (FlashResult == EFI_NOT_FOUND) {
+  if (IsDualSlotAbTarget (PartitionName,
+                          SlotNames[0], ARRAY_SIZE (SlotNames[0]),
+                          SlotNames[1], ARRAY_SIZE (SlotNames[1]))) {
+    for (SlotIdx = 0; SlotIdx < 2; SlotIdx++) {
+      Status = PartitionGetInfo (SlotNames[SlotIdx], &BlockIo, &Handle);
+      if (EFI_ERROR (Status)) {
         AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "(%s) No such partition",
-                     PartitionName);
-      } else {
-        AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "%a : %r",
-                     "Error flashing partition", FlashResult);
+                     SlotNames[SlotIdx]);
+        FastbootFail (FlashResultStr);
+        goto out;
       }
-
-      DEBUG ((EFI_D_ERROR, "%a\n", FlashResultStr));
-      FastbootFail (FlashResultStr);
-
-      /* Reset the Flash Result for next flash command */
-      FlashResult = EFI_SUCCESS;
-      goto out;
-    } else {
-      DEBUG ((EFI_D_INFO, "flash image status:  %r\n", FlashResult));
-      FastbootOkay ("");
     }
+
+    for (SlotIdx = 0; SlotIdx < 2; SlotIdx++) {
+      Status = FlashPartitionTarget (SlotNames[SlotIdx],
+                                     ARRAY_SIZE (SlotNames[SlotIdx]),
+                                     FALSE, FALSE);
+      if (EFI_ERROR (Status)) {
+        goto out;
+      }
+      AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "Flash %s success",
+                   SlotNames[SlotIdx]);
+      FastbootInfo (FlashResultStr);
+    }
+    FastbootOkay ("");
+  } else {
+    FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
+                          TRUE, TRUE);
   }
 
 out:
