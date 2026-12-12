@@ -47,10 +47,15 @@
 
 #define HANDLE_MAX_INFO_LIST 128
 #define LENOVO_OEMOWNINFO_PARTITION_LABEL L"oemowninfo"
-#define LENOVO_OEMOWNINFO_GSN_OFFSET 0x0000
-#define LENOVO_OEMOWNINFO_GSN_LEN    0x0020
-#define LENOVO_OEMOWNINFO_PSN_OFFSET 0x0021
-#define LENOVO_OEMOWNINFO_PSN_LEN    0x0020
+#define LENOVO_OEMOWNINFO_GSN_OFFSET              0x0000
+#define LENOVO_OEMOWNINFO_GSN_LEN                 0x0020
+#define LENOVO_OEMOWNINFO_PSN_OFFSET              0x0021
+#define LENOVO_OEMOWNINFO_PSN_LEN                 0x0020
+#define LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET 0x018A
+#define LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN    0x0080
+#define LENOVO_OEMOWNINFO_MODELNAME_OFFSET        0x020B
+#define LENOVO_OEMOWNINFO_MODELNAME_LEN           0x0020
+#define LENOVO_BL_UNLOCK_SN_HALF_LEN              32
 #define CHIP_BASE_BAND_LEN 4
 #define CHIP_BASE_BAND_MSM "msm"
 #define CHIP_BASE_BAND_APQ "apq"
@@ -109,6 +114,17 @@ EFI_STATUS
 BoardReadLenovoGsn (CHAR8 *StrGsn, UINT32 Len);
 EFI_STATUS
 BoardReadLenovoPsn (CHAR8 *StrPsn, UINT32 Len);
+EFI_STATUS
+BoardReadLenovoBuildDisplayId (CHAR8 *StrBuildDisplayId, UINT32 Len);
+EFI_STATUS
+BoardReadLenovoModelName (CHAR8 *StrModelName, UINT32 Len);
+EFI_STATUS
+BoardReadLenovoHwBoardId (CHAR8 *StrHwBoardId, UINT32 Len);
+EFI_STATUS
+BoardReadLenovoUnlockSn (CHAR8 *StrUnlockSn1,
+                         UINT32 Sn1Len,
+                         CHAR8 *StrUnlockSn2,
+                         UINT32 Sn2Len);
 UINT32 BoardPlatformRawChipId (VOID);
 CHAR8 *BoardPlatformChipBaseBand (VOID);
 EFIChipInfoVersionType BoardPlatformChipVersion (VOID);

@@ -457,9 +457,41 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         assert old_vidpid not in ll_pe, (
             f"{img_path.name}: LinuxLoader still contains old Surface Duo USB VID/PID 045E:0C2F"
         )
-        for s in ["oemowninfo".encode("utf-16le"), b"gsn", b"psn"]:
+        boardid_guid = "8d157458-2e4a-4f80-9042-9f53b09b73de"
+        assert boardid_guid in inner_guids, f"{img_path.name}: missing BoardIdDxe ({boardid_guid})"
+
+        for s in [
+            "oemowninfo".encode("utf-16le"),
+            b"gserialno\x00",
+            b"pserialno\x00",
+            b"BL_UNLOCK_SN1\x00",
+            b"BL_UNLOCK_SN2\x00",
+            b"build.display.id\x00",
+            b"hwboardid\x00",
+            b"modelname\x00",
+            b"imei1\x00",
+            b"imei2\x00",
+            b"meid\x00",
+            b"NotSupport!\x00",
+            b"is-userspace\x00",
+        ]:
             assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing Lenovo oemowninfo GSN/PSN string {s!r}"
+                f"{img_path.name}: LinuxLoader missing Lenovo Fastboot string {s!r}"
+            )
+        for old_s in [b"\x00gsn\x00", b"\x00psn\x00"]:
+            assert old_s not in ll_pe, (
+                f"{img_path.name}: LinuxLoader still contains legacy variable {old_s!r}"
+            )
+        assert (b"metadata\x00" + b"\x00" * 23 + b"partition-size:") not in ll_pe, (
+            f"{img_path.name}: LinuxLoader part_info[] still hardcodes metadata (should report raw)"
+        )
+        for p_entry in [
+            b"system\x00" + b"\x00" * 25 + b"partition-size:",
+            b"userdata\x00" + b"\x00" * 23 + b"partition-size:",
+            b"cache\x00" + b"\x00" * 26 + b"partition-size:",
+        ]:
+            assert p_entry in ll_pe, (
+                f"{img_path.name}: LinuxLoader part_info[] missing {p_entry[:8]!r}"
             )
         for s in [
             b"MarkCurrentSlotSuccessful: Slot %s attr 0x%lx -> 0x%lx",

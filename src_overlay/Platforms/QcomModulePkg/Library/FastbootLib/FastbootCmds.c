@@ -123,7 +123,6 @@ STATIC struct GetVarPartitionInfo part_info[] = {
     {"system", "partition-size:", "partition-type:", "", "ext4"},
     {"userdata", "partition-size:", "partition-type:", "", "ext4"}, // TODO: Clang version discrepency issue //USERDATA_FS_TYPE},
     {"cache", "partition-size:", "partition-type:", "", "ext4"},
-    {"metadata", "partition-size:", "partition-type:", "", "ext4"},
 };
 
 STATIC struct GetVarPartitionInfo PublishedPartInfo[MAX_NUM_PARTITIONS];
@@ -145,11 +144,18 @@ STATIC BOOLEAN
 CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
 #endif
 
+#define FASTBOOT_RSP_BUF_SIZE 256
+
 STATIC FASTBOOT_VAR *Varlist;
 STATIC BOOLEAN Finished = FALSE;
 STATIC CHAR8 StrSerialNum[MAX_RSP_SIZE];
 STATIC CHAR8 StrGsn[MAX_RSP_SIZE];
 STATIC CHAR8 StrPsn[MAX_RSP_SIZE];
+STATIC CHAR8 StrBlUnlockSn1[LENOVO_BL_UNLOCK_SN_HALF_LEN + 1];
+STATIC CHAR8 StrBlUnlockSn2[LENOVO_BL_UNLOCK_SN_HALF_LEN + 1];
+STATIC CHAR8 StrBuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
+STATIC CHAR8 StrHwBoardId[MAX_RSP_SIZE];
+STATIC CHAR8 StrModelName[LENOVO_OEMOWNINFO_MODELNAME_LEN + 1];
 STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
 STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
 STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
@@ -347,8 +353,8 @@ FastbootAck (IN CONST CHAR8 *code, CONST CHAR8 *Reason)
   if (Reason == NULL)
     Reason = "";
 
-  AsciiSPrint (GetFastbootDeviceData ()->gTxBuffer, MAX_RSP_SIZE, "%a%a", code,
-               Reason);
+  AsciiSPrint (GetFastbootDeviceData ()->gTxBuffer, FASTBOOT_RSP_BUF_SIZE,
+               "%a%a", code, Reason);
   GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
       ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
       GetFastbootDeviceData ()->gTxBuffer);
@@ -2749,12 +2755,11 @@ STATIC VOID WaitForTransferComplete (VOID)
 STATIC VOID CmdGetVarAll (VOID)
 {
   FASTBOOT_VAR *Var;
-  CHAR8 GetVarAll[MAX_RSP_SIZE];
+  CHAR8 GetVarAll[FASTBOOT_RSP_BUF_SIZE];
 
+  ZeroMem (GetVarAll, sizeof (GetVarAll));
   for (Var = Varlist; Var; Var = Var->next) {
-    AsciiStrnCpyS (GetVarAll, sizeof (GetVarAll), Var->name, MAX_RSP_SIZE);
-    AsciiStrnCatS (GetVarAll, sizeof (GetVarAll), ":", AsciiStrLen (":"));
-    AsciiStrnCatS (GetVarAll, sizeof (GetVarAll), Var->value, MAX_RSP_SIZE);
+    AsciiSPrint (GetVarAll, sizeof (GetVarAll), "%a:%a", Var->name, Var->value);
     FastbootInfo (GetVarAll);
     /* Wait for the transfer to complete */
     WaitForTransferComplete ();
@@ -3767,10 +3772,43 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   AsciiSPrint (MaxDownloadSizeStr,
                   sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
   FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
+  FastbootPublishVar ("is-userspace", "no");
 
-  if (IsDynamicPartitionSupport ()) {
-    FastbootPublishVar ("is-userspace", "no");
+  if (!EFI_ERROR (BoardReadLenovoUnlockSn (StrBlUnlockSn1,
+                                           sizeof (StrBlUnlockSn1),
+                                           StrBlUnlockSn2,
+                                           sizeof (StrBlUnlockSn2))) &&
+      (StrBlUnlockSn1[0] != '\0') && (StrBlUnlockSn2[0] != '\0')) {
+    FastbootPublishVar ("BL_UNLOCK_SN2", StrBlUnlockSn2);
+    FastbootPublishVar ("BL_UNLOCK_SN1", StrBlUnlockSn1);
   }
+
+  Status = BoardReadLenovoPsn (StrPsn, sizeof (StrPsn));
+  if (!EFI_ERROR (Status) && (StrPsn[0] != '\0')) {
+    FastbootPublishVar ("pserialno", StrPsn);
+  }
+  Status = BoardReadLenovoGsn (StrGsn, sizeof (StrGsn));
+  if (!EFI_ERROR (Status) && (StrGsn[0] != '\0')) {
+    FastbootPublishVar ("gserialno", StrGsn);
+  }
+  FastbootPublishVar ("serialno", StrSerialNum);
+
+  Status = BoardReadLenovoBuildDisplayId (StrBuildDisplayId,
+                                          sizeof (StrBuildDisplayId));
+  if (!EFI_ERROR (Status) && (StrBuildDisplayId[0] != '\0')) {
+    FastbootPublishVar ("build.display.id", StrBuildDisplayId);
+  }
+  Status = BoardReadLenovoHwBoardId (StrHwBoardId, sizeof (StrHwBoardId));
+  if (!EFI_ERROR (Status) && (StrHwBoardId[0] != '\0')) {
+    FastbootPublishVar ("hwboardid", StrHwBoardId);
+  }
+  Status = BoardReadLenovoModelName (StrModelName, sizeof (StrModelName));
+  if (!EFI_ERROR (Status) && (StrModelName[0] != '\0')) {
+    FastbootPublishVar ("modelname", StrModelName);
+  }
+  FastbootPublishVar ("imei1", "NotSupport!");
+  FastbootPublishVar ("imei2", "NotSupport!");
+  FastbootPublishVar ("meid", "NotSupport!");
 
   if (IsVirtualAbOtaSupported ()) {
     SnapshotMergeStatus = GetSnapshotMergeStatus ();
@@ -3795,15 +3833,6 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
 
   AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", FixedPcdGetPtr(PcdABLProduct));
   FastbootPublishVar ("product", FullProduct);
-  FastbootPublishVar ("serialno", StrSerialNum);
-  Status = BoardReadLenovoGsn (StrGsn, sizeof (StrGsn));
-  if (!EFI_ERROR (Status) && (StrGsn[0] != '\0')) {
-    FastbootPublishVar ("gsn", StrGsn);
-  }
-  Status = BoardReadLenovoPsn (StrPsn, sizeof (StrPsn));
-  if (!EFI_ERROR (Status) && (StrPsn[0] != '\0')) {
-    FastbootPublishVar ("psn", StrPsn);
-  }
   FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
   if (MultiSlotBoot) {
     /*Find ActiveSlot, bydefault _a will be the active slot
