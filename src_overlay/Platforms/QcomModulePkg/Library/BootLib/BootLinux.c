@@ -2659,6 +2659,20 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
                                       FALSE);
       }
 
+      if (ShouldStripFirstStageAvb (Info)) {
+        STATIC CONST CHAR8 * CONST NoAvbVbProps[] = {
+          "androidboot.verifiedbootstate=orange",
+          "androidboot.keymaster=1",
+          "androidboot.vbmeta.device_state=unlocked",
+        };
+        for (UINTN Idx = 0; Idx < ARRAY_SIZE (NoAvbVbProps); Idx++) {
+          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
+                                        NoAvbVbProps[Idx],
+                                        AsciiStrLen (NoAvbVbProps[Idx]),
+                                        FALSE);
+        }
+      }
+
       if (BootParamlistPtr->FinalBootConfig != NULL &&
           BootParamlistPtr->FinalBootConfigLen > 0) {
         AppendBootConfigBlob (MergedBc, MaxMergedLen, &MergedLen,

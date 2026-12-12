@@ -2847,7 +2847,7 @@
  #ifdef PVMFW_BCC
    PvmFwLoadAddr = BootParamlistPtr->PvmFwLoadAddr;
  
-@@ -1351,20 +2618,86 @@
+@@ -1351,20 +2618,100 @@
          VDtbSizePageAligned+
          VRamdiskTablesizePageAligned);
  
@@ -2902,6 +2902,20 @@
 +                                      FALSE);
 +      }
 +
++      if (ShouldStripFirstStageAvb (Info)) {
++        STATIC CONST CHAR8 * CONST NoAvbVbProps[] = {
++          "androidboot.verifiedbootstate=orange",
++          "androidboot.keymaster=1",
++          "androidboot.vbmeta.device_state=unlocked",
++        };
++        for (UINTN Idx = 0; Idx < ARRAY_SIZE (NoAvbVbProps); Idx++) {
++          AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
++                                        NoAvbVbProps[Idx],
++                                        AsciiStrLen (NoAvbVbProps[Idx]),
++                                        FALSE);
++        }
++      }
++
 +      if (BootParamlistPtr->FinalBootConfig != NULL &&
 +          BootParamlistPtr->FinalBootConfigLen > 0) {
 +        AppendBootConfigBlob (MergedBc, MaxMergedLen, &MergedLen,
@@ -2947,7 +2961,7 @@
      }
  
      if (End == 0) {
-@@ -1374,15 +2707,24 @@
+@@ -1374,15 +2721,24 @@
        TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
      }
    }
@@ -2978,7 +2992,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -1552,6 +2894,54 @@
+@@ -1552,6 +2908,54 @@
    return EFI_SUCCESS;
  }
  
@@ -3033,7 +3047,7 @@
  EFI_STATUS
  BootLinux (BootInfo *Info)
  {
-@@ -1571,14 +2961,15 @@
+@@ -1571,14 +2975,15 @@
    /*Boot Image header information variables*/
    CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
    BOOLEAN IsModeSwitch = FALSE;
@@ -3051,7 +3065,7 @@
    VOID *StackBase = NULL;
    VOID **StackCurrent = NULL;
  #endif
-@@ -1782,6 +3173,15 @@
+@@ -1782,6 +3187,15 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
@@ -3067,7 +3081,7 @@
    SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
    Status = GZipPkgCheck (&BootParamlistPtr);
    if (Status != EFI_SUCCESS) {
-@@ -1835,6 +3235,16 @@
+@@ -1835,6 +3249,16 @@
        (EFI_D_VERBOSE, "Device Tree Load Address: 0x%x\n",
                               BootParamlistPtr.DeviceTreeLoadAddr));
  
@@ -3084,7 +3098,7 @@
    if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
      BootDevImage = TRUE;
    }
-@@ -1882,12 +3292,89 @@
+@@ -1882,12 +3306,89 @@
      return Status;
    }
  
@@ -3174,7 +3188,7 @@
  #ifdef VERFIEID_BOOT_LE
    FreeVerifiedBootResource (Info);
  #endif
-@@ -1908,24 +3395,35 @@
+@@ -1908,24 +3409,35 @@
  
    if ((Status != EFI_SUCCESS) ||
        (KernIntf == NULL)) {
@@ -3224,7 +3238,7 @@
    }
  #endif
  
-@@ -1933,58 +3431,136 @@
+@@ -1933,58 +3445,136 @@
      SetLinuxBootCpu (BootCpuId);
    }
  
@@ -7766,7 +7780,170 @@
      ++(*ImgIdx);
    }
  
-@@ -753,7 +753,7 @@
+@@ -694,15 +694,162 @@
+   return Status;
+ }
+ 
++static UINT32 ParseFooterOsVersion (CONST CHAR8 *Ptr, UINTN Size);
++static UINT32 ParseFooterSecPatch (CONST CHAR8 *Ptr, UINTN Size);
++
++STATIC UINT64
++ReadBe64 (CONST UINT8 *Buf)
++{
++  return ((UINT64)Buf[0] << 56) | ((UINT64)Buf[1] << 48) |
++         ((UINT64)Buf[2] << 40) | ((UINT64)Buf[3] << 32) |
++         ((UINT64)Buf[4] << 24) | ((UINT64)Buf[5] << 16) |
++         ((UINT64)Buf[6] << 8)  | ((UINT64)Buf[7]);
++}
++
++STATIC VOID
++ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
++{
++  STATIC CONST UINT8 FallbackPk[32] = {
++    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
++    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
++    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
++    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A
++  };
++  KMRotAndBootState Data;
++  UINT8 VbhDigest[AVB_SHA256_DIGEST_SIZE];
++  AvbSHA256Ctx VbhCtx;
++  BOOLEAN HaveVbh = FALSE;
++  BOOLEAN HaveAvbFtr = FALSE;
++  EFI_STATUS KmStatus;
++  EFI_STATUS VbhStatus;
++
++  ZeroMem (&Data, sizeof (Data));
++  ZeroMem (VbhDigest, sizeof (VbhDigest));
++  /* Never pass Color != GREEN to avoid triggering SetFuse in KeyMasterSetRotAndBootState. */
++  Data.Color = GREEN;
++  Data.IsUnlocked = FALSE;
++
++  if (OrigBootBuf != NULL && OrigBootSize >= 64) {
++    CONST UINT8 *Footer = (CONST UINT8 *)OrigBootBuf + OrigBootSize - 64;
++    if (CompareMem (Footer, "AVBf", 4) == 0) {
++      UINT64 VbmetaOff = ReadBe64 (Footer + 20);
++      UINT64 VbmetaSize = ReadBe64 (Footer + 28);
++      if (VbmetaOff < (UINT64)OrigBootSize &&
++          VbmetaSize >= 256 &&
++          VbmetaSize <= (UINT64)OrigBootSize - VbmetaOff) {
++        CONST UINT8 *Vbm = (CONST UINT8 *)OrigBootBuf + VbmetaOff;
++        if (CompareMem (Vbm, "AVB0", 4) == 0) {
++          UINT64 AuthSize = ReadBe64 (Vbm + 12);
++          UINT64 AuxSize = ReadBe64 (Vbm + 20);
++          UINT64 PkOff = ReadBe64 (Vbm + 64);
++          UINT64 PkSize = ReadBe64 (Vbm + 72);
++          UINT64 AuxStart = 256 + AuthSize;
++          CONST CHAR8 *PropVal = NULL;
++          size_t PropSize = 0;
++
++          if (AuthSize <= VbmetaSize - 256 &&
++              AuxStart <= VbmetaSize &&
++              AuxSize <= VbmetaSize - AuxStart &&
++              PkOff <= AuxSize &&
++              PkSize <= AuxSize - PkOff &&
++              PkSize > 0) {
++            Data.PublicKey = (CONST CHAR8 *)(Vbm + AuxStart + PkOff);
++            Data.PublicKeyLength = (UINT32)PkSize;
++          }
++
++          PropVal = avb_property_lookup ((CONST uint8_t *)Vbm,
++                                         (size_t)VbmetaSize,
++                                         "com.android.build.boot.os_version",
++                                         0,
++                                         &PropSize);
++          if (PropVal != NULL && PropSize > 0) {
++            Data.SystemVersion = ParseFooterOsVersion (PropVal, PropSize);
++          }
++
++          PropVal = avb_property_lookup ((CONST uint8_t *)Vbm,
++                                         (size_t)VbmetaSize,
++                                         "com.android.build.boot.security_patch",
++                                         0,
++                                         &PropSize);
++          if (PropVal != NULL && PropSize > 0) {
++            Data.SystemSecurityLevel = ParseFooterSecPatch (PropVal, PropSize);
++          }
++
++          avb_sha256_init (&VbhCtx);
++          avb_sha256_update (&VbhCtx, (CONST uint8_t *)Vbm, (size_t)VbmetaSize);
++          CopyMem (VbhDigest, avb_sha256_final (&VbhCtx), AVB_SHA256_DIGEST_SIZE);
++          HaveVbh = TRUE;
++          HaveAvbFtr = TRUE;
++        }
++      }
++    }
++  }
++
++  if (Data.SystemVersion == 0 || Data.SystemSecurityLevel == 0) {
++    if (Info->Images[0].ImageBuffer != NULL &&
++        Info->Images[0].ImageSize >= sizeof (boot_img_hdr_v3) &&
++        ((boot_img_hdr *)(Info->Images[0].ImageBuffer))->header_version >=
++            BOOT_HEADER_VERSION_THREE) {
++      UINT32 OsVerRaw =
++          ((boot_img_hdr_v3 *)(Info->Images[0].ImageBuffer))->os_version;
++      if (OsVerRaw != 0) {
++        if (Data.SystemVersion == 0) {
++          Data.SystemVersion = (OsVerRaw >> 11) & 0x1FFFFF;
++        }
++        if (Data.SystemSecurityLevel == 0) {
++          Data.SystemSecurityLevel = OsVerRaw & 0x7FF;
++        }
++      }
++    }
++    if (Data.SystemVersion == 0) {
++      Data.SystemVersion = (15U << 14);
++    }
++    if (Data.SystemSecurityLevel == 0) {
++      Data.SystemSecurityLevel = (5U << 11) | ((2025U - 2000U) << 4) | 6U;
++    }
++  }
++
++  if (Data.PublicKey == NULL || Data.PublicKeyLength == 0) {
++    Data.PublicKey = (CONST CHAR8 *)FallbackPk;
++    Data.PublicKeyLength = sizeof (FallbackPk);
++  }
++
++  if (!HaveVbh && Info->Images[0].ImageBuffer != NULL && Info->Images[0].ImageSize > 0) {
++    UINTN HashLen = (Info->Images[0].ImageSize < 4096U)
++                        ? (UINTN)Info->Images[0].ImageSize
++                        : 4096U;
++    avb_sha256_init (&VbhCtx);
++    avb_sha256_update (&VbhCtx,
++                       (CONST uint8_t *)Info->Images[0].ImageBuffer,
++                       HashLen);
++    CopyMem (VbhDigest, avb_sha256_final (&VbhCtx), AVB_SHA256_DIGEST_SIZE);
++    HaveVbh = TRUE;
++  }
++
++  DEBUG ((EFI_D_ERROR,
++          "NoAVB KeyMint: setting RoT/BootState/VBH (Color=%u Unlocked=%u PkLen=%u OsVer=0x%x SPL=0x%x HaveAvbFtr=%u)\n",
++          Data.Color, Data.IsUnlocked, Data.PublicKeyLength,
++          Data.SystemVersion, Data.SystemSecurityLevel, HaveAvbFtr));
++
++  KmStatus = KeyMasterSetRotAndBootState (&Data);
++  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterSetRotAndBootState -> %r\n", KmStatus));
++
++  VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
++  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
++}
++
+ STATIC EFI_STATUS
+ LoadImageNoAuthWrapper (BootInfo *Info)
+ {
+   EFI_STATUS Status = EFI_SUCCESS;
+   CHAR8 *SystemPath = NULL;
+   UINT32 SystemPathLen = 0;
++  VOID *OrigBootBuf = Info->Images[0].ImageBuffer;
++  UINTN OrigBootSize = Info->Images[0].ImageSize;
+ 
+   GUARD (VBAllocateCmdLine (Info));
+   GUARD (LoadImageNoAuth (Info));
++  ProvisionKeyMintForNoAvb (Info, OrigBootBuf, OrigBootSize);
+ 
+    if (!IsDynamicPartitionSupport () &&
+         !IsRootCmdLineUpdated (Info)) {
+@@ -753,7 +900,7 @@
  
    AsciiStrnCpyS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), "/",
                   AsciiStrLen ("/"));
@@ -7775,7 +7952,7 @@
    if (Info->MultiSlotBoot) {
      AsciiStrnCatS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), PnameAscii,
                     AsciiStrLen (PnameAscii) - (MAX_SLOT_SUFFIX_SZ - 1));
-@@ -1410,7 +1410,7 @@
+@@ -1410,7 +1557,7 @@
    UserData->IsMultiSlot = Info->MultiSlotBoot;
  
    if (Info->MultiSlotBoot) {

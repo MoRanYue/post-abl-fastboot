@@ -694,15 +694,162 @@ err_out:
   return Status;
 }
 
+static UINT32 ParseFooterOsVersion (CONST CHAR8 *Ptr, UINTN Size);
+static UINT32 ParseFooterSecPatch (CONST CHAR8 *Ptr, UINTN Size);
+
+STATIC UINT64
+ReadBe64 (CONST UINT8 *Buf)
+{
+  return ((UINT64)Buf[0] << 56) | ((UINT64)Buf[1] << 48) |
+         ((UINT64)Buf[2] << 40) | ((UINT64)Buf[3] << 32) |
+         ((UINT64)Buf[4] << 24) | ((UINT64)Buf[5] << 16) |
+         ((UINT64)Buf[6] << 8)  | ((UINT64)Buf[7]);
+}
+
+STATIC VOID
+ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
+{
+  STATIC CONST UINT8 FallbackPk[32] = {
+    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
+    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
+    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
+    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A
+  };
+  KMRotAndBootState Data;
+  UINT8 VbhDigest[AVB_SHA256_DIGEST_SIZE];
+  AvbSHA256Ctx VbhCtx;
+  BOOLEAN HaveVbh = FALSE;
+  BOOLEAN HaveAvbFtr = FALSE;
+  EFI_STATUS KmStatus;
+  EFI_STATUS VbhStatus;
+
+  ZeroMem (&Data, sizeof (Data));
+  ZeroMem (VbhDigest, sizeof (VbhDigest));
+  /* Never pass Color != GREEN to avoid triggering SetFuse in KeyMasterSetRotAndBootState. */
+  Data.Color = GREEN;
+  Data.IsUnlocked = FALSE;
+
+  if (OrigBootBuf != NULL && OrigBootSize >= 64) {
+    CONST UINT8 *Footer = (CONST UINT8 *)OrigBootBuf + OrigBootSize - 64;
+    if (CompareMem (Footer, "AVBf", 4) == 0) {
+      UINT64 VbmetaOff = ReadBe64 (Footer + 20);
+      UINT64 VbmetaSize = ReadBe64 (Footer + 28);
+      if (VbmetaOff < (UINT64)OrigBootSize &&
+          VbmetaSize >= 256 &&
+          VbmetaSize <= (UINT64)OrigBootSize - VbmetaOff) {
+        CONST UINT8 *Vbm = (CONST UINT8 *)OrigBootBuf + VbmetaOff;
+        if (CompareMem (Vbm, "AVB0", 4) == 0) {
+          UINT64 AuthSize = ReadBe64 (Vbm + 12);
+          UINT64 AuxSize = ReadBe64 (Vbm + 20);
+          UINT64 PkOff = ReadBe64 (Vbm + 64);
+          UINT64 PkSize = ReadBe64 (Vbm + 72);
+          UINT64 AuxStart = 256 + AuthSize;
+          CONST CHAR8 *PropVal = NULL;
+          size_t PropSize = 0;
+
+          if (AuthSize <= VbmetaSize - 256 &&
+              AuxStart <= VbmetaSize &&
+              AuxSize <= VbmetaSize - AuxStart &&
+              PkOff <= AuxSize &&
+              PkSize <= AuxSize - PkOff &&
+              PkSize > 0) {
+            Data.PublicKey = (CONST CHAR8 *)(Vbm + AuxStart + PkOff);
+            Data.PublicKeyLength = (UINT32)PkSize;
+          }
+
+          PropVal = avb_property_lookup ((CONST uint8_t *)Vbm,
+                                         (size_t)VbmetaSize,
+                                         "com.android.build.boot.os_version",
+                                         0,
+                                         &PropSize);
+          if (PropVal != NULL && PropSize > 0) {
+            Data.SystemVersion = ParseFooterOsVersion (PropVal, PropSize);
+          }
+
+          PropVal = avb_property_lookup ((CONST uint8_t *)Vbm,
+                                         (size_t)VbmetaSize,
+                                         "com.android.build.boot.security_patch",
+                                         0,
+                                         &PropSize);
+          if (PropVal != NULL && PropSize > 0) {
+            Data.SystemSecurityLevel = ParseFooterSecPatch (PropVal, PropSize);
+          }
+
+          avb_sha256_init (&VbhCtx);
+          avb_sha256_update (&VbhCtx, (CONST uint8_t *)Vbm, (size_t)VbmetaSize);
+          CopyMem (VbhDigest, avb_sha256_final (&VbhCtx), AVB_SHA256_DIGEST_SIZE);
+          HaveVbh = TRUE;
+          HaveAvbFtr = TRUE;
+        }
+      }
+    }
+  }
+
+  if (Data.SystemVersion == 0 || Data.SystemSecurityLevel == 0) {
+    if (Info->Images[0].ImageBuffer != NULL &&
+        Info->Images[0].ImageSize >= sizeof (boot_img_hdr_v3) &&
+        ((boot_img_hdr *)(Info->Images[0].ImageBuffer))->header_version >=
+            BOOT_HEADER_VERSION_THREE) {
+      UINT32 OsVerRaw =
+          ((boot_img_hdr_v3 *)(Info->Images[0].ImageBuffer))->os_version;
+      if (OsVerRaw != 0) {
+        if (Data.SystemVersion == 0) {
+          Data.SystemVersion = (OsVerRaw >> 11) & 0x1FFFFF;
+        }
+        if (Data.SystemSecurityLevel == 0) {
+          Data.SystemSecurityLevel = OsVerRaw & 0x7FF;
+        }
+      }
+    }
+    if (Data.SystemVersion == 0) {
+      Data.SystemVersion = (15U << 14);
+    }
+    if (Data.SystemSecurityLevel == 0) {
+      Data.SystemSecurityLevel = (5U << 11) | ((2025U - 2000U) << 4) | 6U;
+    }
+  }
+
+  if (Data.PublicKey == NULL || Data.PublicKeyLength == 0) {
+    Data.PublicKey = (CONST CHAR8 *)FallbackPk;
+    Data.PublicKeyLength = sizeof (FallbackPk);
+  }
+
+  if (!HaveVbh && Info->Images[0].ImageBuffer != NULL && Info->Images[0].ImageSize > 0) {
+    UINTN HashLen = (Info->Images[0].ImageSize < 4096U)
+                        ? (UINTN)Info->Images[0].ImageSize
+                        : 4096U;
+    avb_sha256_init (&VbhCtx);
+    avb_sha256_update (&VbhCtx,
+                       (CONST uint8_t *)Info->Images[0].ImageBuffer,
+                       HashLen);
+    CopyMem (VbhDigest, avb_sha256_final (&VbhCtx), AVB_SHA256_DIGEST_SIZE);
+    HaveVbh = TRUE;
+  }
+
+  DEBUG ((EFI_D_ERROR,
+          "NoAVB KeyMint: setting RoT/BootState/VBH (Color=%u Unlocked=%u PkLen=%u OsVer=0x%x SPL=0x%x HaveAvbFtr=%u)\n",
+          Data.Color, Data.IsUnlocked, Data.PublicKeyLength,
+          Data.SystemVersion, Data.SystemSecurityLevel, HaveAvbFtr));
+
+  KmStatus = KeyMasterSetRotAndBootState (&Data);
+  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterSetRotAndBootState -> %r\n", KmStatus));
+
+  VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
+  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
+}
+
 STATIC EFI_STATUS
 LoadImageNoAuthWrapper (BootInfo *Info)
 {
   EFI_STATUS Status = EFI_SUCCESS;
   CHAR8 *SystemPath = NULL;
   UINT32 SystemPathLen = 0;
+  VOID *OrigBootBuf = Info->Images[0].ImageBuffer;
+  UINTN OrigBootSize = Info->Images[0].ImageSize;
 
   GUARD (VBAllocateCmdLine (Info));
   GUARD (LoadImageNoAuth (Info));
+  ProvisionKeyMintForNoAvb (Info, OrigBootBuf, OrigBootSize);
 
    if (!IsDynamicPartitionSupport () &&
         !IsRootCmdLineUpdated (Info)) {
