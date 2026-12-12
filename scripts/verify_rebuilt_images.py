@@ -578,6 +578,17 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
                 f"{img_path.name}: LinuxLoader missing kernel/crash logfs symbol {s!r}"
             )
 
+        for s in [
+            b"GPT entry not found on Lun:%d for partition %s, skipping\n",
+            b"Error in GPT header, GUID is not match for %s!\n",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing GPT entry matching symbol {s!r}"
+            )
+        assert b"Error in GPT header, GUID is not match!\n" not in ll_pe, (
+            f"{img_path.name}: LinuxLoader still contains legacy unparametrized GPT GUID mismatch error"
+        )
+
         mem_checks = {
             "Global SYNC": check_mem_pair(pei_pe, 0x82600000, 0x00100000) and b"Global SYNC" in pei_pe,
             "FD Reserved I": check_mem_pair(pei_pe, 0xA7000000, 0x00400000) and b"FD Reserved I" in pei_pe,
