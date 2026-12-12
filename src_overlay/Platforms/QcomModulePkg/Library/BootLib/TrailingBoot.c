@@ -91,6 +91,20 @@ FindFirstNonZeroByte (
     Index++;
   }
 
+  while ((Index + 64ULL) <= Len) {
+    CONST UINT64 *P = (CONST UINT64 *)(UINTN)(Buf + Index);
+    UINT64 Acc = (P[0] | P[1] | P[2] | P[3]) | (P[4] | P[5] | P[6] | P[7]);
+    if (Acc != 0) {
+      for (UINT64 Sub = 0; Sub < 64ULL; Sub++) {
+        if (Buf[Index + Sub] != 0) {
+          *OutOffset = Index + Sub;
+          return TRUE;
+        }
+      }
+    }
+    Index += 64ULL;
+  }
+
   while ((Index + 8ULL) <= Len) {
     CONST UINT64 *Ptr64 = (CONST UINT64 *)(UINTN)(Buf + Index);
     if (*Ptr64 != 0) {
@@ -122,28 +136,90 @@ Crc32StreamUpdate (
   IN UINTN      Len
   )
 {
-  STATIC BOOLEAN TableInit = FALSE;
-  STATIC UINT32  Table[256];
-  CONST UINT8    *Bytes = (CONST UINT8 *)Data;
-  UINT32         Crc = ~PrevCrc;
-  UINTN          Idx;
+  CONST UINT8 *Bytes = (CONST UINT8 *)Data;
+  UINT32      Crc = ~PrevCrc;
 
-  if (!TableInit) {
-    UINT32 Entry;
-    UINT32 Bit;
-    for (Entry = 0; Entry < 256U; Entry++) {
-      UINT32 Val = Entry;
-      for (Bit = 0; Bit < 8U; Bit++) {
-        Val = (Val & 1U) ? ((Val >> 1) ^ 0xEDB88320U) : (Val >> 1);
+  if ((Data == NULL) || (Len == 0)) {
+    return PrevCrc;
+  }
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+  while ((Len > 0) && ((((UINTN)Bytes) & 7U) != 0)) {
+    UINT32 ByteVal = *Bytes++;
+    __asm__ ("crc32b %w0, %w0, %w1" : "+r" (Crc) : "r" (ByteVal));
+    Len--;
+  }
+
+  while (Len >= 32U) {
+    CONST UINT64 *P = (CONST UINT64 *)(UINTN)Bytes;
+    UINT64 W0 = P[0];
+    UINT64 W1 = P[1];
+    UINT64 W2 = P[2];
+    UINT64 W3 = P[3];
+    __asm__ (
+      "crc32x %w0, %w0, %x1\n\t"
+      "crc32x %w0, %w0, %x2\n\t"
+      "crc32x %w0, %w0, %x3\n\t"
+      "crc32x %w0, %w0, %x4"
+      : "+r" (Crc)
+      : "r" (W0), "r" (W1), "r" (W2), "r" (W3)
+    );
+    Bytes += 32U;
+    Len -= 32U;
+  }
+
+  while (Len >= 8U) {
+    UINT64 W0 = *(CONST UINT64 *)(UINTN)Bytes;
+    __asm__ ("crc32x %w0, %w0, %x1" : "+r" (Crc) : "r" (W0));
+    Bytes += 8U;
+    Len -= 8U;
+  }
+
+  while (Len > 0) {
+    UINT32 ByteVal = *Bytes++;
+    __asm__ ("crc32b %w0, %w0, %w1" : "+r" (Crc) : "r" (ByteVal));
+    Len--;
+  }
+#else
+  {
+    STATIC BOOLEAN TableInit = FALSE;
+    STATIC UINT32  Table[256];
+
+    if (!TableInit) {
+      UINT32 Entry;
+      UINT32 Bit;
+      for (Entry = 0; Entry < 256U; Entry++) {
+        UINT32 Val = Entry;
+        for (Bit = 0; Bit < 8U; Bit++) {
+          Val = (Val & 1U) ? ((Val >> 1) ^ 0xEDB88320U) : (Val >> 1);
+        }
+        Table[Entry] = Val;
       }
-      Table[Entry] = Val;
+      TableInit = TRUE;
     }
-    TableInit = TRUE;
-  }
 
-  for (Idx = 0; Idx < Len; Idx++) {
-    Crc = (Crc >> 8) ^ Table[(Crc ^ Bytes[Idx]) & 0xFFU];
+    while ((Len > 0) && ((((UINTN)Bytes) & 7U) != 0)) {
+      Crc = (Crc >> 8) ^ Table[(Crc ^ *Bytes++) & 0xFFU];
+      Len--;
+    }
+
+    while (Len >= 8U) {
+      UINT64 W0 = *(CONST UINT64 *)(UINTN)Bytes;
+      UINT32 Shift;
+      for (Shift = 0; Shift < 8U; Shift++) {
+        Crc = (Crc >> 8) ^ Table[(Crc ^ (UINT32)(W0 & 0xFFU)) & 0xFFU];
+        W0 >>= 8;
+      }
+      Bytes += 8U;
+      Len -= 8U;
+    }
+
+    while (Len > 0) {
+      Crc = (Crc >> 8) ^ Table[(Crc ^ *Bytes++) & 0xFFU];
+      Len--;
+    }
   }
+#endif
   return ~Crc;
 }
 
@@ -618,13 +694,7 @@ ValidateAndPlanTrailingBootImage (
     return EFI_SUCCESS;
   }
 
-  if (!FindFirstNonZeroByte (Data + PurePayloadEnd, ImageSize - PurePayloadEnd,
-                             &BadOffset)) {
-    OutPlan->Flags = PABL_TB_FLAG_ZERO_TRIMMED;
-    return EFI_SUCCESS;
-  }
-
-  /* Allow AVB-wrapped images (e.g. 96 MiB stock readbacks) and keep compact AVB0+AVBf. */
+  /* Check AVB footer first so AVB-wrapped images only scan zero padding once. */
   if ((ImageSize >= (PurePayloadEnd + AVB_FOOTER_SIZE)) &&
       (CompareMem (Data + ImageSize - AVB_FOOTER_SIZE, AVB_FOOTER_MAGIC, 4) == 0)) {
     CONST UINT8 *Footer = Data + ImageSize - AVB_FOOTER_SIZE;
@@ -713,6 +783,12 @@ ValidateAndPlanTrailingBootImage (
     NewVbmetaOffBe = SwapBytes64 (PurePayloadEnd);
     CopyMem (OutPlan->RewrittenFooter + 12, &NewOrigSizeBe, sizeof (NewOrigSizeBe));
     CopyMem (OutPlan->RewrittenFooter + 20, &NewVbmetaOffBe, sizeof (NewVbmetaOffBe));
+    return EFI_SUCCESS;
+  }
+
+  if (!FindFirstNonZeroByte (Data + PurePayloadEnd, ImageSize - PurePayloadEnd,
+                             &BadOffset)) {
+    OutPlan->Flags = PABL_TB_FLAG_ZERO_TRIMMED;
     return EFI_SUCCESS;
   }
 
@@ -806,6 +882,10 @@ FlashTrailingBootImageValidated (
   PABL_TRAILING_BOOT_META Meta;
   UINT32                  PayloadCrc = 0;
   UINT32                  MetaCrc = 0;
+  UINT64                  T0;
+  UINT64                  TCrcEnd;
+  UINT64                  TWriteEnd;
+  UINT64                  TFlushEnd;
 
   if ((BootPartitionName == NULL) || (ImageData == NULL) ||
       (ImageSize == 0) || (Plan == NULL) ||
@@ -850,6 +930,7 @@ FlashTrailingBootImageValidated (
     return EFI_VOLUME_FULL;
   }
 
+  T0 = GetTimerCountms ();
   PayloadCrc = Crc32StreamUpdate (0U, ImageData, (UINTN)Plan->PurePayloadEnd);
   if (Plan->HasCompactedAvb) {
     PayloadCrc = Crc32StreamUpdate (
@@ -858,6 +939,7 @@ FlashTrailingBootImageValidated (
     PayloadCrc = Crc32StreamUpdate (PayloadCrc, Plan->RewrittenFooter,
                                     AVB_FOOTER_SIZE);
   }
+  TCrcEnd = GetTimerCountms ();
 
   ScratchBlock = AllocateZeroPool (BlockSize);
   if (ScratchBlock == NULL) {
@@ -968,6 +1050,7 @@ FlashTrailingBootImageValidated (
     return Status;
   }
 
+  TWriteEnd = GetTimerCountms ();
   if (BlkIo->FlushBlocks != NULL) {
     Status = BlkIo->FlushBlocks (BlkIo);
     if (EFI_ERROR (Status)) {
@@ -976,6 +1059,14 @@ FlashTrailingBootImageValidated (
       return Status;
     }
   }
+  TFlushEnd = GetTimerCountms ();
+
+  DEBUG ((EFI_D_WARN,
+          "TrailingBoot flash %s: crc=%llums write=%llums flush=%llums\n",
+          BootPartitionName,
+          (UINT64)(TCrcEnd - T0),
+          (UINT64)(TWriteEnd - TCrcEnd),
+          (UINT64)(TFlushEnd - TWriteEnd)));
 
   if (OutMeta != NULL) {
     CopyMem (OutMeta, &Meta, sizeof (Meta));

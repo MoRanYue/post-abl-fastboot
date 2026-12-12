@@ -412,6 +412,149 @@ GetStockAblFdtAddr (
 }
 
 STATIC BOOLEAN
+BootConfigHasKey (
+  IN CONST CHAR8 *Blob,
+  IN UINTN        BlobLen,
+  IN CONST CHAR8 *Key
+  )
+{
+  UINTN TargetKeyLen;
+  UINTN Pos = 0;
+
+  if (Blob == NULL || BlobLen == 0 || Key == NULL) {
+    return FALSE;
+  }
+  TargetKeyLen = AsciiStrLen (Key);
+  if (TargetKeyLen == 0) {
+    return FALSE;
+  }
+
+  while (Pos < BlobLen) {
+    UINTN LineEnd = Pos;
+    UINTN Start;
+    UINTN End;
+    UINTN KeyLen = 0;
+
+    while (LineEnd < BlobLen && Blob[LineEnd] != '\n' && Blob[LineEnd] != '\0') {
+      LineEnd++;
+    }
+
+    Start = Pos;
+    End = LineEnd;
+    while (Start < End &&
+           (Blob[Start] == ' ' || Blob[Start] == '\t' || Blob[Start] == '\r')) {
+      Start++;
+    }
+    while (End > Start &&
+           (Blob[End - 1] == ' ' || Blob[End - 1] == '\t' || Blob[End - 1] == '\r')) {
+      End--;
+    }
+
+    if (End > Start && Blob[Start] != '#') {
+      CONST CHAR8 *Line = Blob + Start;
+      UINTN LineLen = End - Start;
+
+      while (KeyLen < LineLen && Line[KeyLen] != '=' && Line[KeyLen] != ':') {
+        KeyLen++;
+      }
+      if (KeyLen > 0 && KeyLen < LineLen) {
+        while (KeyLen > 0 && (Line[KeyLen - 1] == ' ' || Line[KeyLen - 1] == '\t')) {
+          KeyLen--;
+        }
+        if (KeyLen == TargetKeyLen && CompareMem (Line, Key, TargetKeyLen) == 0) {
+          return TRUE;
+        }
+      }
+    }
+
+    if (LineEnd < BlobLen && Blob[LineEnd] == '\0') {
+      break;
+    }
+    Pos = LineEnd + 1;
+  }
+
+  return FALSE;
+}
+
+STATIC BOOLEAN
+BootConfigHasLine (
+  IN CONST CHAR8 *Blob,
+  IN UINTN        BlobLen,
+  IN CONST CHAR8 *ExpectedLine
+  )
+{
+  UINTN ExpectedLen;
+  UINTN Pos = 0;
+
+  if (Blob == NULL || BlobLen == 0 || ExpectedLine == NULL) {
+    return FALSE;
+  }
+  ExpectedLen = AsciiStrLen (ExpectedLine);
+  if (ExpectedLen == 0) {
+    return FALSE;
+  }
+
+  while (Pos < BlobLen) {
+    UINTN LineEnd = Pos;
+    UINTN Start;
+    UINTN End;
+
+    while (LineEnd < BlobLen && Blob[LineEnd] != '\n' && Blob[LineEnd] != '\0') {
+      LineEnd++;
+    }
+
+    Start = Pos;
+    End = LineEnd;
+    while (Start < End &&
+           (Blob[Start] == ' ' || Blob[Start] == '\t' || Blob[Start] == '\r')) {
+      Start++;
+    }
+    while (End > Start &&
+           (Blob[End - 1] == ' ' || Blob[End - 1] == '\t' || Blob[End - 1] == '\r')) {
+      End--;
+    }
+
+    if ((End - Start) == ExpectedLen &&
+        CompareMem (Blob + Start, ExpectedLine, ExpectedLen) == 0) {
+      return TRUE;
+    }
+
+    if (LineEnd < BlobLen && Blob[LineEnd] == '\0') {
+      break;
+    }
+    Pos = LineEnd + 1;
+  }
+
+  return FALSE;
+}
+
+BOOLEAN
+IsStockAblRecoveryHandoff (
+  VOID
+  )
+{
+  if (mStockAblBootConfig == NULL || mStockAblBootConfigLen == 0) {
+    return FALSE;
+  }
+
+  if (BootConfigHasLine (mStockAblBootConfig, mStockAblBootConfigLen,
+                         "androidboot.mode=charger") ||
+      (mStockAblCmdLine != NULL &&
+       AsciiStrStr (mStockAblCmdLine, "androidboot.mode=charger") != NULL)) {
+    return FALSE;
+  }
+
+  if (BootConfigHasKey (mStockAblBootConfig, mStockAblBootConfigLen,
+                        "androidboot.force_normal_boot") ||
+      (mStockAblCmdLine != NULL &&
+       AsciiStrStr (mStockAblCmdLine, "androidboot.force_normal_boot=") != NULL)) {
+    return FALSE;
+  }
+
+  return TRUE;
+}
+
+STATIC BOOLEAN
 CmdlineHasToken (
   IN CONST CHAR8 *Cmdline,
   IN CONST CHAR8 *Token,

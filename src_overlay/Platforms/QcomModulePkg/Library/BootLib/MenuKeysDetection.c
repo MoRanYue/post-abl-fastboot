@@ -92,6 +92,7 @@ STATIC UINT64 StartTimer;
 STATIC EFI_EVENT CallbackKeyDetection;
 STATIC BOOLEAN mBootToEspRequested = FALSE;
 STATIC BOOLEAN mBootToAndroidRequested = FALSE;
+STATIC BOOLEAN mBootToRecoveryRequested = FALSE;
 STATIC BOOLEAN mPostAblCfgLoaded = FALSE;
 STATIC UINT8   mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
 STATIC BOOLEAN mScreenLogDisplayCached = TRUE;
@@ -358,6 +359,21 @@ VOID ClearBootToAndroidRequest (VOID)
   mBootToAndroidRequested = FALSE;
 }
 
+BOOLEAN IsBootToRecoveryRequested (VOID)
+{
+  return mBootToRecoveryRequested;
+}
+
+VOID RequestBootToRecovery (VOID)
+{
+  mBootToRecoveryRequested = TRUE;
+}
+
+VOID ClearBootToRecoveryRequest (VOID)
+{
+  mBootToRecoveryRequested = FALSE;
+}
+
 VOID
 ConsumePostAblOneShotAndInitCfg (
   OUT UINT8 *OutOneShotAction
@@ -591,10 +607,13 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
         MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
         MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
-        MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK_CRITICAL)
+        MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK_CRITICAL) {
       ResetDeviceUnlockStatus (MsgInfo->Info.MenuType);
-
-    RebootDevice (RECOVERY_MODE);
+      RebootDevice (RECOVERY_MODE);
+    } else {
+      RequestBootToRecovery ();
+      ExitMenuKeysDetection ();
+    }
     break;
   case RESTART:
     if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP) {

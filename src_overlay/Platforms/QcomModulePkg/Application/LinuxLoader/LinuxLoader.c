@@ -564,9 +564,24 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 
   CaptureStockAblHandoff ();
 
-  DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u, SilentBoot:%u\n",
+  if (!BootIntoRecovery && IsStockAblRecoveryHandoff ()) {
+    DEBUG ((EFI_D_WARN,
+            "LinuxLoader: detected Recovery boot from StockABL handoff\n"));
+    BootIntoRecovery = TRUE;
+  }
+
+  if (BootIntoRecovery && (OneShotAction != POST_ABL_ONESHOT_FASTBOOT_MENU)) {
+    if (KeyPressed == SCAN_NULL) {
+      GetKeyPress (&KeyPressed);
+    }
+    if (KeyPressed != SCAN_DOWN) {
+      BootIntoFastboot = FALSE;
+    }
+  }
+
+  DEBUG ((EFI_D_WARN, "KeyPress:%u, BootReason:%u, SilentBoot:%u\n",
           KeyPressed, BootReason, SilentBootMode));
-  DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
+  DEBUG ((EFI_D_WARN, "Fastboot=%d, Recovery:%d\n",
           BootIntoFastboot, BootIntoRecovery));
 
   FlushPrevLogsToLogFs ();
@@ -595,6 +610,7 @@ fastboot:
   while (TRUE) {
     ClearBootToEspRequest ();
     ClearBootToAndroidRequest ();
+    ClearBootToRecoveryRequest ();
 
     DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
     Status = FastbootInitialize ();
@@ -610,6 +626,15 @@ fastboot:
       Status = BootFromTrailingKernel (FALSE, SilentBootMode, BootReasonAlarm);
       DEBUG ((EFI_D_ERROR,
               "BootFromTrailingKernel returned: %r, returning to Fastboot...\n",
+              Status));
+      gBS->Stall (2000000);
+      continue;
+    }
+    if (IsBootToRecoveryRequested ()) {
+      ClearBootToRecoveryRequest ();
+      Status = BootFromTrailingKernel (TRUE, SilentBootMode, BootReasonAlarm);
+      DEBUG ((EFI_D_ERROR,
+              "Recovery BootFromTrailingKernel returned: %r, returning to Fastboot...\n",
               Status));
       gBS->Stall (2000000);
       continue;

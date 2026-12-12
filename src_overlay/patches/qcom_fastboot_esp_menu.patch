@@ -481,7 +481,7 @@
               BootReason));
      }
      break;
-@@ -401,84 +556,71 @@
+@@ -401,84 +556,96 @@
    if (Status != EFI_SUCCESS)
      DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
  
@@ -510,11 +510,7 @@
    }
  
 -  DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u\n", KeyPressed, BootReason));
-+  CaptureStockAblHandoff ();
-+
-+  DEBUG ((EFI_D_INFO, "KeyPress:%u, BootReason:%u, SilentBoot:%u\n",
-+          KeyPressed, BootReason, SilentBootMode));
-   DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
+-  DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
 -                                          BootIntoFastboot, BootIntoRecovery));
 -  DEBUG ((EFI_D_INFO, "SilentBoot Mode:%u\n", SilentBootMode));
 -  if (!GetVmData ()) {
@@ -542,13 +538,32 @@
 -    if (Status != EFI_SUCCESS) {
 -      DEBUG ((EFI_D_ERROR, "LoadImageAndAuth failed: %r\n", Status));
 -      goto fastboot;
--    }
++  CaptureStockAblHandoff ();
++
++  if (!BootIntoRecovery && IsStockAblRecoveryHandoff ()) {
++    DEBUG ((EFI_D_WARN,
++            "LinuxLoader: detected Recovery boot from StockABL handoff\n"));
++    BootIntoRecovery = TRUE;
++  }
++
++  if (BootIntoRecovery && (OneShotAction != POST_ABL_ONESHOT_FASTBOOT_MENU)) {
++    if (KeyPressed == SCAN_NULL) {
++      GetKeyPress (&KeyPressed);
++    }
++    if (KeyPressed != SCAN_DOWN) {
++      BootIntoFastboot = FALSE;
+     }
++  }
+ 
+-    BootLinux (&Info);
++  DEBUG ((EFI_D_WARN, "KeyPress:%u, BootReason:%u, SilentBoot:%u\n",
++          KeyPressed, BootReason, SilentBootMode));
++  DEBUG ((EFI_D_WARN, "Fastboot=%d, Recovery:%d\n",
 +          BootIntoFastboot, BootIntoRecovery));
 +
 +  FlushPrevLogsToLogFs ();
 +  FlushMuRingLogToLogFs ("fastboot-init");
- 
--    BootLinux (&Info);
++
 +  if (!BootIntoFastboot) {
 +    if (BootIntoRecovery) {
 +      Status = BootFromTrailingKernel (TRUE, SilentBootMode, BootReasonAlarm);
@@ -586,6 +601,7 @@
 +  while (TRUE) {
 +    ClearBootToEspRequest ();
 +    ClearBootToAndroidRequest ();
++    ClearBootToRecoveryRequest ();
 +
 +    DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
 +    Status = FastbootInitialize ();
@@ -601,6 +617,15 @@
 +      Status = BootFromTrailingKernel (FALSE, SilentBootMode, BootReasonAlarm);
 +      DEBUG ((EFI_D_ERROR,
 +              "BootFromTrailingKernel returned: %r, returning to Fastboot...\n",
++              Status));
++      gBS->Stall (2000000);
++      continue;
++    }
++    if (IsBootToRecoveryRequested ()) {
++      ClearBootToRecoveryRequest ();
++      Status = BootFromTrailingKernel (TRUE, SilentBootMode, BootReasonAlarm);
++      DEBUG ((EFI_D_ERROR,
++              "Recovery BootFromTrailingKernel returned: %r, returning to Fastboot...\n",
 +              Status));
 +      gBS->Stall (2000000);
 +      continue;
@@ -801,11 +826,12 @@
    UINT32 FinalBootConfigLen;
  
    CHAR8 *FinalCmdLine;
-@@ -327,4 +328,8 @@
+@@ -327,4 +328,9 @@
  BOOLEAN IsLVBootslotEnabled (VOID);
  BOOLEAN BootCpuSelectionEnabled (VOID);
  BOOLEAN IsDDRSupportsSCTConfig (VOID);
 +VOID CaptureStockAblHandoff (VOID);
++BOOLEAN IsStockAblRecoveryHandoff (VOID);
 +CONST CHAR8 *GetStockAblCmdLine (VOID);
 +CONST CHAR8 *GetStockAblBootConfig (OUT UINT32 *Len OPTIONAL);
 +UINT64 GetStockAblFdtAddr (VOID);
@@ -1009,7 +1035,7 @@
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,29 @@
+@@ -29,7 +29,32 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -1030,6 +1056,9 @@
 +BOOLEAN IsBootToAndroidRequested (VOID);
 +VOID RequestBootToAndroid (VOID);
 +VOID ClearBootToAndroidRequest (VOID);
++BOOLEAN IsBootToRecoveryRequested (VOID);
++VOID RequestBootToRecovery (VOID);
++VOID ClearBootToRecoveryRequest (VOID);
 +VOID ConsumePostAblOneShotAndInitCfg (OUT UINT8 *OutOneShotAction);
 +UINT8 GetPrimaryBootTarget (VOID);
 +CONST CHAR8 *GetPrimaryBootTargetName (IN UINT8 Target);
@@ -2067,7 +2096,7 @@
  
  #ifndef DISABLE_KERNEL_PROTOCOL
  #include <Protocol/EFIKernelInterface.h>
-@@ -103,6 +114,458 @@
+@@ -103,6 +114,601 @@
  UINT32 NumUpdPartitions;
  BOOLEAN UpdRamPartitionsAvail = FALSE;
  
@@ -2369,6 +2398,149 @@
 +}
 +
 +STATIC BOOLEAN
++BootConfigHasKey (
++  IN CONST CHAR8 *Blob,
++  IN UINTN        BlobLen,
++  IN CONST CHAR8 *Key
++  )
++{
++  UINTN TargetKeyLen;
++  UINTN Pos = 0;
++
++  if (Blob == NULL || BlobLen == 0 || Key == NULL) {
++    return FALSE;
++  }
++  TargetKeyLen = AsciiStrLen (Key);
++  if (TargetKeyLen == 0) {
++    return FALSE;
++  }
++
++  while (Pos < BlobLen) {
++    UINTN LineEnd = Pos;
++    UINTN Start;
++    UINTN End;
++    UINTN KeyLen = 0;
++
++    while (LineEnd < BlobLen && Blob[LineEnd] != '\n' && Blob[LineEnd] != '\0') {
++      LineEnd++;
++    }
++
++    Start = Pos;
++    End = LineEnd;
++    while (Start < End &&
++           (Blob[Start] == ' ' || Blob[Start] == '\t' || Blob[Start] == '\r')) {
++      Start++;
++    }
++    while (End > Start &&
++           (Blob[End - 1] == ' ' || Blob[End - 1] == '\t' || Blob[End - 1] == '\r')) {
++      End--;
++    }
++
++    if (End > Start && Blob[Start] != '#') {
++      CONST CHAR8 *Line = Blob + Start;
++      UINTN LineLen = End - Start;
++
++      while (KeyLen < LineLen && Line[KeyLen] != '=' && Line[KeyLen] != ':') {
++        KeyLen++;
++      }
++      if (KeyLen > 0 && KeyLen < LineLen) {
++        while (KeyLen > 0 && (Line[KeyLen - 1] == ' ' || Line[KeyLen - 1] == '\t')) {
++          KeyLen--;
++        }
++        if (KeyLen == TargetKeyLen && CompareMem (Line, Key, TargetKeyLen) == 0) {
++          return TRUE;
++        }
++      }
++    }
++
++    if (LineEnd < BlobLen && Blob[LineEnd] == '\0') {
++      break;
++    }
++    Pos = LineEnd + 1;
++  }
++
++  return FALSE;
++}
++
++STATIC BOOLEAN
++BootConfigHasLine (
++  IN CONST CHAR8 *Blob,
++  IN UINTN        BlobLen,
++  IN CONST CHAR8 *ExpectedLine
++  )
++{
++  UINTN ExpectedLen;
++  UINTN Pos = 0;
++
++  if (Blob == NULL || BlobLen == 0 || ExpectedLine == NULL) {
++    return FALSE;
++  }
++  ExpectedLen = AsciiStrLen (ExpectedLine);
++  if (ExpectedLen == 0) {
++    return FALSE;
++  }
++
++  while (Pos < BlobLen) {
++    UINTN LineEnd = Pos;
++    UINTN Start;
++    UINTN End;
++
++    while (LineEnd < BlobLen && Blob[LineEnd] != '\n' && Blob[LineEnd] != '\0') {
++      LineEnd++;
++    }
++
++    Start = Pos;
++    End = LineEnd;
++    while (Start < End &&
++           (Blob[Start] == ' ' || Blob[Start] == '\t' || Blob[Start] == '\r')) {
++      Start++;
++    }
++    while (End > Start &&
++           (Blob[End - 1] == ' ' || Blob[End - 1] == '\t' || Blob[End - 1] == '\r')) {
++      End--;
++    }
++
++    if ((End - Start) == ExpectedLen &&
++        CompareMem (Blob + Start, ExpectedLine, ExpectedLen) == 0) {
++      return TRUE;
++    }
++
++    if (LineEnd < BlobLen && Blob[LineEnd] == '\0') {
++      break;
++    }
++    Pos = LineEnd + 1;
++  }
++
++  return FALSE;
++}
++
++BOOLEAN
++IsStockAblRecoveryHandoff (
++  VOID
++  )
++{
++  if (mStockAblBootConfig == NULL || mStockAblBootConfigLen == 0) {
++    return FALSE;
++  }
++
++  if (BootConfigHasLine (mStockAblBootConfig, mStockAblBootConfigLen,
++                         "androidboot.mode=charger") ||
++      (mStockAblCmdLine != NULL &&
++       AsciiStrStr (mStockAblCmdLine, "androidboot.mode=charger") != NULL)) {
++    return FALSE;
++  }
++
++  if (BootConfigHasKey (mStockAblBootConfig, mStockAblBootConfigLen,
++                        "androidboot.force_normal_boot") ||
++      (mStockAblCmdLine != NULL &&
++       AsciiStrStr (mStockAblCmdLine, "androidboot.force_normal_boot=") != NULL)) {
++    return FALSE;
++  }
++
++  return TRUE;
++}
++
++STATIC BOOLEAN
 +CmdlineHasToken (
 +  IN CONST CHAR8 *Cmdline,
 +  IN CONST CHAR8 *Token,
@@ -2526,7 +2698,7 @@
  STATIC VOID
  SetLinuxBootCpu (UINT32 BootCpu)
  {
-@@ -173,6 +636,11 @@
+@@ -173,6 +779,11 @@
    EFI_STATUS Status;
    EFI_STATUS SizeStatus;
    UINTN DataSize = 0;
@@ -2538,7 +2710,7 @@
  
    DataSize = sizeof (*KernelLoadAddr);
    Status = gRT->GetVariable ((CHAR16 *)L"KernelBaseAddr", &gQcomTokenSpaceGuid,
-@@ -182,8 +650,34 @@
+@@ -182,8 +793,34 @@
    SizeStatus = gRT->GetVariable ((CHAR16 *)L"KernelSize", &gQcomTokenSpaceGuid,
                                NULL, &DataSize, KernelSizeReserved);
  
@@ -2575,7 +2747,7 @@
  }
  
  #ifdef ENABLE_EARLY_SERVICES
-@@ -319,13 +813,22 @@
+@@ -319,13 +956,22 @@
       and DT maximum supported size. This allows best possible utilization
       of buffer for kernel relocation and take care of dynamic change in size
       of ramdisk. Add pagesize as a buffer space */
@@ -2605,7 +2777,7 @@
    BootParamlistPtr->DeviceTreeLoadAddr = (BootParamlistPtr->RamdiskLoadAddr -
                                            (DT_SIZE_2MB +
                                            BootParamlistPtr->PageSize));
-@@ -444,7 +947,7 @@
+@@ -444,7 +1090,7 @@
      }
    }
  
@@ -2614,7 +2786,7 @@
    PartitionNameLen = AsciiStrLen (PartitionNameAscii);
    if (Info->MultiSlotBoot)
      PartitionNameLen -= (MAX_SLOT_SUFFIX_SZ - 1);
-@@ -1196,6 +1699,1052 @@
+@@ -1196,6 +1842,1052 @@
  }
  #endif
  
@@ -3667,7 +3839,7 @@
  STATIC EFI_STATUS
  LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
  {
-@@ -1285,6 +2834,174 @@
+@@ -1285,6 +2977,174 @@
  
    RamdiskLoadAddr +=BootParamlistPtr->RamdiskSize;
  
@@ -3842,7 +4014,7 @@
  #ifdef PVMFW_BCC
    PvmFwLoadAddr = BootParamlistPtr->PvmFwLoadAddr;
  
-@@ -1351,20 +3068,127 @@
+@@ -1351,20 +3211,127 @@
          VDtbSizePageAligned+
          VRamdiskTablesizePageAligned);
  
@@ -3983,7 +4155,7 @@
      }
  
      if (End == 0) {
-@@ -1374,15 +3198,24 @@
+@@ -1374,15 +3341,24 @@
        TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
      }
    }
@@ -4014,7 +4186,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -1552,6 +3385,54 @@
+@@ -1552,6 +3528,54 @@
    return EFI_SUCCESS;
  }
  
@@ -4069,7 +4241,7 @@
  EFI_STATUS
  BootLinux (BootInfo *Info)
  {
-@@ -1571,14 +3452,15 @@
+@@ -1571,14 +3595,15 @@
    /*Boot Image header information variables*/
    CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
    BOOLEAN IsModeSwitch = FALSE;
@@ -4087,7 +4259,7 @@
    VOID *StackBase = NULL;
    VOID **StackCurrent = NULL;
  #endif
-@@ -1782,6 +3664,15 @@
+@@ -1782,6 +3807,15 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
@@ -4103,7 +4275,7 @@
    SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
    Status = GZipPkgCheck (&BootParamlistPtr);
    if (Status != EFI_SUCCESS) {
-@@ -1835,6 +3726,16 @@
+@@ -1835,6 +3869,16 @@
        (EFI_D_VERBOSE, "Device Tree Load Address: 0x%x\n",
                               BootParamlistPtr.DeviceTreeLoadAddr));
  
@@ -4120,7 +4292,7 @@
    if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
      BootDevImage = TRUE;
    }
-@@ -1882,12 +3783,89 @@
+@@ -1882,12 +3926,89 @@
      return Status;
    }
  
@@ -4210,7 +4382,7 @@
  #ifdef VERFIEID_BOOT_LE
    FreeVerifiedBootResource (Info);
  #endif
-@@ -1908,24 +3886,35 @@
+@@ -1908,24 +4029,35 @@
  
    if ((Status != EFI_SUCCESS) ||
        (KernIntf == NULL)) {
@@ -4260,7 +4432,7 @@
    }
  #endif
  
-@@ -1933,58 +3922,136 @@
+@@ -1933,58 +4065,136 @@
      SetLinuxBootCpu (BootCpuId);
    }
  
@@ -4327,11 +4499,11 @@
 +      goto Exit;
 +    }
 +    BootServicesExited = TRUE;
- 
++
 +    //
 +    // Start the Linux Kernel
 +    //
-+
+ 
 +    if (BootParamlistPtr.BootingWith32BitKernel) {
  #ifdef DISABLE_KERNEL_PROTOCOL
 -  PreparePlatformHardware ();
@@ -5793,7 +5965,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "c8d1698 (2026-12-13)"
++#define PABL_FB_VERSION_STR "4ea2552 (2026-12-13)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -6858,7 +7030,7 @@
  #include <Library/KeyPad.h>
  #include <Library/LinuxLoaderLib.h>
  #include <Library/MenuKeysDetection.h>
-@@ -79,12 +81,447 @@
+@@ -79,12 +81,463 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
@@ -6873,6 +7045,7 @@
  STATIC EFI_EVENT CallbackKeyDetection;
 +STATIC BOOLEAN mBootToEspRequested = FALSE;
 +STATIC BOOLEAN mBootToAndroidRequested = FALSE;
++STATIC BOOLEAN mBootToRecoveryRequested = FALSE;
 +STATIC BOOLEAN mPostAblCfgLoaded = FALSE;
 +STATIC UINT8   mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
 +STATIC BOOLEAN mScreenLogDisplayCached = TRUE;
@@ -7139,6 +7312,21 @@
 +  mBootToAndroidRequested = FALSE;
 +}
 +
++BOOLEAN IsBootToRecoveryRequested (VOID)
++{
++  return mBootToRecoveryRequested;
++}
++
++VOID RequestBootToRecovery (VOID)
++{
++  mBootToRecoveryRequested = TRUE;
++}
++
++VOID ClearBootToRecoveryRequest (VOID)
++{
++  mBootToRecoveryRequested = FALSE;
++}
++
 +VOID
 +ConsumePostAblOneShotAndInitCfg (
 +  OUT UINT8 *OutOneShotAction
@@ -7306,8 +7494,20 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -160,7 +597,17 @@
-     RebootDevice (RECOVERY_MODE);
+@@ -154,13 +607,26 @@
+     if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
+         MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
+         MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
+-        MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK_CRITICAL)
++        MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK_CRITICAL) {
+       ResetDeviceUnlockStatus (MsgInfo->Info.MenuType);
+-
+-    RebootDevice (RECOVERY_MODE);
++      RebootDevice (RECOVERY_MODE);
++    } else {
++      RequestBootToRecovery ();
++      ExitMenuKeysDetection ();
++    }
      break;
    case RESTART:
 -    RebootDevice (NORMAL_MODE);
@@ -7325,7 +7525,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +615,12 @@
+@@ -168,6 +634,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -7338,7 +7538,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +655,21 @@
+@@ -202,6 +674,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -8103,7 +8303,7 @@
  
 --- a/QcomModulePkg/Library/BootLib/TrailingBoot.c
 +++ b/QcomModulePkg/Library/BootLib/TrailingBoot.c
-@@ -0,0 +1,1173 @@
+@@ -0,0 +1,1264 @@
 +/*
 + * Copyright (c) 2026, Project Mu / Pakala Post-ABL Fastboot contributors.
 + * SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -8197,6 +8397,20 @@
 +    Index++;
 +  }
 +
++  while ((Index + 64ULL) <= Len) {
++    CONST UINT64 *P = (CONST UINT64 *)(UINTN)(Buf + Index);
++    UINT64 Acc = (P[0] | P[1] | P[2] | P[3]) | (P[4] | P[5] | P[6] | P[7]);
++    if (Acc != 0) {
++      for (UINT64 Sub = 0; Sub < 64ULL; Sub++) {
++        if (Buf[Index + Sub] != 0) {
++          *OutOffset = Index + Sub;
++          return TRUE;
++        }
++      }
++    }
++    Index += 64ULL;
++  }
++
 +  while ((Index + 8ULL) <= Len) {
 +    CONST UINT64 *Ptr64 = (CONST UINT64 *)(UINTN)(Buf + Index);
 +    if (*Ptr64 != 0) {
@@ -8228,28 +8442,90 @@
 +  IN UINTN      Len
 +  )
 +{
-+  STATIC BOOLEAN TableInit = FALSE;
-+  STATIC UINT32  Table[256];
-+  CONST UINT8    *Bytes = (CONST UINT8 *)Data;
-+  UINT32         Crc = ~PrevCrc;
-+  UINTN          Idx;
++  CONST UINT8 *Bytes = (CONST UINT8 *)Data;
++  UINT32      Crc = ~PrevCrc;
 +
-+  if (!TableInit) {
-+    UINT32 Entry;
-+    UINT32 Bit;
-+    for (Entry = 0; Entry < 256U; Entry++) {
-+      UINT32 Val = Entry;
-+      for (Bit = 0; Bit < 8U; Bit++) {
-+        Val = (Val & 1U) ? ((Val >> 1) ^ 0xEDB88320U) : (Val >> 1);
++  if ((Data == NULL) || (Len == 0)) {
++    return PrevCrc;
++  }
++
++#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
++  while ((Len > 0) && ((((UINTN)Bytes) & 7U) != 0)) {
++    UINT32 ByteVal = *Bytes++;
++    __asm__ ("crc32b %w0, %w0, %w1" : "+r" (Crc) : "r" (ByteVal));
++    Len--;
++  }
++
++  while (Len >= 32U) {
++    CONST UINT64 *P = (CONST UINT64 *)(UINTN)Bytes;
++    UINT64 W0 = P[0];
++    UINT64 W1 = P[1];
++    UINT64 W2 = P[2];
++    UINT64 W3 = P[3];
++    __asm__ (
++      "crc32x %w0, %w0, %x1\n\t"
++      "crc32x %w0, %w0, %x2\n\t"
++      "crc32x %w0, %w0, %x3\n\t"
++      "crc32x %w0, %w0, %x4"
++      : "+r" (Crc)
++      : "r" (W0), "r" (W1), "r" (W2), "r" (W3)
++    );
++    Bytes += 32U;
++    Len -= 32U;
++  }
++
++  while (Len >= 8U) {
++    UINT64 W0 = *(CONST UINT64 *)(UINTN)Bytes;
++    __asm__ ("crc32x %w0, %w0, %x1" : "+r" (Crc) : "r" (W0));
++    Bytes += 8U;
++    Len -= 8U;
++  }
++
++  while (Len > 0) {
++    UINT32 ByteVal = *Bytes++;
++    __asm__ ("crc32b %w0, %w0, %w1" : "+r" (Crc) : "r" (ByteVal));
++    Len--;
++  }
++#else
++  {
++    STATIC BOOLEAN TableInit = FALSE;
++    STATIC UINT32  Table[256];
++
++    if (!TableInit) {
++      UINT32 Entry;
++      UINT32 Bit;
++      for (Entry = 0; Entry < 256U; Entry++) {
++        UINT32 Val = Entry;
++        for (Bit = 0; Bit < 8U; Bit++) {
++          Val = (Val & 1U) ? ((Val >> 1) ^ 0xEDB88320U) : (Val >> 1);
++        }
++        Table[Entry] = Val;
 +      }
-+      Table[Entry] = Val;
++      TableInit = TRUE;
 +    }
-+    TableInit = TRUE;
-+  }
 +
-+  for (Idx = 0; Idx < Len; Idx++) {
-+    Crc = (Crc >> 8) ^ Table[(Crc ^ Bytes[Idx]) & 0xFFU];
++    while ((Len > 0) && ((((UINTN)Bytes) & 7U) != 0)) {
++      Crc = (Crc >> 8) ^ Table[(Crc ^ *Bytes++) & 0xFFU];
++      Len--;
++    }
++
++    while (Len >= 8U) {
++      UINT64 W0 = *(CONST UINT64 *)(UINTN)Bytes;
++      UINT32 Shift;
++      for (Shift = 0; Shift < 8U; Shift++) {
++        Crc = (Crc >> 8) ^ Table[(Crc ^ (UINT32)(W0 & 0xFFU)) & 0xFFU];
++        W0 >>= 8;
++      }
++      Bytes += 8U;
++      Len -= 8U;
++    }
++
++    while (Len > 0) {
++      Crc = (Crc >> 8) ^ Table[(Crc ^ *Bytes++) & 0xFFU];
++      Len--;
++    }
 +  }
++#endif
 +  return ~Crc;
 +}
 +
@@ -8724,13 +9000,7 @@
 +    return EFI_SUCCESS;
 +  }
 +
-+  if (!FindFirstNonZeroByte (Data + PurePayloadEnd, ImageSize - PurePayloadEnd,
-+                             &BadOffset)) {
-+    OutPlan->Flags = PABL_TB_FLAG_ZERO_TRIMMED;
-+    return EFI_SUCCESS;
-+  }
-+
-+  /* Allow AVB-wrapped images (e.g. 96 MiB stock readbacks) and keep compact AVB0+AVBf. */
++  /* Check AVB footer first so AVB-wrapped images only scan zero padding once. */
 +  if ((ImageSize >= (PurePayloadEnd + AVB_FOOTER_SIZE)) &&
 +      (CompareMem (Data + ImageSize - AVB_FOOTER_SIZE, AVB_FOOTER_MAGIC, 4) == 0)) {
 +    CONST UINT8 *Footer = Data + ImageSize - AVB_FOOTER_SIZE;
@@ -8819,6 +9089,12 @@
 +    NewVbmetaOffBe = SwapBytes64 (PurePayloadEnd);
 +    CopyMem (OutPlan->RewrittenFooter + 12, &NewOrigSizeBe, sizeof (NewOrigSizeBe));
 +    CopyMem (OutPlan->RewrittenFooter + 20, &NewVbmetaOffBe, sizeof (NewVbmetaOffBe));
++    return EFI_SUCCESS;
++  }
++
++  if (!FindFirstNonZeroByte (Data + PurePayloadEnd, ImageSize - PurePayloadEnd,
++                             &BadOffset)) {
++    OutPlan->Flags = PABL_TB_FLAG_ZERO_TRIMMED;
 +    return EFI_SUCCESS;
 +  }
 +
@@ -8912,6 +9188,10 @@
 +  PABL_TRAILING_BOOT_META Meta;
 +  UINT32                  PayloadCrc = 0;
 +  UINT32                  MetaCrc = 0;
++  UINT64                  T0;
++  UINT64                  TCrcEnd;
++  UINT64                  TWriteEnd;
++  UINT64                  TFlushEnd;
 +
 +  if ((BootPartitionName == NULL) || (ImageData == NULL) ||
 +      (ImageSize == 0) || (Plan == NULL) ||
@@ -8956,6 +9236,7 @@
 +    return EFI_VOLUME_FULL;
 +  }
 +
++  T0 = GetTimerCountms ();
 +  PayloadCrc = Crc32StreamUpdate (0U, ImageData, (UINTN)Plan->PurePayloadEnd);
 +  if (Plan->HasCompactedAvb) {
 +    PayloadCrc = Crc32StreamUpdate (
@@ -8964,6 +9245,7 @@
 +    PayloadCrc = Crc32StreamUpdate (PayloadCrc, Plan->RewrittenFooter,
 +                                    AVB_FOOTER_SIZE);
 +  }
++  TCrcEnd = GetTimerCountms ();
 +
 +  ScratchBlock = AllocateZeroPool (BlockSize);
 +  if (ScratchBlock == NULL) {
@@ -9074,6 +9356,7 @@
 +    return Status;
 +  }
 +
++  TWriteEnd = GetTimerCountms ();
 +  if (BlkIo->FlushBlocks != NULL) {
 +    Status = BlkIo->FlushBlocks (BlkIo);
 +    if (EFI_ERROR (Status)) {
@@ -9082,6 +9365,14 @@
 +      return Status;
 +    }
 +  }
++  TFlushEnd = GetTimerCountms ();
++
++  DEBUG ((EFI_D_WARN,
++          "TrailingBoot flash %s: crc=%llums write=%llums flush=%llums\n",
++          BootPartitionName,
++          (UINT64)(TCrcEnd - T0),
++          (UINT64)(TWriteEnd - TCrcEnd),
++          (UINT64)(TFlushEnd - TWriteEnd)));
 +
 +  if (OutMeta != NULL) {
 +    CopyMem (OutMeta, &Meta, sizeof (Meta));
@@ -9916,7 +10207,7 @@
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return;
      }
-@@ -1870,6 +2094,87 @@
+@@ -1870,6 +2094,93 @@
      return;
    }
  
@@ -9941,6 +10232,7 @@
 +        goto out;
 +      }
 +
++      UINT64 TValStart = GetTimerCountms ();
 +      Status = ValidateAndPlanTrailingBootImage (mFlashDataBuffer,
 +                                                 mFlashNumDataBytes,
 +                                                 &Plan,
@@ -9951,6 +10243,11 @@
 +                                          : "Invalid trailing boot image");
 +        goto out;
 +      }
++      DEBUG ((EFI_D_WARN,
++              "TrailingBoot validate: %llums (in=%lu B -> stored=%lu B)\n",
++              (UINT64)(GetTimerCountms () - TValStart),
++              (UINT64)mFlashNumDataBytes,
++              Plan.StoredSize));
 +
 +      if (TrailingTargetCount == 2) {
 +        for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
@@ -10004,7 +10301,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1934,126 +2239,35 @@
+@@ -1934,126 +2245,35 @@
      goto out;
    }
  
@@ -10154,7 +10451,7 @@
    }
  
  out:
-@@ -2089,18 +2303,18 @@
+@@ -2089,18 +2309,18 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -10176,7 +10473,7 @@
        FastbootFail ("Erase is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2193,7 +2407,7 @@
+@@ -2193,7 +2413,7 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -10185,7 +10482,7 @@
      FastbootFail ("Slot Change is not allowed in Lock State\n");
      return;
    }
-@@ -2224,12 +2438,12 @@
+@@ -2224,12 +2444,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -10200,7 +10497,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2473,7 @@
+@@ -2259,7 +2479,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -10209,7 +10506,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2335,7 +2549,7 @@
+@@ -2335,7 +2555,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -10218,7 +10515,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2568,10 @@
+@@ -2354,10 +2574,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -10232,7 +10529,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2586,7 @@
+@@ -2372,7 +2592,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -10241,7 +10538,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2614,107 @@
+@@ -2400,10 +2620,110 @@
    Finished = TRUE;
  }
  
@@ -10340,17 +10637,20 @@
 +
 +STATIC VOID
 +CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
++STATIC VOID
++CmdOemBootRecovery (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
 +
  /* Fatal error during fastboot */
  BOOLEAN FastbootFatal (VOID)
  {
 -  return Finished;
 +  return (BOOLEAN)(Finished || IsBootToEspRequested () ||
-+                   IsBootToAndroidRequested ());
++                   IsBootToAndroidRequested () ||
++                   IsBootToRecoveryRequested ());
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +2724,22 @@
+@@ -2413,17 +2733,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -10376,7 +10676,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +2917,13 @@
+@@ -2601,6 +2926,13 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -10390,7 +10690,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,7 +3082,7 @@
+@@ -2759,7 +3091,7 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -10399,7 +10699,7 @@
          FastbootFail ("Snapshot Cancel is not allowed in Lock State");
          return;
        }
-@@ -2785,31 +3108,38 @@
+@@ -2785,31 +3117,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -10458,7 +10758,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3156,71 @@
+@@ -2826,37 +3165,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -10538,7 +10838,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3236,10 @@
+@@ -2872,8 +3245,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -10550,7 +10850,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3248,16 @@
+@@ -2882,8 +3257,16 @@
      return;
    }
  
@@ -10568,7 +10868,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3265,55 @@
+@@ -2891,26 +3274,55 @@
          return;
        }
  
@@ -10631,7 +10931,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,7 +3345,7 @@
+@@ -2942,7 +3354,7 @@
        return;
      }
    }
@@ -10640,7 +10940,7 @@
      FastbootFail (
            "Fastboot boot command is not available in locked device");
        return;
-@@ -2958,6 +3361,10 @@
+@@ -2958,6 +3370,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -10651,7 +10951,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3406,624 @@
+@@ -2999,20 +3415,624 @@
      goto out;
    }
  
@@ -11277,7 +11577,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4035,124 @@
+@@ -3024,6 +4044,140 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -11317,7 +11617,7 @@
 +}
 +
 +STATIC VOID
-+CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
++LaunchTrailingBootFromOem (CONST CHAR8 *Arg, BOOLEAN IntoRecovery)
 +{
 +  EFI_STATUS              Status;
 +  CHAR16                  BootPartName[MAX_GPT_NAME_SIZE];
@@ -11349,8 +11649,24 @@
 +  ExitMenuKeysDetection ();
 +  FastbootOkay ("");
 +  WaitForTransferComplete ();
-+  RequestBootToAndroid ();
++  if (IntoRecovery) {
++    RequestBootToRecovery ();
++  } else {
++    RequestBootToAndroid ();
++  }
 +  Finished = TRUE;
++}
++
++STATIC VOID
++CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
++{
++  LaunchTrailingBootFromOem (Arg, FALSE);
++}
++
++STATIC VOID
++CmdOemBootRecovery (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
++{
++  LaunchTrailingBootFromOem (Arg, TRUE);
 +}
 +
 +STATIC VOID
@@ -11402,7 +11718,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +4587,16 @@
+@@ -3458,6 +4612,16 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -11419,7 +11735,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +4667,10 @@
+@@ -3528,6 +4692,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -11430,7 +11746,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +4885,7 @@
+@@ -3742,7 +4910,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -11439,7 +11755,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3826,15 +4969,25 @@
+@@ -3826,15 +4994,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -11470,7 +11786,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5002,12 @@
+@@ -3849,10 +5027,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -11486,13 +11802,14 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +5141,15 @@
+@@ -3986,6 +5166,16 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
 +      {"oem reboot-post-abl", CmdOemRebootPostAbl},
 +      {"oem reboot-edl", CmdOemRebootEdl},
 +      {"oem boot-android", CmdOemBootAndroid},
++      {"oem boot-recovery", CmdOemBootRecovery},
 +      {"oem toggle-log-display", CmdOemToggleLogDisplay},
 +      {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
 +      {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
@@ -11502,7 +11819,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +5158,7 @@
+@@ -3994,6 +5184,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -11510,7 +11827,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +5173,92 @@
+@@ -4008,14 +5199,92 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -11606,7 +11923,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +5369,9 @@
+@@ -4126,3 +5395,9 @@
  {
    return mState;
  }

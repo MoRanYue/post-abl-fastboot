@@ -774,6 +774,8 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"TrailingBoot meta CRC mismatch",
             b"Flashed %s @ 0x%lx (%lu B)",
             b"Kept compact AVB meta (%lu B) for KeyMint",
+            b"oem boot-recovery",
+            b"detected Recovery boot from StockABL handoff",
             b"boot-trailing-auth",
         ]:
             assert s in ll_pe, (

@@ -329,6 +329,7 @@ BOOLEAN IsLVBootslotEnabled (VOID);
 BOOLEAN BootCpuSelectionEnabled (VOID);
 BOOLEAN IsDDRSupportsSCTConfig (VOID);
 VOID CaptureStockAblHandoff (VOID);
+BOOLEAN IsStockAblRecoveryHandoff (VOID);
 CONST CHAR8 *GetStockAblCmdLine (VOID);
 CONST CHAR8 *GetStockAblBootConfig (OUT UINT32 *Len OPTIONAL);
 UINT64 GetStockAblFdtAddr (VOID);

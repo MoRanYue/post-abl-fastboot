@@ -2115,6 +2115,7 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
         goto out;
       }
 
+      UINT64 TValStart = GetTimerCountms ();
       Status = ValidateAndPlanTrailingBootImage (mFlashDataBuffer,
                                                  mFlashNumDataBytes,
                                                  &Plan,
@@ -2125,6 +2126,11 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
                                           : "Invalid trailing boot image");
         goto out;
       }
+      DEBUG ((EFI_D_WARN,
+              "TrailingBoot validate: %llums (in=%lu B -> stored=%lu B)\n",
+              (UINT64)(GetTimerCountms () - TValStart),
+              (UINT64)mFlashNumDataBytes,
+              Plan.StoredSize));
 
       if (TrailingTargetCount == 2) {
         for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
@@ -2709,12 +2715,15 @@ ParseTrailingBootFlashTarget (
 
 STATIC VOID
 CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
+STATIC VOID
+CmdOemBootRecovery (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
 
 /* Fatal error during fastboot */
 BOOLEAN FastbootFatal (VOID)
 {
   return (BOOLEAN)(Finished || IsBootToEspRequested () ||
-                   IsBootToAndroidRequested ());
+                   IsBootToAndroidRequested () ||
+                   IsBootToRecoveryRequested ());
 }
 
 /* This function must be called to deallocate the USB buffers, as well
@@ -4071,7 +4080,7 @@ CmdOemRebootEdl (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 }
 
 STATIC VOID
-CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+LaunchTrailingBootFromOem (CONST CHAR8 *Arg, BOOLEAN IntoRecovery)
 {
   EFI_STATUS              Status;
   CHAR16                  BootPartName[MAX_GPT_NAME_SIZE];
@@ -4103,8 +4112,24 @@ CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   ExitMenuKeysDetection ();
   FastbootOkay ("");
   WaitForTransferComplete ();
-  RequestBootToAndroid ();
+  if (IntoRecovery) {
+    RequestBootToRecovery ();
+  } else {
+    RequestBootToAndroid ();
+  }
   Finished = TRUE;
+}
+
+STATIC VOID
+CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  LaunchTrailingBootFromOem (Arg, FALSE);
+}
+
+STATIC VOID
+CmdOemBootRecovery (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  LaunchTrailingBootFromOem (Arg, TRUE);
 }
 
 STATIC VOID
@@ -5144,6 +5169,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem reboot-post-abl", CmdOemRebootPostAbl},
       {"oem reboot-edl", CmdOemRebootEdl},
       {"oem boot-android", CmdOemBootAndroid},
+      {"oem boot-recovery", CmdOemBootRecovery},
       {"oem toggle-log-display", CmdOemToggleLogDisplay},
       {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
       {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
