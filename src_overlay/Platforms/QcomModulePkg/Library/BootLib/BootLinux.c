@@ -1196,6 +1196,61 @@ AppendPvmFwConfig (BootInfo *Info, BootParamlist *BootParamlistPtr) {
 }
 #endif
 
+STATIC VOID
+AddPakalaRamoopsReservedMemory (IN VOID *Fdt)
+{
+  INT32 Ret;
+  INT32 ResvOff;
+  INT32 NodeOff;
+  UINT64 Reg[2];
+
+  if (Fdt == NULL) {
+    return;
+  }
+
+  Ret = fdt_open_into (Fdt, Fdt, DT_SIZE_2MB);
+  if (Ret != 0) {
+    DEBUG ((EFI_D_ERROR, "BootLinux: fdt_open_into for ramoops failed: %d\n", Ret));
+    return;
+  }
+
+  ResvOff = fdt_path_offset (Fdt, "/reserved-memory");
+  if (ResvOff < 0) {
+    ResvOff = fdt_add_subnode (Fdt, 0, "reserved-memory");
+    if (ResvOff < 0) {
+      DEBUG ((EFI_D_ERROR, "BootLinux: add /reserved-memory failed: %d\n", ResvOff));
+      goto PackOut;
+    }
+    fdt_setprop_u32 (Fdt, ResvOff, "#address-cells", 2);
+    fdt_setprop_u32 (Fdt, ResvOff, "#size-cells", 2);
+    fdt_setprop (Fdt, ResvOff, "ranges", NULL, 0);
+  }
+
+  NodeOff = fdt_path_offset (Fdt, "/reserved-memory/pakala_ramoops@f3000000");
+  if (NodeOff < 0) {
+    NodeOff = fdt_add_subnode (Fdt, ResvOff, "pakala_ramoops@f3000000");
+    if (NodeOff < 0) {
+      DEBUG ((EFI_D_ERROR, "BootLinux: add pakala_ramoops failed: %d\n", NodeOff));
+      goto PackOut;
+    }
+  }
+
+  Reg[0] = cpu_to_fdt64 (0x00000000F3000000ULL);
+  Reg[1] = cpu_to_fdt64 (0x0000000000200000ULL);
+  Ret = fdt_setprop (Fdt, NodeOff, "reg", Reg, sizeof (Reg));
+  if (Ret == 0) {
+    Ret = fdt_setprop (Fdt, NodeOff, "no-map", NULL, 0);
+  }
+  if (Ret != 0) {
+    DEBUG ((EFI_D_ERROR, "BootLinux: set pakala_ramoops props failed: %d\n", Ret));
+  } else {
+    DEBUG ((EFI_D_WARN, "BootLinux: reserved-memory pakala_ramoops@f3000000 (2 MiB) updated\n"));
+  }
+
+PackOut:
+  fdt_pack (Fdt);
+}
+
 STATIC EFI_STATUS
 LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
 {
@@ -1382,6 +1437,8 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
     DEBUG ((EFI_D_ERROR, "Device Tree update failed Status:%r\n", Status));
     return Status;
   }
+
+  AddPakalaRamoopsReservedMemory ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
 
   return EFI_SUCCESS;
 }
@@ -1571,6 +1628,7 @@ BootLinux (BootInfo *Info)
   /*Boot Image header information variables*/
   CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
   BOOLEAN IsModeSwitch = FALSE;
+  BOOLEAN BootServicesExited = FALSE;
 
   BootParamlist BootParamlistPtr = {0};
 
@@ -1835,6 +1893,16 @@ BootLinux (BootInfo *Info)
       (EFI_D_VERBOSE, "Device Tree Load Address: 0x%x\n",
                              BootParamlistPtr.DeviceTreeLoadAddr));
 
+  DEBUG ((EFI_D_WARN,
+          "BootLinux: Base=0x%llx Kernel=0x%llx(0x%x) Ramdisk=0x%llx(0x%x) DT=0x%llx\n",
+          (UINT64)BootParamlistPtr.BaseMemory,
+          (UINT64)BootParamlistPtr.KernelLoadAddr,
+          BootParamlistPtr.KernelSizeActual,
+          (UINT64)BootParamlistPtr.RamdiskLoadAddr,
+          RamdiskSizeActual,
+          (UINT64)BootParamlistPtr.DeviceTreeLoadAddr));
+  FlushMuRingLogToLogFs ("boot-linux-addr");
+
   if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
     BootDevImage = TRUE;
   }
@@ -1888,6 +1956,11 @@ BootLinux (BootInfo *Info)
        return Status;
   }
 
+  if (BootParamlistPtr.FinalCmdLine != NULL) {
+    DEBUG ((EFI_D_WARN, "BootLinux: Cmdline=%a\n", BootParamlistPtr.FinalCmdLine));
+  }
+  FlushMuRingLogToLogFs ("boot-linux-dt");
+
 #ifdef VERFIEID_BOOT_LE
   FreeVerifiedBootResource (Info);
 #endif
@@ -1935,6 +2008,7 @@ BootLinux (BootInfo *Info)
 
   DEBUG ((EFI_D_INFO, "\nShutting Down UEFI Boot Services: %lu ms\n",
           GetTimerCountms ()));
+  FlushMuRingLogToLogFs ("boot-linux-pre-ebs");
   /*Shut down UEFI boot services*/
   Status = ShutdownUefiBootServices ();
   if (EFI_ERROR (Status)) {
@@ -1943,6 +2017,7 @@ BootLinux (BootInfo *Info)
             Status));
     goto Exit;
   }
+  BootServicesExited = TRUE;
 
 #ifdef DISABLE_KERNEL_PROTOCOL
   PreparePlatformHardware ();
@@ -1985,6 +2060,10 @@ BootLinux (BootInfo *Info)
 // After Life services are not provided
 
 Exit:
+  if (!BootServicesExited) {
+    DEBUG ((EFI_D_ERROR, "BootLinux: exiting with failure before EBS: %r\n", Status));
+    FlushMuRingLogToLogFs ("boot-linux-exit");
+  }
   // Only be here if we fail to start Linux
   CpuDeadLoop ();
   return EFI_NOT_STARTED;

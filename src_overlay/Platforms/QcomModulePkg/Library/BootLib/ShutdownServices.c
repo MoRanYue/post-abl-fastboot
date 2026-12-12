@@ -183,6 +183,7 @@ EFI_STATUS ShutdownUefiBootServices (VOID)
   UINTN Pages;
 
   WaitForFlashFinished ();
+  FlushMuRingLogToLogFs ("exit-bs");
 
   MemoryMap = NULL;
   MemoryMapSize = 0;
@@ -295,6 +296,7 @@ RebootDevice (UINT8 RebootReason)
   if (RebootReason != EMERGENCY_DLOAD) {
     SyncPmicSoftSpareRebootReason (RebootReason);
   }
+  FlushMuRingLogToLogFs ("reboot");
 
   StrnCpyS (ResetData.DataBuffer, ARRAY_SIZE (ResetData.DataBuffer),
             (CONST CHAR16 *)STR_RESET_PARAM, ARRAY_SIZE (STR_RESET_PARAM) - 1);
@@ -316,6 +318,7 @@ VOID ShutdownDevice (VOID)
   EFI_STATUS Status = EFI_INVALID_PARAMETER;
 
   WaitForFlashFinished ();
+  FlushMuRingLogToLogFs ("shutdown");
 
   gRT->ResetSystem (EfiResetShutdown, Status, 0, NULL);
 

@@ -18,8 +18,11 @@
 
 #include <Library/FrameBufferSerialPortLib.h>
 
-#define MU_RING_LOG_MAGIC    0x474C554DU
-#define MU_RING_LOG_CAPACITY 0xFFF0U
+#define MU_RING_LOG_MAGIC      0x474C554DU
+#define MU_PREV_RING_LOG_MAGIC 0x474F4C50U /* 'PLOG' */
+#define MU_RING_LOG_CAPACITY   0xFFF0U
+#define MU_LIVE_RING_OFFSET    0x00100000U
+#define MU_PREV_RING_OFFSET    0x00110000U
 
 #define FBCON_WIN_MAGIC      0x4E495746U /* 'FWIN' */
 
@@ -39,6 +42,8 @@ typedef struct {
 
 STATIC volatile FBCON_WINDOW *p_Window      = NULL;
 STATIC volatile MU_RING_LOG  *mRingLog      = NULL;
+STATIC volatile MU_RING_LOG  *mLiveRingLog  = NULL;
+STATIC volatile MU_RING_LOG  *mPrevRingLog  = NULL;
 STATIC BOOLEAN                mRingLogProbed = FALSE;
 
 ARM_MEMORY_REGION_DESCRIPTOR_EX DisplayMemoryRegion;
@@ -543,10 +548,17 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
 
   if (mRingLog == NULL && !mRingLogProbed) {
     ARM_MEMORY_REGION_DESCRIPTOR_EX ResvRegion;
+    ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
     mRingLogProbed = TRUE;
     if (!EFI_ERROR(LocateMemoryMapAreaByName("UEFI RESV", &ResvRegion)) &&
         ResvRegion.Length >= 0x10000) {
       mRingLog = (volatile MU_RING_LOG *)(UINTN)ResvRegion.Address;
+    }
+    if (!EFI_ERROR(LocateMemoryMapAreaByName("Kernel Log", &KernelLogRegion)) &&
+        KernelLogRegion.Address != 0 &&
+        KernelLogRegion.Length >= 0x120000) {
+      mLiveRingLog = (volatile MU_RING_LOG *)(UINTN)(KernelLogRegion.Address + MU_LIVE_RING_OFFSET);
+      mPrevRingLog = (volatile MU_RING_LOG *)(UINTN)(KernelLogRegion.Address + MU_PREV_RING_OFFSET);
     }
   }
 
@@ -556,11 +568,42 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
 
   if (mRingLog->Magic != MU_RING_LOG_MAGIC ||
       mRingLog->Capacity != MU_RING_LOG_CAPACITY) {
+    if (mLiveRingLog != NULL && mPrevRingLog != NULL &&
+        mLiveRingLog->Magic == MU_RING_LOG_MAGIC &&
+        mLiveRingLog->Capacity == MU_RING_LOG_CAPACITY &&
+        mLiveRingLog->WriteIdx < MU_RING_LOG_CAPACITY &&
+        mLiveRingLog->TotalWritten > 0) {
+      CONST volatile UINT8 *Src = (CONST volatile UINT8 *)mLiveRingLog;
+      volatile UINT8 *Dst       = (volatile UINT8 *)mPrevRingLog;
+      for (UINTN j = 0; j < sizeof(MU_RING_LOG); j++) {
+        Dst[j] = Src[j];
+      }
+      mPrevRingLog->Magic = MU_PREV_RING_LOG_MAGIC;
+      WriteBackDataCacheRange((VOID *)(UINTN)mPrevRingLog, 0x10000);
+    }
+
     mRingLog->Magic        = MU_RING_LOG_MAGIC;
     mRingLog->WriteIdx     = 0;
     mRingLog->TotalWritten = 0;
     mRingLog->Capacity     = MU_RING_LOG_CAPACITY;
     mRingLog->Data[0]      = 0;
+
+    if (mLiveRingLog != NULL) {
+      mLiveRingLog->Magic        = MU_RING_LOG_MAGIC;
+      mLiveRingLog->WriteIdx     = 0;
+      mLiveRingLog->TotalWritten = 0;
+      mLiveRingLog->Capacity     = MU_RING_LOG_CAPACITY;
+      mLiveRingLog->Data[0]      = 0;
+    }
+  } else if (mLiveRingLog != NULL &&
+             (mLiveRingLog->Magic != MU_RING_LOG_MAGIC ||
+              mLiveRingLog->Capacity != MU_RING_LOG_CAPACITY ||
+              mLiveRingLog->WriteIdx >= MU_RING_LOG_CAPACITY)) {
+    mLiveRingLog->Magic        = MU_RING_LOG_MAGIC;
+    mLiveRingLog->WriteIdx     = 0;
+    mLiveRingLog->TotalWritten = 0;
+    mLiveRingLog->Capacity     = MU_RING_LOG_CAPACITY;
+    mLiveRingLog->Data[0]      = 0;
   }
 
   for (UINTN i = 0; i < NumberOfBytes; i++) {
@@ -568,9 +611,19 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
     mRingLog->Data[Idx]    = Buffer[i];
     mRingLog->WriteIdx     = (Idx + 1U) % MU_RING_LOG_CAPACITY;
     mRingLog->TotalWritten = mRingLog->TotalWritten + 1U;
+
+    if (mLiveRingLog != NULL) {
+      UINT32 LiveIdx = mLiveRingLog->WriteIdx % MU_RING_LOG_CAPACITY;
+      mLiveRingLog->Data[LiveIdx] = Buffer[i];
+      mLiveRingLog->WriteIdx      = (LiveIdx + 1U) % MU_RING_LOG_CAPACITY;
+      mLiveRingLog->TotalWritten  = mLiveRingLog->TotalWritten + 1U;
+    }
   }
 
   WriteBackDataCacheRange((VOID *)(UINTN)mRingLog, 0x10000);
+  if (mLiveRingLog != NULL) {
+    WriteBackDataCacheRange((VOID *)(UINTN)mLiveRingLog, 0x10000);
+  }
 }
 
 UINTN

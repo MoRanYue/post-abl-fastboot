@@ -3023,6 +3023,10 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
   }
 
+  DEBUG ((EFI_D_WARN, "CmdBoot: received %u bytes (hv=%u)\n",
+          Size, hdr->header_version));
+  FlushMuRingLogToLogFs ("cmd-boot-start");
+
   SetBootDevImage ();
 
   Info.Images[0].ImageBuffer = Data;
@@ -3064,15 +3068,21 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     goto out;
   }
 
+  DEBUG ((EFI_D_WARN, "CmdBoot: LoadImageAndAuth OK (actual=%u, images=%u, hv=%u)\n",
+          ImageSizeActual, Info.NumLoadedImages, Info.HeaderVersion));
+  FlushMuRingLogToLogFs ("cmd-boot-auth");
+
   /* Exit keys' detection firstly */
   ExitMenuKeysDetection ();
 
   FastbootOkay ("");
   FastbootUsbDeviceStop ();
   ResetBootDevImage ();
-  BootLinux (&Info);
+  Status = BootLinux (&Info);
+  DEBUG ((EFI_D_ERROR, "CmdBoot: BootLinux returned %r\n", Status));
 
 out:
+  FlushMuRingLogToLogFs ("cmd-boot-fail");
   ResetBootDevImage ();
   return;
 }

@@ -70,6 +70,7 @@
 	FdtLib
 	TimerLib
 	MemoryAllocationLib
+	MemoryMapHelperLib
 	StackCanary
 	AvbLib
 	UbsanLib

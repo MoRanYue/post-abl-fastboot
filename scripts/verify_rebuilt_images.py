@@ -564,11 +564,26 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
                 f"{img_path.name}: LinuxLoader missing CLO v4/init_boot/bootconfig/DTBO baseline symbol {s!r}"
             )
 
+        for s in [
+            b"ramoops.mem_address=0xf3000000",
+            b"pakala_ramoops@f3000000",
+            "KERNEL".encode("utf-16le"),
+            "KLOG%u.TXT".encode("utf-16le"),
+            "KPANIC.TXT".encode("utf-16le"),
+            "PREVLOG.TXT".encode("utf-16le"),
+            b"cmd-boot-start",
+            b"exit-bs",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing kernel/crash logfs symbol {s!r}"
+            )
+
         mem_checks = {
             "Global SYNC": check_mem_pair(pei_pe, 0x82600000, 0x00100000) and b"Global SYNC" in pei_pe,
             "FD Reserved I": check_mem_pair(pei_pe, 0xA7000000, 0x00400000) and b"FD Reserved I" in pei_pe,
             "DBI Dump": check_mem_pair(pei_pe, 0xB81C0000, 0x05770000) and b"DBI Dump" in pei_pe,
             "DXE Heap": check_mem_pair(pei_pe, 0xBD930000, 0x1A6D0000) and b"DXE Heap" in pei_pe,
+            "Kernel Log": check_mem_pair(pei_pe, 0xF3000000, 0x00200000) and b"Kernel Log" in pei_pe,
             "Display Reserved": check_mem_pair(pei_pe, 0xFC800000, 0x02B00000) and b"Display Reserved" in pei_pe,
             "UEFI FD": check_mem_pair(pei_pe, 0xFF300000, 0x00400000) and b"UEFI FD" in pei_pe,
         }

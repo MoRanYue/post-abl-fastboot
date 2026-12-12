@@ -466,6 +466,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   DEBUG ((EFI_D_INFO, "Fastboot=%d, Recovery:%d\n",
           BootIntoFastboot, BootIntoRecovery));
 
+  FlushPrevLogsToLogFs ();
   FlushMuRingLogToLogFs ("fastboot-init");
 
   if (!BootIntoFastboot && IsPrimaryBootEspEnabled () && !BootIntoRecovery) {

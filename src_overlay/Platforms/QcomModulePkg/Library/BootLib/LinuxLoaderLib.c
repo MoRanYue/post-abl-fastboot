@@ -916,13 +916,29 @@ IsMdtpActive (BOOLEAN *MdtpActive)
 }
 
 #define LOGFS_MU_RING_LOG_MAGIC     0x474C554DU /* 'MULG' */
+#define LOGFS_PREV_RING_LOG_MAGIC   0x474F4C50U /* 'PLOG' */
 #define LOGFS_MU_RING_LOG_CAPACITY  0xFFF0U
 #define LOGFS_FASTBOOT_DIR          L"FASTBOOT"
 #define LOGFS_INDEX_FILE            L"INDEX.TXT"
 #define LOGFS_SLOT_NAME_FMT         L"FBLOG%u.TXT"
+#define LOGFS_PREVLOG_FILE          L"PREVLOG.TXT"
 #define LOGFS_MAX_SLOTS             8U
 #define LOGFS_MIN_FREE_RESERVE      (1024ULL * 1024ULL)
 #define LOGFS_HEADER_MAX_BYTES      160U
+
+#define LOGFS_LIVE_RING_OFFSET      0x00100000U
+#define LOGFS_PREV_RING_OFFSET      0x00110000U
+#define LOGFS_KERNEL_LOG_MIN_SIZE   0x00120000U
+#define LOGFS_RAMOOPS_SIG           0x43474244U /* 'DBGC' */
+#define LOGFS_RAMOOPS_MEM_SIZE      0x00100000U
+#define LOGFS_RAMOOPS_RECORD_SIZE   0x00020000U
+#define LOGFS_RAMOOPS_RECORD_COUNT  6U
+#define LOGFS_RAMOOPS_CONSOLE_OFF   0x000C0000U
+#define LOGFS_RAMOOPS_CONSOLE_SIZE  0x00040000U
+#define LOGFS_KERNEL_DIR            L"KERNEL"
+#define LOGFS_KLOG_NAME_FMT         L"KLOG%u.TXT"
+#define LOGFS_KPANIC_FILE           L"KPANIC.TXT"
+#define LOGFS_KLOG_MAX_SLOTS        4U
 
 typedef struct {
   UINT32 Magic;
@@ -931,6 +947,13 @@ typedef struct {
   UINT32 Capacity;
   UINT8  Data[LOGFS_MU_RING_LOG_CAPACITY];
 } LOGFS_MU_RING_LOG;
+
+typedef struct {
+  UINT32 Sig;
+  UINT32 Start;
+  UINT32 Size;
+  UINT8  Data[];
+} RAMOOPS_PERSISTENT_BUFFER;
 
 STATIC BOOLEAN mLogFsFlushing = FALSE;
 STATIC INT32   mLogFsBootSlot = -1;
@@ -1081,7 +1104,9 @@ WriteTruncatedLogFsFile (IN EFI_FILE_PROTOCOL *Dir,
 }
 
 STATIC VOID
-ReadLogFsLastSlot (IN EFI_FILE_PROTOCOL *Dir, OUT UINT32 *LastSlot)
+ReadLogFsLastSlot (IN EFI_FILE_PROTOCOL *Dir,
+                   IN UINT32 MaxSlots,
+                   OUT UINT32 *LastSlot)
 {
   EFI_STATUS Status;
   EFI_FILE_PROTOCOL *File = NULL;
@@ -1090,7 +1115,11 @@ ReadLogFsLastSlot (IN EFI_FILE_PROTOCOL *Dir, OUT UINT32 *LastSlot)
   UINT32 Val = 0;
   BOOLEAN HasDigit = FALSE;
 
-  *LastSlot = LOGFS_MAX_SLOTS - 1U;
+  if (MaxSlots == 0 || LastSlot == NULL) {
+    return;
+  }
+
+  *LastSlot = MaxSlots - 1U;
   Status = Dir->Open (Dir, &File, LOGFS_INDEX_FILE, EFI_FILE_MODE_READ, 0);
   if (EFI_ERROR (Status) || File == NULL) {
     return;
@@ -1107,7 +1136,7 @@ ReadLogFsLastSlot (IN EFI_FILE_PROTOCOL *Dir, OUT UINT32 *LastSlot)
     if (Buf[i] >= '0' && Buf[i] <= '9') {
       HasDigit = TRUE;
       Val = Val * 10U + (UINT32)(Buf[i] - '0');
-      if (Val >= LOGFS_MAX_SLOTS) {
+      if (Val >= MaxSlots) {
         return;
       }
     } else {
@@ -1115,8 +1144,58 @@ ReadLogFsLastSlot (IN EFI_FILE_PROTOCOL *Dir, OUT UINT32 *LastSlot)
     }
   }
 
-  if (HasDigit && Val < LOGFS_MAX_SLOTS) {
+  if (HasDigit && Val < MaxSlots) {
     *LastSlot = Val;
+  }
+}
+
+STATIC VOID
+ReconstructMuRingLog (IN CONST volatile LOGFS_MU_RING_LOG *Ring,
+                      OUT UINT8 *PayloadBuf,
+                      OUT UINTN *OutLen,
+                      OUT UINT32 *OutTotalWritten,
+                      OUT BOOLEAN *OutWrapped)
+{
+  UINT32 TotalWritten = Ring->TotalWritten;
+  UINT32 WriteIdx = Ring->WriteIdx;
+
+  *OutTotalWritten = TotalWritten;
+  if (TotalWritten <= LOGFS_MU_RING_LOG_CAPACITY) {
+    *OutLen = (UINTN)TotalWritten;
+    *OutWrapped = FALSE;
+    CopyMem (PayloadBuf, (CONST VOID *)(UINTN)Ring->Data, *OutLen);
+  } else {
+    UINTN TailLen = (UINTN)LOGFS_MU_RING_LOG_CAPACITY - (UINTN)WriteIdx;
+    *OutWrapped = TRUE;
+    CopyMem (PayloadBuf, (CONST VOID *)(UINTN)&Ring->Data[WriteIdx], TailLen);
+    if (WriteIdx > 0) {
+      CopyMem (PayloadBuf + TailLen, (CONST VOID *)(UINTN)Ring->Data, (UINTN)WriteIdx);
+    }
+    *OutLen = LOGFS_MU_RING_LOG_CAPACITY;
+  }
+}
+
+STATIC VOID
+ReconstructRamoopsBuffer (IN CONST RAMOOPS_PERSISTENT_BUFFER *Buf,
+                          IN UINT32 SlotSize,
+                          OUT UINT8 *PayloadBuf,
+                          OUT UINTN *OutLen)
+{
+  UINT32 MaxData = SlotSize - (UINT32)sizeof (RAMOOPS_PERSISTENT_BUFFER);
+  UINT32 Size = Buf->Size;
+  UINT32 Start = Buf->Start;
+
+  if (Size < MaxData) {
+    *OutLen = (UINTN)Size;
+    CopyMem (PayloadBuf, Buf->Data, (UINTN)Size);
+  } else {
+    UINT32 StartIdx = (Start < MaxData) ? Start : 0U;
+    UINTN TailLen = (UINTN)(MaxData - StartIdx);
+    CopyMem (PayloadBuf, &Buf->Data[StartIdx], TailLen);
+    if (StartIdx > 0) {
+      CopyMem (PayloadBuf + TailLen, Buf->Data, (UINTN)StartIdx);
+    }
+    *OutLen = (UINTN)MaxData;
   }
 }
 
@@ -1132,7 +1211,6 @@ FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
   UINT8 *PayloadBuf = NULL;
   UINTN PayloadLen = 0;
   UINT32 TotalWritten = 0;
-  UINT32 WriteIdx = 0;
   BOOLEAN Wrapped = FALSE;
   BOOLEAN IntState;
   EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
@@ -1195,7 +1273,6 @@ FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
   }
 
   TotalWritten = Ring->TotalWritten;
-  WriteIdx = Ring->WriteIdx;
 
   if (TotalWritten == 0 || TotalWritten == mLogFsLastTotalWritten) {
     if (IntState) {
@@ -1205,19 +1282,7 @@ FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
     goto Cleanup;
   }
 
-  if (TotalWritten <= LOGFS_MU_RING_LOG_CAPACITY) {
-    PayloadLen = (UINTN)TotalWritten;
-    Wrapped = FALSE;
-    CopyMem (PayloadBuf, (CONST VOID *)(UINTN)Ring->Data, PayloadLen);
-  } else {
-    UINTN TailLen = (UINTN)LOGFS_MU_RING_LOG_CAPACITY - (UINTN)WriteIdx;
-    Wrapped = TRUE;
-    CopyMem (PayloadBuf, (CONST VOID *)(UINTN)&Ring->Data[WriteIdx], TailLen);
-    if (WriteIdx > 0) {
-      CopyMem (PayloadBuf + TailLen, (CONST VOID *)(UINTN)Ring->Data, (UINTN)WriteIdx);
-    }
-    PayloadLen = LOGFS_MU_RING_LOG_CAPACITY;
-  }
+  ReconstructMuRingLog (Ring, PayloadBuf, &PayloadLen, &TotalWritten, &Wrapped);
 
   if (IntState) {
     ArmEnableInterrupts ();
@@ -1258,7 +1323,7 @@ FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
 
   if (mLogFsBootSlot < 0) {
     UINT32 LastSlot = LOGFS_MAX_SLOTS - 1U;
-    ReadLogFsLastSlot (Dir, &LastSlot);
+    ReadLogFsLastSlot (Dir, LOGFS_MAX_SLOTS, &LastSlot);
     Slot = (LastSlot + 1U) % LOGFS_MAX_SLOTS;
     NeedUpdateIndex = TRUE;
   } else {
@@ -1315,6 +1380,273 @@ Cleanup:
     DEBUG ((EFI_D_INFO,
             "LogFs: saved MU_RING_LOG -> \\FASTBOOT\\FBLOG%u.TXT (%u bytes, stage=%a)\n",
             Slot, (UINT32)TotalOut, (StageTag != NULL) ? StageTag : "unknown"));
+  }
+
+  return Status;
+}
+
+EFI_STATUS
+FlushPrevLogsToLogFs (VOID)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  EFI_TPL CurrentTpl;
+  BOOLEAN AllowConnect;
+  ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
+  volatile LOGFS_MU_RING_LOG *PrevRing = NULL;
+  RAMOOPS_PERSISTENT_BUFFER *ConsoleBuf = NULL;
+  RAMOOPS_PERSISTENT_BUFFER *PanicBuf[LOGFS_RAMOOPS_RECORD_COUNT];
+  BOOLEAN HasPrevRing = FALSE;
+  BOOLEAN HasKConsole = FALSE;
+  BOOLEAN HasKPanic = FALSE;
+  INT32 LastPanicIdx = -1;
+  UINT32 ConsoleMaxData = LOGFS_RAMOOPS_CONSOLE_SIZE - (UINT32)sizeof (RAMOOPS_PERSISTENT_BUFFER);
+  UINT32 RecordMaxData = LOGFS_RAMOOPS_RECORD_SIZE - (UINT32)sizeof (RAMOOPS_PERSISTENT_BUFFER);
+  UINT8 *SnapBuf = NULL;
+  UINT8 *PayloadBuf = NULL;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *Fs = NULL;
+  EFI_FILE_PROTOCOL *Root = NULL;
+  EFI_FILE_PROTOCOL *Dir = NULL;
+  EFI_FILE_SYSTEM_INFO *FsInfo = NULL;
+  UINTN FsInfoSize = 0;
+  UINT64 FreeSpace = 0;
+  CHAR8 HeaderBuf[LOGFS_HEADER_MAX_BYTES];
+  UINTN HeaderLen = 0;
+  UINTN PayloadLen = 0;
+  UINT8 *WriteStart = NULL;
+  UINTN TotalOut = 0;
+  UINT32 ArchivedPrevBytes = 0;
+  UINT32 ArchivedKLogSlot = 0;
+  UINT32 ArchivedKLogBytes = 0;
+  UINT32 ArchivedKPanicBytes = 0;
+  INT32 ArchivedKPanicRec = -1;
+
+  if (gBS == NULL || mLogFsFlushing) {
+    return EFI_SUCCESS;
+  }
+
+  CurrentTpl = gBS->RaiseTPL (TPL_HIGH_LEVEL);
+  gBS->RestoreTPL (CurrentTpl);
+  if (CurrentTpl > TPL_CALLBACK) {
+    return EFI_UNSUPPORTED;
+  }
+  AllowConnect = (CurrentTpl == TPL_APPLICATION);
+
+  Status = LocateMemoryMapAreaByName ("Kernel Log", &KernelLogRegion);
+  if (EFI_ERROR (Status) || KernelLogRegion.Address == 0 ||
+      KernelLogRegion.Length < LOGFS_KERNEL_LOG_MIN_SIZE) {
+    return EFI_SUCCESS;
+  }
+
+  InvalidateDataCacheRange ((VOID *)(UINTN)KernelLogRegion.Address, LOGFS_KERNEL_LOG_MIN_SIZE);
+
+  PrevRing = (volatile LOGFS_MU_RING_LOG *)(UINTN)(KernelLogRegion.Address + LOGFS_PREV_RING_OFFSET);
+  if (PrevRing->Magic == LOGFS_PREV_RING_LOG_MAGIC &&
+      PrevRing->Capacity == LOGFS_MU_RING_LOG_CAPACITY &&
+      PrevRing->WriteIdx < LOGFS_MU_RING_LOG_CAPACITY &&
+      PrevRing->TotalWritten > 0) {
+    HasPrevRing = TRUE;
+  }
+
+  ConsoleBuf = (RAMOOPS_PERSISTENT_BUFFER *)(UINTN)(KernelLogRegion.Address + LOGFS_RAMOOPS_CONSOLE_OFF);
+  if (ConsoleBuf->Sig == LOGFS_RAMOOPS_SIG &&
+      ConsoleBuf->Size > 0 &&
+      ConsoleBuf->Size <= ConsoleMaxData &&
+      ConsoleBuf->Start <= ConsoleMaxData) {
+    HasKConsole = TRUE;
+  }
+
+  for (UINT32 i = 0; i < LOGFS_RAMOOPS_RECORD_COUNT; i++) {
+    PanicBuf[i] = (RAMOOPS_PERSISTENT_BUFFER *)(UINTN)(
+        KernelLogRegion.Address + (UINTN)i * LOGFS_RAMOOPS_RECORD_SIZE);
+    if (PanicBuf[i]->Sig == LOGFS_RAMOOPS_SIG &&
+        PanicBuf[i]->Size > 0 &&
+        PanicBuf[i]->Size <= RecordMaxData &&
+        PanicBuf[i]->Start <= RecordMaxData) {
+      HasKPanic = TRUE;
+      LastPanicIdx = (INT32)i;
+    }
+  }
+
+  if (!HasPrevRing && !HasKConsole && !HasKPanic) {
+    return EFI_SUCCESS;
+  }
+
+  mLogFsFlushing = TRUE;
+
+  SnapBuf = AllocatePool (LOGFS_HEADER_MAX_BYTES + LOGFS_RAMOOPS_CONSOLE_SIZE);
+  if (SnapBuf == NULL) {
+    Status = EFI_OUT_OF_RESOURCES;
+    goto Cleanup;
+  }
+  PayloadBuf = SnapBuf + LOGFS_HEADER_MAX_BYTES;
+
+  Status = LocateLogFsVolume (AllowConnect, &Fs);
+  if (EFI_ERROR (Status) || Fs == NULL) {
+    goto Cleanup;
+  }
+
+  Status = Fs->OpenVolume (Fs, &Root);
+  if (EFI_ERROR (Status) || Root == NULL) {
+    goto Cleanup;
+  }
+
+  Status = Root->GetInfo (Root, &gEfiFileSystemInfoGuid, &FsInfoSize, NULL);
+  if (Status == EFI_BUFFER_TOO_SMALL && FsInfoSize >= sizeof (EFI_FILE_SYSTEM_INFO)) {
+    FsInfo = AllocateZeroPool (FsInfoSize);
+    if (FsInfo != NULL) {
+      Status = Root->GetInfo (Root, &gEfiFileSystemInfoGuid, &FsInfoSize, FsInfo);
+    } else {
+      Status = EFI_OUT_OF_RESOURCES;
+    }
+  } else if (!EFI_ERROR (Status)) {
+    Status = EFI_DEVICE_ERROR;
+  }
+  if (EFI_ERROR (Status) || FsInfo == NULL) {
+    goto Cleanup;
+  }
+  FreeSpace = FsInfo->FreeSpace;
+
+  if (HasPrevRing) {
+    UINT32 PrevTotal = 0;
+    BOOLEAN PrevWrapped = FALSE;
+    Status = Root->Open (Root, &Dir, LOGFS_FASTBOOT_DIR,
+                         EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                         EFI_FILE_DIRECTORY);
+    if (!EFI_ERROR (Status) && Dir != NULL) {
+      ReconstructMuRingLog (PrevRing, PayloadBuf, &PayloadLen, &PrevTotal, &PrevWrapped);
+      HeaderLen = AsciiSPrint (
+          HeaderBuf, sizeof (HeaderBuf),
+          "=== Pakala PREV MU_RING_LOG (total=%u, bytes=%u, wrapped=%u) ===\n",
+          PrevTotal, (UINT32)PayloadLen, PrevWrapped ? 1U : 0U);
+      if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
+        HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
+      }
+      WriteStart = PayloadBuf - HeaderLen;
+      CopyMem (WriteStart, HeaderBuf, HeaderLen);
+      TotalOut = HeaderLen + PayloadLen;
+
+      Status = WriteTruncatedLogFsFile (Dir, LOGFS_PREVLOG_FILE, WriteStart, TotalOut, &FreeSpace);
+      if (!EFI_ERROR (Status)) {
+        PrevRing->Magic = 0;
+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)PrevRing, 64);
+        ArchivedPrevBytes = (UINT32)TotalOut;
+      }
+      Dir->Flush (Dir);
+      Dir->Close (Dir);
+      Dir = NULL;
+    }
+  }
+
+  if (HasKConsole || HasKPanic) {
+    Status = Root->Open (Root, &Dir, LOGFS_KERNEL_DIR,
+                         EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE,
+                         EFI_FILE_DIRECTORY);
+    if (!EFI_ERROR (Status) && Dir != NULL) {
+      if (HasKConsole) {
+        UINT32 LastKSlot = LOGFS_KLOG_MAX_SLOTS - 1U;
+        UINT32 KSlot;
+        CHAR16 KSlotName[24];
+        CHAR8 IdxBuf[8];
+        UINTN IdxLen;
+
+        ReadLogFsLastSlot (Dir, LOGFS_KLOG_MAX_SLOTS, &LastKSlot);
+        KSlot = (LastKSlot + 1U) % LOGFS_KLOG_MAX_SLOTS;
+
+        ReconstructRamoopsBuffer (ConsoleBuf, LOGFS_RAMOOPS_CONSOLE_SIZE,
+                                  PayloadBuf, &PayloadLen);
+        HeaderLen = AsciiSPrint (
+            HeaderBuf, sizeof (HeaderBuf),
+            "=== Pakala KERNEL RAMOOPS CONSOLE (slot=%u, bytes=%u, start=%u) ===\n",
+            KSlot, (UINT32)PayloadLen, ConsoleBuf->Start);
+        if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
+          HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
+        }
+        WriteStart = PayloadBuf - HeaderLen;
+        CopyMem (WriteStart, HeaderBuf, HeaderLen);
+        TotalOut = HeaderLen + PayloadLen;
+
+        UnicodeSPrint (KSlotName, sizeof (KSlotName), LOGFS_KLOG_NAME_FMT, KSlot);
+        Status = WriteTruncatedLogFsFile (Dir, KSlotName, WriteStart, TotalOut, &FreeSpace);
+        if (!EFI_ERROR (Status)) {
+          IdxLen = AsciiSPrint (IdxBuf, sizeof (IdxBuf), "%u\n", KSlot);
+          WriteTruncatedLogFsFile (Dir, LOGFS_INDEX_FILE, IdxBuf, IdxLen, &FreeSpace);
+          ConsoleBuf->Sig = 0;
+          WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)ConsoleBuf, 64);
+          ArchivedKLogSlot = KSlot;
+          ArchivedKLogBytes = (UINT32)TotalOut;
+        }
+      }
+
+      if (HasKPanic && LastPanicIdx >= 0) {
+        RAMOOPS_PERSISTENT_BUFFER *PBuf = PanicBuf[LastPanicIdx];
+        UINT32 Compressed;
+        ReconstructRamoopsBuffer (PBuf, LOGFS_RAMOOPS_RECORD_SIZE,
+                                  PayloadBuf, &PayloadLen);
+        Compressed = (PayloadLen > 0 && PayloadBuf[0] == 0x78) ? 1U : 0U;
+        HeaderLen = AsciiSPrint (
+            HeaderBuf, sizeof (HeaderBuf),
+            "=== Pakala KERNEL RAMOOPS PANIC (rec=%d, bytes=%u, compressed=%u) ===\n",
+            LastPanicIdx, (UINT32)PayloadLen, Compressed);
+        if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
+          HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
+        }
+        WriteStart = PayloadBuf - HeaderLen;
+        CopyMem (WriteStart, HeaderBuf, HeaderLen);
+        TotalOut = HeaderLen + PayloadLen;
+
+        Status = WriteTruncatedLogFsFile (Dir, LOGFS_KPANIC_FILE, WriteStart, TotalOut, &FreeSpace);
+        if (!EFI_ERROR (Status)) {
+          for (UINT32 i = 0; i < LOGFS_RAMOOPS_RECORD_COUNT; i++) {
+            if (PanicBuf[i]->Sig == LOGFS_RAMOOPS_SIG) {
+              PanicBuf[i]->Sig = 0;
+              WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)PanicBuf[i], 64);
+            }
+          }
+          ArchivedKPanicBytes = (UINT32)TotalOut;
+          ArchivedKPanicRec = LastPanicIdx;
+        }
+      }
+
+      Dir->Flush (Dir);
+      Dir->Close (Dir);
+      Dir = NULL;
+    }
+  }
+
+Cleanup:
+  if (Dir != NULL) {
+    Dir->Flush (Dir);
+    Dir->Close (Dir);
+  }
+  if (Root != NULL) {
+    Root->Flush (Root);
+    Root->Close (Root);
+  }
+  if (FsInfo != NULL) {
+    FreePool (FsInfo);
+  }
+  if (SnapBuf != NULL) {
+    FreePool (SnapBuf);
+  }
+  mLogFsFlushing = FALSE;
+
+  if (ArchivedPrevBytes > 0) {
+    DEBUG ((EFI_D_WARN,
+            "LogFs: archived previous UEFI log -> \\FASTBOOT\\PREVLOG.TXT (%u bytes)\n",
+            ArchivedPrevBytes));
+  }
+  if (ArchivedKLogBytes > 0) {
+    DEBUG ((EFI_D_WARN,
+            "LogFs: archived kernel console -> \\KERNEL\\KLOG%u.TXT (%u bytes)\n",
+            ArchivedKLogSlot, ArchivedKLogBytes));
+  }
+  if (ArchivedKPanicBytes > 0) {
+    DEBUG ((EFI_D_WARN,
+            "LogFs: archived kernel panic -> \\KERNEL\\KPANIC.TXT (rec=%d, %u bytes)\n",
+            ArchivedKPanicRec, ArchivedKPanicBytes));
+  }
+  if (EFI_ERROR (Status) && Status != EFI_NOT_FOUND) {
+    DEBUG ((EFI_D_ERROR, "LogFs: FlushPrevLogsToLogFs failed: %r\n", Status));
   }
 
   return Status;

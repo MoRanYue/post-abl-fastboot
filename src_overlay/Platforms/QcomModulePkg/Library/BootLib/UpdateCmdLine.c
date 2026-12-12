@@ -129,6 +129,10 @@ STATIC CHAR8 *SilentBootNForCmdLine =
 STATIC CHAR8 *AndroidSlotSuffix = " androidboot.slot_suffix=";
 STATIC CHAR8 *RootCmdLine = " rootwait ro init=";
 STATIC CHAR8 *InitCmdline = INIT_BIN;
+STATIC CONST CHAR8 *RamoopsCmdLine =
+    " ramoops.mem_address=0xf3000000 ramoops.mem_size=0x100000"
+    " ramoops.console_size=0x40000 ramoops.record_size=0x20000"
+    " ramoops.pmsg_size=0x0 ramoops.ftrace_size=0x0 ramoops.dump_oops=1";
 STATIC CHAR8 *SkipRamFs = " skip_initramfs";
 
 STATIC CHAR8 IPv4AddrBufCmdLine[MAX_IP_ADDR_BUF];
@@ -998,6 +1002,12 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
     }
   }
 
+  if (!(Param->HaveCmdLine && AsciiStrStr (Param->CmdLine, "ramoops.mem_address=")) &&
+      !(Param->VBCmdLine != NULL && AsciiStrStr (Param->VBCmdLine, "ramoops.mem_address=")) &&
+      (AsciiStrLen (Dst) + AsciiStrLen (RamoopsCmdLine) < MaxCmdLineLen)) {
+    AsciiStrCatS (Dst, MaxCmdLineLen, RamoopsCmdLine);
+  }
+
   return EFI_SUCCESS;
 }
 CHAR8* RemoveSpace (CHAR8* param, UINT32 ParamLen)
@@ -1737,13 +1747,18 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
     Param.BootCpuCmdLine = BootCpuCmdLine;
   }
 
-  /* 1 extra byte for NULL */
-  CmdLineLen += 1;
-
   if (IsHibernationEnabled ()) {
     CmdLineLen += GetResumeCmdLine (&ResumeCmdLine, 
                     (CHAR16 *)SWAP_PARTITION_NAME);
   }
+
+  if (!(HaveCmdLine && AsciiStrStr (CmdLine, "ramoops.mem_address=")) &&
+      !(VBCmdLine != NULL && AsciiStrStr (VBCmdLine, "ramoops.mem_address="))) {
+    CmdLineLen += AsciiStrLen (RamoopsCmdLine);
+  }
+
+  /* 1 extra byte for NULL */
+  CmdLineLen += 1;
 
   Param.Recovery = Recovery;
   Param.MultiSlotBoot = MultiSlotBoot;
