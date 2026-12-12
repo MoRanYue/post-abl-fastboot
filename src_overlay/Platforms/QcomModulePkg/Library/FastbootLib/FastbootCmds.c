@@ -148,6 +148,8 @@ CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
 STATIC FASTBOOT_VAR *Varlist;
 STATIC BOOLEAN Finished = FALSE;
 STATIC CHAR8 StrSerialNum[MAX_RSP_SIZE];
+STATIC CHAR8 StrGsn[MAX_RSP_SIZE];
+STATIC CHAR8 StrPsn[MAX_RSP_SIZE];
 STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
 STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
 STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
@@ -3794,6 +3796,14 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", FixedPcdGetPtr(PcdABLProduct));
   FastbootPublishVar ("product", FullProduct);
   FastbootPublishVar ("serialno", StrSerialNum);
+  Status = BoardReadLenovoGsn (StrGsn, sizeof (StrGsn));
+  if (!EFI_ERROR (Status) && (StrGsn[0] != '\0')) {
+    FastbootPublishVar ("gsn", StrGsn);
+  }
+  Status = BoardReadLenovoPsn (StrPsn, sizeof (StrPsn));
+  if (!EFI_ERROR (Status) && (StrPsn[0] != '\0')) {
+    FastbootPublishVar ("psn", StrPsn);
+  }
   FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
   if (MultiSlotBoot) {
     /*Find ActiveSlot, bydefault _a will be the active slot

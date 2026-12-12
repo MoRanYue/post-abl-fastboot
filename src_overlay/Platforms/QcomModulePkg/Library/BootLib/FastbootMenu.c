@@ -125,6 +125,13 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      COMMON,
      0,
      NOACTION},
+    {{"PSN - "},
+     COMMON_FACTOR,
+     BGR_WHITE,
+     BGR_BLACK,
+     COMMON,
+     0,
+     NOACTION},
     {{"Secure Boot - "},
      COMMON_FACTOR,
      BGR_WHITE,
@@ -267,18 +274,28 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                    "Serial Number - %a", StrTemp);
       break;
     case 7:
+      ZeroMem (StrTemp, sizeof (StrTemp));
+      if (EFI_ERROR (BoardReadLenovoPsn (StrTemp, sizeof (StrTemp))) ||
+          (StrTemp[0] == '\0')) {
+        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "N/A");
+      }
+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
+                   "PSN - %a", StrTemp);
+      break;
+    case 8:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Secure Boot - %a",
                    IsSecureBootEnabled () ? "yes" : "no");
       break;
-    case 8:
+    case 9:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Device State - %a",
                    IsUnlocked () ? "unlocked" : "locked");
       break;
-    case 9:
+    case 10:
       UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
                              SlotSuffix, sizeof (SlotSuffix));
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
@@ -286,7 +303,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                    "Current Slot - %a",
                    SlotSuffix[0] != '\0' ? SlotSuffix : "non-AB");
       break;
-    case 10:
+    case 11:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Primary Boot OS - %a",

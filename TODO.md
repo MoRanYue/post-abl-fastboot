@@ -8,6 +8,5 @@
 ## 2. [x] 修正 Fastboot USB VID/PID（已切换至原厂/标准 `0x18D1:0xD00D`）
 - **已解决**：已核对联想 TB522FU 原厂 `abl_a.img` 的 `LinuxLoader` USB 描述符，确认原厂即使用标准 Android Fastboot ID（`0x18D1:0xD00D`、`Google` / `Android` / `fastboot`、接口类/子类/协议 `0xFF / 0x42 / 0x03`，且 `DeviceDescriptor`、`SSDeviceDescriptor`、`TotalConfigDescriptor`、`TotalSSConfigDescriptor` 与当前实现一致）。现已将 `src_overlay/Platforms/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c` 中的 `FAST_BOOT_VENDOR` 与 `FAST_BOOT_IDPRODUCT` 更新为 `0x18D1` / `0xD00D`，Windows 设备管理器枚举为标准 **`Android Bootloader Interface`**，不再显示为 `Surface Duo Fastboot`（`0x045E:0x0C2F`）。
 
-## 3. 尊重联想 GSN / PSN 读取逻辑（`persist` 分区与 RPMB）
-- **现状问题**：当前 Fastboot 序列号与设备信息读取走的是高通通用 SoC / 默认回退逻辑，未遵循联想平板的设备标识读取规范。
-- **后续方向**：在 `VBRWStateApp` 状态与协议就位的前提下，实现联想原厂从 **`persist` 分区 / RPMB** 读取 **GSN** 与 **PSN** 的逻辑，并正确透传到 Fastboot 界面、`fastboot getvar` 变量以及 USB `iSerialNumber` 描述符中。
+## 3. [x] 尊重联想 GSN / PSN 读取逻辑（`oemowninfo` 分区）
+- **已解决**：逆向分析联想 TB522FU 原厂 `abl_a.img`（`uefi_read_oemowninfo`，`0x82688` / `0x70d8c` / `0x70dc4` / `0x1b26c`）证实，原厂直接从裸 GPT 分区 **`oemowninfo`** 读取 **GSN**（偏移 `+0x00`，32 字节）与 **PSN**（偏移 `+0x21`，32 字节），无需对 `persist` 分区做 ext4 解析或访问 RPMB。现已在 `Board.h` / `Board.c` 中实现 `BoardReadLenovoGsn` / `BoardReadLenovoPsn` 并在 `BoardSerialNum` 中优先返回保留原始大写的 GSN（仅在 `oemowninfo` 缺失或无效时回退至 UFS/eMMC CRC32），同时在 `FastbootCmds.c` 发布 `getvar gsn` / `psn`（及 `serialno`）、在 `FastbootMenu.c` 显示 `PSN - ` 与 `Serial Number - `，并由 `UsbDescriptors.c` 自动将大写 GSN 写入 USB `iSerialNumber`。

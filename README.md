@@ -41,6 +41,10 @@
    - `ClockDxe.efi`（`@0x427c -> 13000014`）：跳过 `Clock_DriverInit` 末尾的 SM8750 **CESTA**（`disp_cesta` `/soc/cesta@af27000`）重初始化循环，避免清除 ABL 留下的显示硬件投票导致灰屏。
    - `SPMIDxe` / `PmicDxe` / `QcomWDogDxe` / `UFSDxe` / `UsbConfigDxe`：跳过 post-ExitBootServices 二次 IOMMU/外设初始化并保留 USB/UFS 状态（排除 `GlinkDxe`）。
 4. **BDS 与 Fastboot 菜单**：移除多余启动项，直接引导 `LinuxLoader.efi` 进入带 `Boot to ESP`（`\EFI\BOOT\BOOTAA64.EFI`）的 Fastboot UI。
+5. **VerifiedBoot 状态、USB 描述符与联想 GSN/PSN**：
+   - 在 `LinuxLoaderLib.c` 与 `DeviceInfo.c` 中恢复对 `QCOM_VERIFIEDBOOT_PROTOCOL` 的 `VBIsDeviceSecure` 与 `VBRwDeviceState (READ_CONFIG)` 调用，并在其失败或 magic 不匹配时只读回退解析 GPT `devinfo` 分区。
+   - `UsbDescriptors.c` 已切换至联想原厂/标准 Fastboot USB VID/PID `0x18D1:0xD00D`（`Google` / `Android` / `fastboot`）。
+   - `Board.h` / `Board.c`、`FastbootCmds.c` 与 `FastbootMenu.c` 支持从 GPT `oemowninfo` 分区动态读取联想 **GSN**（`+0x00`, 32B）与 **PSN**（`+0x21`, 32B），保留大写 GSN 作为 `serialno` 与 USB `iSerialNumber`，并额外暴露 `fastboot getvar gsn` / `psn` 及 Fastboot UI `PSN - ` 行（`oemowninfo` 不可用时自动回退）。
 
 ## 构建与校验（WSL2 Ubuntu 22.04）
 ```bash

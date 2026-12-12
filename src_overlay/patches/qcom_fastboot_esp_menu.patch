@@ -360,6 +360,35 @@ index be884abd..85e3c93f
 -  return Status;
 +  return EFI_SUCCESS;
  }
+diff --git a/Platforms/QcomModulePkg/Include/Library/Board.h b/Platforms/QcomModulePkg/Include/Library/Board.h
+old mode 100644
+new mode 100755
+index 0d8584ab..4401fdae
+--- a/Platforms/QcomModulePkg/Include/Library/Board.h
++++ b/Platforms/QcomModulePkg/Include/Library/Board.h
+@@ -46,6 +46,11 @@
+ #include <Protocol/EFISoftSkuInfo.h>
+ 
+ #define HANDLE_MAX_INFO_LIST 128
++#define LENOVO_OEMOWNINFO_PARTITION_LABEL L"oemowninfo"
++#define LENOVO_OEMOWNINFO_GSN_OFFSET 0x0000
++#define LENOVO_OEMOWNINFO_GSN_LEN    0x0020
++#define LENOVO_OEMOWNINFO_PSN_OFFSET 0x0021
++#define LENOVO_OEMOWNINFO_PSN_LEN    0x0020
+ #define CHIP_BASE_BAND_LEN 4
+ #define CHIP_BASE_BAND_MSM "msm"
+ #define CHIP_BASE_BAND_APQ "apq"
+@@ -100,6 +105,10 @@ EFI_STATUS BoardInit (VOID);
+ 
+ EFI_STATUS
+ BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len);
++EFI_STATUS
++BoardReadLenovoGsn (CHAR8 *StrGsn, UINT32 Len);
++EFI_STATUS
++BoardReadLenovoPsn (CHAR8 *StrPsn, UINT32 Len);
+ UINT32 BoardPlatformRawChipId (VOID);
+ CHAR8 *BoardPlatformChipBaseBand (VOID);
+ EFIChipInfoVersionType BoardPlatformChipVersion (VOID);
 diff --git a/Platforms/QcomModulePkg/Include/Library/DrawUI.h b/Platforms/QcomModulePkg/Include/Library/DrawUI.h
 old mode 100644
 new mode 100755
@@ -423,6 +452,154 @@ index da55b460..b0819ad5
 +VOID ClearBootToEspRequest (VOID);
 +BOOLEAN IsPrimaryBootEspEnabled (VOID);
  #endif
+diff --git a/Platforms/QcomModulePkg/Library/BootLib/Board.c b/Platforms/QcomModulePkg/Library/BootLib/Board.c
+old mode 100644
+new mode 100755
+index 235243f6..b948ba86
+--- a/Platforms/QcomModulePkg/Library/BootLib/Board.c
++++ b/Platforms/QcomModulePkg/Library/BootLib/Board.c
+@@ -586,6 +586,125 @@ UfsGetSetBootLun (UINT32 *UfsBootlun, BOOLEAN IsGet)
+   return Status;
+ }
+ 
++STATIC EFI_STATUS
++ReadLenovoOemOwnInfoField (UINT32 Offset,
++                           UINT32 FieldLen,
++                           CHAR8 *OutBuf,
++                           UINT32 OutBufLen)
++{
++  EFI_STATUS Status;
++  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
++  PartiSelectFilter PartiSelectFilter;
++  HandleInfo HandleInfoList[1];
++  UINT32 MaxHandles = ARRAY_SIZE (HandleInfoList);
++  CHAR16 OemOwnInfoLabel[] = LENOVO_OEMOWNINFO_PARTITION_LABEL;
++  UINT32 BlockSize;
++  UINT64 RequiredBytes;
++  UINTN AlignedSize;
++  UINT8 *Buf = NULL;
++  UINT32 CopyLen;
++  UINT32 OutLen = 0;
++  UINT32 i;
++
++  if ((OutBuf == NULL) || (OutBufLen == 0) || (FieldLen == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  OutBuf[0] = '\0';
++  if (OutBufLen < 2) {
++    return EFI_BUFFER_TOO_SMALL;
++  }
++
++  ZeroMem (&PartiSelectFilter, sizeof (PartiSelectFilter));
++  PartiSelectFilter.PartitionLabel = OemOwnInfoLabel;
++
++  Status = GetBlkIOHandles (BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
++                            BLK_IO_SEL_PARTITIONED_GPT |
++                            BLK_IO_SEL_MATCH_PARTITION_LABEL,
++                            &PartiSelectFilter, HandleInfoList, &MaxHandles);
++  if (EFI_ERROR (Status) || (MaxHandles == 0)) {
++    return EFI_NOT_FOUND;
++  }
++
++  BlkIo = HandleInfoList[0].BlkIo;
++  if ((BlkIo == NULL) || (BlkIo->Media == NULL) ||
++      (BlkIo->Media->BlockSize == 0)) {
++    return EFI_DEVICE_ERROR;
++  }
++
++  BlockSize = BlkIo->Media->BlockSize;
++  RequiredBytes = (UINT64)Offset + (UINT64)FieldLen;
++  if (RequiredBytes > ((UINT64)BlkIo->Media->LastBlock + 1) * BlockSize) {
++    return EFI_NOT_FOUND;
++  }
++
++  AlignedSize = (UINTN)(((RequiredBytes + BlockSize - 1) / BlockSize) *
++                        BlockSize);
++  Buf = AllocateZeroPool (AlignedSize);
++  if (Buf == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, 0, AlignedSize,
++                              Buf);
++  if (EFI_ERROR (Status)) {
++    FreePool (Buf);
++    return Status;
++  }
++
++  CopyLen = MIN (FieldLen, OutBufLen - 1);
++  for (i = 0; i < CopyLen; i++) {
++    UINT8 Byte = Buf[Offset + i];
++    if ((Byte == '\0') || (Byte == 0xFF)) {
++      break;
++    }
++    OutBuf[OutLen++] = (CHAR8)Byte;
++  }
++  OutBuf[OutLen] = '\0';
++
++  while ((OutLen > 0) &&
++         ((OutBuf[OutLen - 1] == ' ') ||
++          (OutBuf[OutLen - 1] == '\r') ||
++          (OutBuf[OutLen - 1] == '\n'))) {
++    OutBuf[--OutLen] = '\0';
++  }
++
++  if (OutLen == 0) {
++    FreePool (Buf);
++    return EFI_NOT_FOUND;
++  }
++
++  for (i = 0; i < OutLen; i++) {
++    UINT8 Byte = (UINT8)OutBuf[i];
++    if ((Byte < 0x21) || (Byte > 0x7E)) {
++      OutBuf[0] = '\0';
++      FreePool (Buf);
++      return EFI_NOT_FOUND;
++    }
++  }
++
++  FreePool (Buf);
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
++BoardReadLenovoGsn (CHAR8 *StrGsn, UINT32 Len)
++{
++  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_GSN_OFFSET,
++                                    LENOVO_OEMOWNINFO_GSN_LEN,
++                                    StrGsn,
++                                    Len);
++}
++
++EFI_STATUS
++BoardReadLenovoPsn (CHAR8 *StrPsn, UINT32 Len)
++{
++  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_PSN_OFFSET,
++                                    LENOVO_OEMOWNINFO_PSN_LEN,
++                                    StrPsn,
++                                    Len);
++}
++
+ EFI_STATUS
+ BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len)
+ {
+@@ -597,6 +716,15 @@ BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len)
+   UINT32 MaxHandles = ARRAY_SIZE (HandleInfoList);
+   MemCardType Type = EMMC;
+ 
++  if ((StrSerialNum == NULL) || (Len == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  Status = BoardReadLenovoGsn (StrSerialNum, Len);
++  if ((Status == EFI_SUCCESS) && (StrSerialNum[0] != '\0')) {
++    return EFI_SUCCESS;
++  }
++
+   Type = CheckRootDeviceType ();
+   if (Type == UNKNOWN)
+     return EFI_NOT_FOUND;
 diff --git a/Platforms/QcomModulePkg/Library/BootLib/DeviceInfo.c b/Platforms/QcomModulePkg/Library/BootLib/DeviceInfo.c
 old mode 100644
 new mode 100755
@@ -676,7 +853,7 @@ index 21831e46..fba84105
 diff --git a/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c b/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c
 old mode 100644
 new mode 100755
-index a7ffcb97..59ff3885
+index a7ffcb97..c1624477
 --- a/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c
 +++ b/Platforms/QcomModulePkg/Library/BootLib/FastbootMenu.c
 @@ -1,29 +1,6 @@
@@ -764,25 +941,39 @@ index a7ffcb97..59ff3885
       0,
       POWEROFF},
 -    {{"Boot to FFBM"},
--     BIG_FACTOR,
--     BGR_YELLOW,
--     BGR_BLACK,
--     OPTION_ITEM,
--     0,
--     FFBM},
--    {{"Boot to QMMI"},
 +    {{"Boot to Alternate Slot"},
       BIG_FACTOR,
       BGR_YELLOW,
       BGR_BLACK,
       OPTION_ITEM,
       0,
+-     FFBM},
+-    {{"Boot to QMMI"},
+-     BIG_FACTOR,
+-     BGR_YELLOW,
+-     BGR_BLACK,
+-     OPTION_ITEM,
+-     0,
 -     QMMI},
 +     ALTERNATE_SLOT},
  };
  
  STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
-@@ -152,15 +139,22 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+@@ -138,6 +125,13 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+      COMMON,
+      0,
+      NOACTION},
++    {{"PSN - "},
++     COMMON_FACTOR,
++     BGR_WHITE,
++     BGR_BLACK,
++     COMMON,
++     0,
++     NOACTION},
+     {{"Secure Boot - "},
+      COMMON_FACTOR,
+      BGR_WHITE,
+@@ -152,15 +146,22 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
       COMMON,
       0,
       NOACTION},
@@ -812,7 +1003,7 @@ index a7ffcb97..59ff3885
  EFI_STATUS
  UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
  {
-@@ -206,12 +200,6 @@ Exit:
+@@ -206,12 +207,6 @@ Exit:
    return Status;
  }
  
@@ -825,7 +1016,7 @@ index a7ffcb97..59ff3885
  STATIC EFI_STATUS
  FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
  {
-@@ -223,10 +211,10 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+@@ -223,10 +218,10 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
    CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
@@ -837,7 +1028,7 @@ index a7ffcb97..59ff3885
    OptionMenuInfo->Info.MsgInfo = mFastbootOptionTitle;
    for (i = 0; i < ARRAY_SIZE (mFastbootOptionTitle); i++) {
      OptionMenuInfo->Info.OptionItems[i] = i;
-@@ -237,69 +225,72 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+@@ -237,69 +232,82 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -916,10 +1107,14 @@ index a7ffcb97..59ff3885
 -          mFastbootCommonMsgInfo[i].Msg, sizeof (mFastbootCommonMsgInfo[i].Msg),
 -          IsSecureBootEnabled () ? "yes" : "no",
 -          IsSecureBootEnabled () ? AsciiStrLen ("yes") : AsciiStrLen ("no"));
++      ZeroMem (StrTemp, sizeof (StrTemp));
++      if (EFI_ERROR (BoardReadLenovoPsn (StrTemp, sizeof (StrTemp))) ||
++          (StrTemp[0] == '\0')) {
++        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "N/A");
++      }
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "Secure Boot - %a",
-+                   IsSecureBootEnabled () ? "yes" : "no");
++                   "PSN - %a", StrTemp);
        break;
      case 8:
 -      /* Get device status */
@@ -929,10 +1124,16 @@ index a7ffcb97..59ff3885
 -          IsUnlocked () ? AsciiStrLen ("unlocked") : AsciiStrLen ("locked"));
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Secure Boot - %a",
++                   IsSecureBootEnabled () ? "yes" : "no");
++      break;
++    case 9:
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Device State - %a",
 +                   IsUnlocked () ? "unlocked" : "locked");
 +      break;
-+    case 9:
++    case 10:
 +      UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
 +                             SlotSuffix, sizeof (SlotSuffix));
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
@@ -940,7 +1141,7 @@ index a7ffcb97..59ff3885
 +                   "Current Slot - %a",
 +                   SlotSuffix[0] != '\0' ? SlotSuffix : "non-AB");
 +      break;
-+    case 10:
++    case 11:
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Primary Boot OS - %a",
@@ -948,7 +1149,7 @@ index a7ffcb97..59ff3885
        break;
      }
  
-@@ -316,7 +307,6 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+@@ -316,7 +324,6 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
    return Status;
  }
  
@@ -956,7 +1157,7 @@ index a7ffcb97..59ff3885
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -336,7 +326,5 @@ VOID DisplayFastbootMenu (VOID)
+@@ -336,7 +343,5 @@ VOID DisplayFastbootMenu (VOID)
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -1104,7 +1305,7 @@ index ecc9d212..bd5fd829
 diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 old mode 100644
 new mode 100755
-index 5fd00e8e..7a48c17a
+index 5fd00e8e..0b091ba3
 --- a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 +++ b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 @@ -113,6 +113,7 @@ found at
@@ -1115,7 +1316,16 @@ index 5fd00e8e..7a48c17a
  #include "LinuxLoaderLib.h"
  #include "MetaFormat.h"
  #include "SparseFormat.h"
-@@ -2316,7 +2317,7 @@ FatalErrorNotify (IN EFI_EVENT Event, IN VOID *Context)
+@@ -147,6 +148,8 @@ CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
+ STATIC FASTBOOT_VAR *Varlist;
+ STATIC BOOLEAN Finished = FALSE;
+ STATIC CHAR8 StrSerialNum[MAX_RSP_SIZE];
++STATIC CHAR8 StrGsn[MAX_RSP_SIZE];
++STATIC CHAR8 StrPsn[MAX_RSP_SIZE];
+ STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
+ STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
+ STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
+@@ -2316,7 +2319,7 @@ FatalErrorNotify (IN EFI_EVENT Event, IN VOID *Context)
  /* Fatal error during fastboot */
  BOOLEAN FastbootFatal (VOID)
  {
@@ -1124,7 +1334,7 @@ index 5fd00e8e..7a48c17a
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2326,17 +2327,22 @@ EFI_STATUS
+@@ -2326,17 +2329,22 @@ EFI_STATUS
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -1150,7 +1360,7 @@ index 5fd00e8e..7a48c17a
    return EFI_SUCCESS;
  }
  
-@@ -2493,6 +2499,7 @@ FastbootCmdsInit (VOID)
+@@ -2493,6 +2501,7 @@ FastbootCmdsInit (VOID)
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -1158,6 +1368,21 @@ index 5fd00e8e..7a48c17a
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
+@@ -3787,6 +3796,14 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
+   AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", FixedPcdGetPtr(PcdABLProduct));
+   FastbootPublishVar ("product", FullProduct);
+   FastbootPublishVar ("serialno", StrSerialNum);
++  Status = BoardReadLenovoGsn (StrGsn, sizeof (StrGsn));
++  if (!EFI_ERROR (Status) && (StrGsn[0] != '\0')) {
++    FastbootPublishVar ("gsn", StrGsn);
++  }
++  Status = BoardReadLenovoPsn (StrPsn, sizeof (StrPsn));
++  if (!EFI_ERROR (Status) && (StrPsn[0] != '\0')) {
++    FastbootPublishVar ("psn", StrPsn);
++  }
+   FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
+   if (MultiSlotBoot) {
+     /*Find ActiveSlot, bydefault _a will be the active slot
 diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootMain.c
 old mode 100644
 new mode 100755

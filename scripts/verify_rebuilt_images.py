@@ -454,6 +454,10 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         assert old_vidpid not in ll_pe, (
             f"{img_path.name}: LinuxLoader still contains old Surface Duo USB VID/PID 045E:0C2F"
         )
+        for s in ["oemowninfo".encode("utf-16le"), b"gsn", b"psn"]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing Lenovo oemowninfo GSN/PSN string {s!r}"
+            )
 
         mem_checks = {
             "Global SYNC": check_mem_pair(pei_pe, 0x82600000, 0x00100000) and b"Global SYNC" in pei_pe,
