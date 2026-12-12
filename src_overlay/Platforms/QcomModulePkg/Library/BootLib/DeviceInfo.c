@@ -548,8 +548,26 @@ ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen)
                           LENOVO_REGION_MAGIC_LEN) == 0);
 
   if (!Magic1Ok && !Magic2Ok) {
-    AsciiStrCpyS (RegionBuf, RegionBufLen, "unset");
-    return EFI_NOT_FOUND;
+    CONST UINT8 *Raw = (CONST UINT8 *)&DevInfo.OemRegion;
+    BOOLEAN AllZero = TRUE;
+    BOOLEAN AllFf = TRUE;
+
+    for (i = 0; i < sizeof (DevInfo.OemRegion); i++) {
+      if (Raw[i] != 0x00) {
+        AllZero = FALSE;
+      }
+      if (Raw[i] != 0xFF) {
+        AllFf = FALSE;
+      }
+    }
+
+    if (AllZero || AllFf) {
+      AsciiStrCpyS (RegionBuf, RegionBufLen, "unset");
+      return EFI_NOT_FOUND;
+    }
+
+    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
+    return EFI_COMPROMISED_DATA;
   }
 
   if (!Magic1Ok || !Magic2Ok ||
@@ -564,9 +582,11 @@ ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen)
     if (Ch == '\0') {
       break;
     }
-    if ((Ch >= ' ') && (Ch < 0x7F)) {
-      RegionBuf[OutLen++] = Ch;
+    if ((Ch < ' ') || (Ch >= 0x7F)) {
+      AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
+      return EFI_COMPROMISED_DATA;
     }
+    RegionBuf[OutLen++] = Ch;
   }
 
   while ((OutLen > 0) &&
@@ -575,7 +595,7 @@ ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen)
   }
   RegionBuf[OutLen] = '\0';
 
-  if (OutLen == 0) {
+  if (OutLen != 3) {
     AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
     return EFI_COMPROMISED_DATA;
   }

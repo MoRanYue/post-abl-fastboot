@@ -1000,7 +1000,7 @@
      DEBUG ((EFI_D_ERROR, "Device type unknown\n"));
      return Status;
    }
-@@ -739,6 +742,432 @@
+@@ -739,6 +742,457 @@
    return Status;
  }
  
@@ -1041,7 +1041,7 @@
 +                            BLK_IO_SEL_MATCH_PARTITION_LABEL,
 +                            &PartiSelectFilter, HandleInfoList, &MaxHandles);
 +  if (EFI_ERROR (Status) || (MaxHandles == 0)) {
-+    return EFI_NOT_FOUND;
++    return EFI_NO_MEDIA;
 +  }
 +
 +  BlkIo = HandleInfoList[0].BlkIo;
@@ -1053,7 +1053,7 @@
 +  BlockSize = BlkIo->Media->BlockSize;
 +  RequiredBytes = (UINT64)Offset + (UINT64)FieldLen;
 +  if (RequiredBytes > ((UINT64)BlkIo->Media->LastBlock + 1) * BlockSize) {
-+    return EFI_NOT_FOUND;
++    return EFI_DEVICE_ERROR;
 +  }
 +
 +  AlignedSize = (UINTN)(((RequiredBytes + BlockSize - 1) / BlockSize) *
@@ -1070,26 +1070,51 @@
 +    return Status;
 +  }
 +
-+  CopyLen = MIN (FieldLen, OutBufLen - 1);
-+  for (i = 0; i < CopyLen; i++) {
-+    UINT8 Byte = Buf[Offset + i];
-+    if ((Byte == '\0') || (Byte == 0xFF)) {
-+      break;
++  {
++    BOOLEAN AllZero = TRUE;
++    BOOLEAN AllFf = TRUE;
++    BOOLEAN AllBlank = TRUE;
++
++    for (i = 0; i < FieldLen; i++) {
++      UINT8 Byte = Buf[Offset + i];
++      if (Byte != 0x00) {
++        AllZero = FALSE;
++      }
++      if (Byte != 0xFF) {
++        AllFf = FALSE;
++      }
++      if ((Byte != 0x00) && (Byte != 0xFF) &&
++          (Byte != ' ') && (Byte != '\r') && (Byte != '\n')) {
++        AllBlank = FALSE;
++      }
 +    }
-+    OutBuf[OutLen++] = (CHAR8)Byte;
-+  }
-+  OutBuf[OutLen] = '\0';
 +
-+  while ((OutLen > 0) &&
-+         ((OutBuf[OutLen - 1] == ' ') ||
-+          (OutBuf[OutLen - 1] == '\r') ||
-+          (OutBuf[OutLen - 1] == '\n'))) {
-+    OutBuf[--OutLen] = '\0';
-+  }
++    if (AllZero || AllFf) {
++      FreePool (Buf);
++      return EFI_NOT_FOUND;
++    }
 +
-+  if (OutLen == 0) {
-+    FreePool (Buf);
-+    return EFI_NOT_FOUND;
++    CopyLen = MIN (FieldLen, OutBufLen - 1);
++    for (i = 0; i < CopyLen; i++) {
++      UINT8 Byte = Buf[Offset + i];
++      if ((Byte == '\0') || (Byte == 0xFF)) {
++        break;
++      }
++      OutBuf[OutLen++] = (CHAR8)Byte;
++    }
++    OutBuf[OutLen] = '\0';
++
++    while ((OutLen > 0) &&
++           ((OutBuf[OutLen - 1] == ' ') ||
++            (OutBuf[OutLen - 1] == '\r') ||
++            (OutBuf[OutLen - 1] == '\n'))) {
++      OutBuf[--OutLen] = '\0';
++    }
++
++    if (OutLen == 0) {
++      FreePool (Buf);
++      return AllBlank ? EFI_NOT_FOUND : EFI_COMPROMISED_DATA;
++    }
 +  }
 +
 +  for (i = 0; i < OutLen; i++) {
@@ -1097,7 +1122,7 @@
 +    if ((Byte < 0x20) || (Byte > 0x7E)) {
 +      OutBuf[0] = '\0';
 +      FreePool (Buf);
-+      return EFI_NOT_FOUND;
++      return EFI_COMPROMISED_DATA;
 +    }
 +  }
 +
@@ -1433,7 +1458,7 @@
  EFI_STATUS
  BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len)
  {
-@@ -749,6 +1178,15 @@
+@@ -749,6 +1203,15 @@
    UINT32 SerialNo;
    MemCardType Type = EMMC;
  
@@ -4178,7 +4203,7 @@
  #ifdef AUTO_VIRT_ABL
      if (DevInfo.IsResetDeviceState == TRUE) {
        DEBUG ((EFI_D_VERBOSE, "Call ResetDeviceStateAndRecovery\n"));
-@@ -383,17 +489,100 @@
+@@ -383,17 +489,120 @@
      }
      DevInfo.is_charger_screen_enabled = FALSE;
      DevInfo.verity_mode = TRUE;
@@ -4247,8 +4272,26 @@
 +                          LENOVO_REGION_MAGIC_LEN) == 0);
 +
 +  if (!Magic1Ok && !Magic2Ok) {
-+    AsciiStrCpyS (RegionBuf, RegionBufLen, "unset");
-+    return EFI_NOT_FOUND;
++    CONST UINT8 *Raw = (CONST UINT8 *)&DevInfo.OemRegion;
++    BOOLEAN AllZero = TRUE;
++    BOOLEAN AllFf = TRUE;
++
++    for (i = 0; i < sizeof (DevInfo.OemRegion); i++) {
++      if (Raw[i] != 0x00) {
++        AllZero = FALSE;
++      }
++      if (Raw[i] != 0xFF) {
++        AllFf = FALSE;
++      }
++    }
++
++    if (AllZero || AllFf) {
++      AsciiStrCpyS (RegionBuf, RegionBufLen, "unset");
++      return EFI_NOT_FOUND;
++    }
++
++    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
++    return EFI_COMPROMISED_DATA;
 +  }
 +
 +  if (!Magic1Ok || !Magic2Ok ||
@@ -4263,9 +4306,11 @@
 +    if (Ch == '\0') {
 +      break;
 +    }
-+    if ((Ch >= ' ') && (Ch < 0x7F)) {
-+      RegionBuf[OutLen++] = Ch;
++    if ((Ch < ' ') || (Ch >= 0x7F)) {
++      AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
++      return EFI_COMPROMISED_DATA;
 +    }
++    RegionBuf[OutLen++] = Ch;
 +  }
 +
 +  while ((OutLen > 0) &&
@@ -4274,7 +4319,7 @@
 +  }
 +  RegionBuf[OutLen] = '\0';
 +
-+  if (OutLen == 0) {
++  if (OutLen != 3) {
 +    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
 +    return EFI_COMPROMISED_DATA;
 +  }
@@ -4405,7 +4450,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +141,109 @@
+@@ -110,144 +141,123 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -4531,6 +4576,20 @@
 +     COMMON,
 +     0,
 +     NOACTION},
++    {{"RPMB Region Info - "},
++     COMMON_FACTOR,
++     BGR_WHITE,
++     BGR_BLACK,
++     COMMON,
++     0,
++     NOACTION},
++    {{"Oemownerinfo Region Info - "},
++     COMMON_FACTOR,
++     BGR_WHITE,
++     BGR_BLACK,
++     COMMON,
++     0,
++     NOACTION},
  };
  
 -STATIC EFI_STATUS CleanMessage (UINT32 MessageLen, UINT32 Location)
@@ -4584,7 +4643,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +259,6 @@
+@@ -263,7 +273,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -4592,7 +4651,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +270,7 @@
+@@ -275,38 +284,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -4632,7 +4691,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,12 +282,6 @@
+@@ -318,16 +296,11 @@
    return Status;
  }
  
@@ -4645,7 +4704,12 @@
  STATIC EFI_STATUS
  FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
  {
-@@ -335,19 +293,12 @@
+   EFI_STATUS Status = EFI_SUCCESS;
++  EFI_STATUS RegionStatus = EFI_SUCCESS;
+   UINT32 Location = 0;
+   UINT32 OptionItem = 0;
+   UINT32 Height = 0;
+@@ -335,19 +308,12 @@
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
    CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
@@ -4667,7 +4731,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,68 +307,82 @@
+@@ -356,68 +322,108 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -4791,10 +4855,36 @@
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Primary Boot OS - %a",
 +                   IsPrimaryBootEspEnabled () ? "UEFI ESP" : "Post-ABL Fastboot");
++      break;
++    case 12:
++      ZeroMem (StrTemp, sizeof (StrTemp));
++      RegionStatus = ReadOemRegionString (StrTemp, sizeof (StrTemp));
++      if (RegionStatus == EFI_NOT_FOUND) {
++        DEBUG ((EFI_D_ERROR,
++                "No region lock info detected in RPMB, this is abnormal!\n"));
++        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unknown");
++      } else if (EFI_ERROR (RegionStatus)) {
++        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unavailable");
++      }
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "RPMB Region Info - %a", StrTemp);
++      break;
++    case 13:
++      ZeroMem (StrTemp, sizeof (StrTemp));
++      RegionStatus = BoardReadLenovoCountryCode (StrTemp, sizeof (StrTemp));
++      if (RegionStatus == EFI_NOT_FOUND) {
++        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unknown");
++      } else if (EFI_ERROR (RegionStatus) || (StrTemp[0] == '\0')) {
++        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unavailable");
++      }
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "Oemownerinfo Region Info - %a", StrTemp);
        break;
      }
  
-@@ -429,12 +394,11 @@
+@@ -429,12 +435,11 @@
    }
  
    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
@@ -4808,7 +4898,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +407,7 @@
+@@ -443,6 +448,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -4816,7 +4906,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +419,5 @@
+@@ -454,7 +460,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));

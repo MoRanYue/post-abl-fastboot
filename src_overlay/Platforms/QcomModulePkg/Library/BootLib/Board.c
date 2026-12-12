@@ -779,7 +779,7 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
                             BLK_IO_SEL_MATCH_PARTITION_LABEL,
                             &PartiSelectFilter, HandleInfoList, &MaxHandles);
   if (EFI_ERROR (Status) || (MaxHandles == 0)) {
-    return EFI_NOT_FOUND;
+    return EFI_NO_MEDIA;
   }
 
   BlkIo = HandleInfoList[0].BlkIo;
@@ -791,7 +791,7 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
   BlockSize = BlkIo->Media->BlockSize;
   RequiredBytes = (UINT64)Offset + (UINT64)FieldLen;
   if (RequiredBytes > ((UINT64)BlkIo->Media->LastBlock + 1) * BlockSize) {
-    return EFI_NOT_FOUND;
+    return EFI_DEVICE_ERROR;
   }
 
   AlignedSize = (UINTN)(((RequiredBytes + BlockSize - 1) / BlockSize) *
@@ -808,26 +808,51 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
     return Status;
   }
 
-  CopyLen = MIN (FieldLen, OutBufLen - 1);
-  for (i = 0; i < CopyLen; i++) {
-    UINT8 Byte = Buf[Offset + i];
-    if ((Byte == '\0') || (Byte == 0xFF)) {
-      break;
+  {
+    BOOLEAN AllZero = TRUE;
+    BOOLEAN AllFf = TRUE;
+    BOOLEAN AllBlank = TRUE;
+
+    for (i = 0; i < FieldLen; i++) {
+      UINT8 Byte = Buf[Offset + i];
+      if (Byte != 0x00) {
+        AllZero = FALSE;
+      }
+      if (Byte != 0xFF) {
+        AllFf = FALSE;
+      }
+      if ((Byte != 0x00) && (Byte != 0xFF) &&
+          (Byte != ' ') && (Byte != '\r') && (Byte != '\n')) {
+        AllBlank = FALSE;
+      }
     }
-    OutBuf[OutLen++] = (CHAR8)Byte;
-  }
-  OutBuf[OutLen] = '\0';
 
-  while ((OutLen > 0) &&
-         ((OutBuf[OutLen - 1] == ' ') ||
-          (OutBuf[OutLen - 1] == '\r') ||
-          (OutBuf[OutLen - 1] == '\n'))) {
-    OutBuf[--OutLen] = '\0';
-  }
+    if (AllZero || AllFf) {
+      FreePool (Buf);
+      return EFI_NOT_FOUND;
+    }
 
-  if (OutLen == 0) {
-    FreePool (Buf);
-    return EFI_NOT_FOUND;
+    CopyLen = MIN (FieldLen, OutBufLen - 1);
+    for (i = 0; i < CopyLen; i++) {
+      UINT8 Byte = Buf[Offset + i];
+      if ((Byte == '\0') || (Byte == 0xFF)) {
+        break;
+      }
+      OutBuf[OutLen++] = (CHAR8)Byte;
+    }
+    OutBuf[OutLen] = '\0';
+
+    while ((OutLen > 0) &&
+           ((OutBuf[OutLen - 1] == ' ') ||
+            (OutBuf[OutLen - 1] == '\r') ||
+            (OutBuf[OutLen - 1] == '\n'))) {
+      OutBuf[--OutLen] = '\0';
+    }
+
+    if (OutLen == 0) {
+      FreePool (Buf);
+      return AllBlank ? EFI_NOT_FOUND : EFI_COMPROMISED_DATA;
+    }
   }
 
   for (i = 0; i < OutLen; i++) {
@@ -835,7 +860,7 @@ ReadLenovoOemOwnInfoField (UINT32 Offset,
     if ((Byte < 0x20) || (Byte > 0x7E)) {
       OutBuf[0] = '\0';
       FreePool (Buf);
-      return EFI_NOT_FOUND;
+      return EFI_COMPROMISED_DATA;
     }
   }
 

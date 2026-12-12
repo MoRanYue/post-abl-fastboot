@@ -235,6 +235,20 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      COMMON,
      0,
      NOACTION},
+    {{"RPMB Region Info - "},
+     COMMON_FACTOR,
+     BGR_WHITE,
+     BGR_BLACK,
+     COMMON,
+     0,
+     NOACTION},
+    {{"Oemownerinfo Region Info - "},
+     COMMON_FACTOR,
+     BGR_WHITE,
+     BGR_BLACK,
+     COMMON,
+     0,
+     NOACTION},
 };
 
 EFI_STATUS
@@ -286,6 +300,7 @@ STATIC EFI_STATUS
 FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
 {
   EFI_STATUS Status = EFI_SUCCESS;
+  EFI_STATUS RegionStatus = EFI_SUCCESS;
   UINT32 Location = 0;
   UINT32 OptionItem = 0;
   UINT32 Height = 0;
@@ -383,6 +398,32 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Primary Boot OS - %a",
                    IsPrimaryBootEspEnabled () ? "UEFI ESP" : "Post-ABL Fastboot");
+      break;
+    case 12:
+      ZeroMem (StrTemp, sizeof (StrTemp));
+      RegionStatus = ReadOemRegionString (StrTemp, sizeof (StrTemp));
+      if (RegionStatus == EFI_NOT_FOUND) {
+        DEBUG ((EFI_D_ERROR,
+                "No region lock info detected in RPMB, this is abnormal!\n"));
+        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unknown");
+      } else if (EFI_ERROR (RegionStatus)) {
+        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unavailable");
+      }
+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
+                   "RPMB Region Info - %a", StrTemp);
+      break;
+    case 13:
+      ZeroMem (StrTemp, sizeof (StrTemp));
+      RegionStatus = BoardReadLenovoCountryCode (StrTemp, sizeof (StrTemp));
+      if (RegionStatus == EFI_NOT_FOUND) {
+        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unknown");
+      } else if (EFI_ERROR (RegionStatus) || (StrTemp[0] == '\0')) {
+        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unavailable");
+      }
+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
+                   "Oemownerinfo Region Info - %a", StrTemp);
       break;
     }
 
