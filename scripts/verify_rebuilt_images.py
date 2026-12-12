@@ -521,6 +521,13 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
                 f"{img_path.name}: LinuxLoader missing A/B slot GPT persistence string {s!r}"
             )
 
+        assert b"Failed to load/authenticate boot image: %r" in ll_pe, (
+            f"{img_path.name}: LinuxLoader missing CmdBoot handler string"
+        )
+        assert b"Fastboot boot command is not available in locked device" not in ll_pe, (
+            f"{img_path.name}: LinuxLoader CmdBoot still blocks on IsUnlocked()"
+        )
+
         logfs_guid_bytes = uuid.UUID("BC0330EB-3410-4951-A617-03898DBE3372").bytes_le
         assert logfs_guid_bytes in ll_pe, (
             f"{img_path.name}: LinuxLoader missing gEfiLogFSPartitionGuid"

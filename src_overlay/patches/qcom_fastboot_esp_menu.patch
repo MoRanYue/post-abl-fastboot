@@ -2597,7 +2597,7 @@ index 037d883d..726a5565
 diff --git a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 old mode 100644
 new mode 100755
-index 5fd00e8e..11e77ed0
+index 5fd00e8e..3ee80f44
 --- a/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 +++ b/Platforms/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 @@ -113,6 +113,7 @@ found at
@@ -2739,7 +2739,21 @@ index 5fd00e8e..11e77ed0
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2908,6 +2910,25 @@ CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
+@@ -2830,11 +2832,8 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+       return;
+     }
+   }
+-  if (!IsUnlocked ()) {
+-    FastbootFail (
+-          "Fastboot boot command is not available in locked device");
+-      return;
+-  }
++  /* Bypass IsUnlocked () check to allow RAM boot via `fastboot boot`
++   * regardless of unlock state readback. */
+   if (Size < sizeof (boot_img_hdr)) {
+     FastbootFail ("Invalid Boot image Header");
+     return;
+@@ -2908,6 +2907,25 @@ CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
    FastbootFail ("Failed to reboot");
  }
  
@@ -2765,7 +2779,7 @@ index 5fd00e8e..11e77ed0
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3732,6 +3753,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
+@@ -3732,6 +3750,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
        {"oem off-mode-charge", CmdOemOffModeCharger},
        {"oem select-display-panel", CmdOemSelectDisplayPanel},
        {"oem device-info", CmdOemDevinfo},
@@ -2773,7 +2787,7 @@ index 5fd00e8e..11e77ed0
        {"continue", CmdContinue},
        {"reboot", CmdReboot},
  #ifdef DYNAMIC_PARTITION_SUPPORT
-@@ -3758,10 +3780,43 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
+@@ -3758,10 +3777,43 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -2787,7 +2801,9 @@ index 5fd00e8e..11e77ed0
 +    FastbootPublishVar ("BL_UNLOCK_SN2", StrBlUnlockSn2);
 +    FastbootPublishVar ("BL_UNLOCK_SN1", StrBlUnlockSn1);
 +  }
-+
+ 
+-  if (IsDynamicPartitionSupport ()) {
+-    FastbootPublishVar ("is-userspace", "no");
 +  Status = BoardReadLenovoPsn (StrPsn, sizeof (StrPsn));
 +  if (!EFI_ERROR (Status) && (StrPsn[0] != '\0')) {
 +    FastbootPublishVar ("pserialno", StrPsn);
@@ -2795,11 +2811,9 @@ index 5fd00e8e..11e77ed0
 +  Status = BoardReadLenovoGsn (StrGsn, sizeof (StrGsn));
 +  if (!EFI_ERROR (Status) && (StrGsn[0] != '\0')) {
 +    FastbootPublishVar ("gserialno", StrGsn);
-+  }
+   }
 +  FastbootPublishVar ("serialno", StrSerialNum);
- 
--  if (IsDynamicPartitionSupport ()) {
--    FastbootPublishVar ("is-userspace", "no");
++
 +  Status = BoardReadLenovoBuildDisplayId (StrBuildDisplayId,
 +                                          sizeof (StrBuildDisplayId));
 +  if (!EFI_ERROR (Status) && (StrBuildDisplayId[0] != '\0')) {
@@ -2808,7 +2822,7 @@ index 5fd00e8e..11e77ed0
 +  Status = BoardReadLenovoHwBoardId (StrHwBoardId, sizeof (StrHwBoardId));
 +  if (!EFI_ERROR (Status) && (StrHwBoardId[0] != '\0')) {
 +    FastbootPublishVar ("hwboardid", StrHwBoardId);
-   }
++  }
 +  Status = BoardReadLenovoModelName (StrModelName, sizeof (StrModelName));
 +  if (!EFI_ERROR (Status) && (StrModelName[0] != '\0')) {
 +    FastbootPublishVar ("modelname", StrModelName);
@@ -2819,7 +2833,7 @@ index 5fd00e8e..11e77ed0
  
    if (IsVirtualAbOtaSupported ()) {
      SnapshotMergeStatus = GetSnapshotMergeStatus ();
-@@ -3786,7 +3841,6 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
+@@ -3786,7 +3838,6 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
  
    AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", FixedPcdGetPtr(PcdABLProduct));
    FastbootPublishVar ("product", FullProduct);

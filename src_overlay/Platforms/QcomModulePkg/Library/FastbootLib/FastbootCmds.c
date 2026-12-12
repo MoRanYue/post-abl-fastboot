@@ -2832,11 +2832,8 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
       return;
     }
   }
-  if (!IsUnlocked ()) {
-    FastbootFail (
-          "Fastboot boot command is not available in locked device");
-      return;
-  }
+  /* Bypass IsUnlocked () check to allow RAM boot via `fastboot boot`
+   * regardless of unlock state readback. */
   if (Size < sizeof (boot_img_hdr)) {
     FastbootFail ("Invalid Boot image Header");
     return;
