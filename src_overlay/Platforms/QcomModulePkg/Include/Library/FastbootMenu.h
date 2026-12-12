@@ -32,6 +32,10 @@
 #define POST_ABL_ONESHOT_NONE           0U
 #define POST_ABL_ONESHOT_FASTBOOT_MENU  1U
 
+#define POST_ABL_PRIMARY_BOOT_FASTBOOT  0U
+#define POST_ABL_PRIMARY_BOOT_ESP       1U
+#define POST_ABL_PRIMARY_BOOT_ANDROID   2U
+
 VOID DisplayFastbootMenu (VOID);
 VOID RefreshFastbootDeviceInfo (VOID);
 EFI_STATUS
@@ -39,7 +43,12 @@ UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation);
 BOOLEAN IsBootToEspRequested (VOID);
 VOID RequestBootToEsp (VOID);
 VOID ClearBootToEspRequest (VOID);
+BOOLEAN IsBootToAndroidRequested (VOID);
+VOID RequestBootToAndroid (VOID);
+VOID ClearBootToAndroidRequest (VOID);
 VOID ConsumePostAblOneShotAndInitCfg (OUT UINT8 *OutOneShotAction);
+UINT8 GetPrimaryBootTarget (VOID);
+CONST CHAR8 *GetPrimaryBootTargetName (IN UINT8 Target);
 BOOLEAN IsPrimaryBootEspEnabled (VOID);
 BOOLEAN IsScreenLogDisplayEnabled (VOID);
 EFI_STATUS SetScreenLogDisplayEnabled (IN BOOLEAN Enabled);

@@ -39,10 +39,29 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 在 UFS `misc` 分区偏移 `0x1000`（LBA 1）存放独立配置块，与 `0x0000` 的 AOSP BCB 及 `0x8000` 的 Virtual A/B 区域完全隔离：
 
 - 数据格式：带有 `'PABL'` 魔数与 CRC32 校验。
-- 持久化默认启动目标：保存 `Toggle Primary Boot OS` 设置（可在 `UEFI ESP` 与 `Post-ABL Fastboot` 之间切换）。
+- 持久化默认启动目标：保存 `Toggle Primary Boot OS` 设置，在 `Post-ABL Fastboot`（`0`）、`UEFI ESP`（`1`）与 `Android (Trailing Boot)`（`2`）三种模式之间循环切换（向后兼容旧版 0/1 布局）。
 - 持久化屏幕日志开关：`DisableScreenLog`（位于原 `Reserved[20]` 首字节，向后兼容全 0 旧布局），由 `fastboot oem toggle-log-display <0|1>` 读写；PrePi 与 DXE 阶段通过 `FbConInitSilentBoot()` 默认保持屏显静默以保留原厂开机 Logo（仍写入 `MU_RING_LOG`），`LinuxLoader` 连接块设备后读取 `misc` 决定是否开启屏显（开启前先通过 `BackUpBootLogoBltBuffer()` 备份原厂开机 Logo，避免 `fastboot boot` 还原出旧日志画面），严重异常输出（`SerialPortWriteCritical`）及 `logfs` 归档不受屏蔽影响。
 - 一次性菜单停留标志：供 `Reboot to Post-ABL Fastboot` 与 `fastboot oem reboot-post-abl` 使用；进入 `LinuxLoader` 后立即消费并清零该一次性标记，平时保持只读不写。
-- 启动行为：当默认启动目标设为 `UEFI ESP` 时，正常开机或执行 `fastboot reboot` 将直通 ESP；通过菜单 `Reboot to Post-ABL Fastboot`、`fastboot oem reboot-post-abl` 或开机按住 `Vol Down` 可停留在 Fastboot 菜单；选择菜单 `START` 或执行 `fastboot continue` 则直接继续引导当前默认启动目标。
+- 启动行为：当默认启动目标设为 `UEFI ESP` 或 `Android (Trailing Boot)` 时，正常开机或执行 `fastboot reboot` 将自动引导对应目标；通过菜单 `Reboot to Post-ABL Fastboot`、`fastboot oem reboot-post-abl` 或开机按住 `Vol Down` 可停留在 Fastboot 菜单；选择菜单 `START`、`Boot to ESP`、`Boot to Android` 或执行 `fastboot continue` / `fastboot oem boot-android` 可立即引导目标系统。若当前处于 `RECOVERY_MODE`（例如 `adb reboot recovery` 或菜单 `Recovery mode`），则会优先尝试通过尾随内核引导进入 Recovery（并在 `BootImg` v3/v4 无独立内核时加载 `recovery` 分区 ramdisk），失败时退回 Fastboot UI。
+
+## 持久化尾随内核容器布局（`boot_a` / `boot_b` 双段存储）
+
+为在不修改 GPT 分区表的前提下实现 Post-ABL Fastboot 与 Android/Linux 内核在同一 `boot_<slot>` 分区中共存并持久化引导，96 MiB 物理 `boot_a` / `boot_b` 分区采用固定分界布局（`TrailingBoot.h` / `TrailingBoot.c`）：
+
+| 字节偏移区间 | 大小 | 用途 |
+| --- | --- | --- |
+| `0x000000 .. 0x7FEFFF` | `8 MiB - 4 KiB` | 前置 Post-ABL Fastboot UEFI 镜像（单独刷写尾随内核时保持只读不动） |
+| `0x7FF000 .. 0x7FFFFF` | `4 KiB` | `PABL_TRAILING_BOOT_META` 元数据块（魔数 `'PABT'` / `0x54424150`、版本 `1`、负载偏移 `0x800000`、有效大小、头版本、标志位、负载 CRC32 与头 CRC32，其余字节清零） |
+| `0x800000 .. PartitionSize` | `88 MiB`（TB522FU） | 剥离尾部填充与 AVB 元数据后的纯净 `ANDROID!` 尾随内核镜像 |
+
+严格写入前校验与容错机制：
+
+- 槽位前置保护：`FlashTrailingBootImage()` 在写入前读取 `boot_<slot>` 偏移 `0` 的镜像头，要求该槽位已经存放有效且负载终点不超过 `0x7FF000` 的 `ANDROID!` 镜像（即已刷入 Post-ABL Fastboot），防止误将尾随内核覆盖写入尚未刷入 Post-ABL Fastboot 的原厂 `boot` 槽位。
+- 负载与零填充 / AVB 严格校验：`ValidateAndTrimTrailingBootImage()` 按 `BootImg` v0–v4 规范精确计算 `PurePayloadEnd`。若输入镜像长度大于 `PurePayloadEnd`，仅放行两类尾部：全 `0x00` 填充，或末尾 64 字节带有合法 `AVBf` footer 且中间仅包含全零或标准 GKI `AVB0` 签名块的镜像（剥离 AVB 签名后落盘）；任意未声明的尾部非零字节均直接拒绝并报错。
+- 幂等与掉电顺序：写入尾随区并清零负载后一扇区及分区末尾扇区（防止残留旧 `AVBf` footer）后，最后写入 `0x7FF000` 元数据块；加载引导时校验头 CRC32 与全量负载 CRC32，再经 `LoadImageAndAuth()` 与 `BootLinux()` 接力引导。
+
+> [!CAUTION]
+> 尾随内核存储格式会剥离 `boot` 分区的 AVB 签名与 `AVBf` footer。**在通过 `boot_<slot>` 恢复写入完整原厂签名镜像之前，切勿执行回锁 Bootloader 操作，否则设备将因校验失败无法启动且可能失去 Fastboot 恢复能力。**
 
 ## VerifiedBoot 状态、USB 描述符与联想 GSN / PSN
 

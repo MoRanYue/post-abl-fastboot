@@ -108,11 +108,36 @@ fastboot getvar log-display         # 返回 yes / no
 
 在 Fastboot 界面中执行 `oem toggle-log-display 0` 会立即清屏释放底部 1/3 日志区，并屏蔽后续 `LinuxLoader` 日志输出；执行 `oem toggle-log-display 1` 会立即恢复底部 1/3 区域日志输出。
 
+## `fastboot flash kernel_boot[_a|_b|_ab]` 与 `oem boot-android`（持久化尾随内核）
+
+用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入并持久化引导 Android / Linux `boot.img`，同时保留前段的 Post-ABL Fastboot。受 `IsDangerousCmdAllowed()` 门控（解锁态或开启 `oem allow-dangerous-commands 1` 时允许刷写）。
+
+```powershell
+fastboot flash kernel_boot boot.img       # 刷写至当前活动槽位 boot_<slot> 尾随区
+fastboot flash kernel_boot_a boot.img     # 指定刷写至 boot_a 尾随区
+fastboot flash kernel_boot_b boot.img     # 指定刷写至 boot_b 尾随区
+fastboot flash kernel_boot_ab boot.img    # 同时校验并刷写至 boot_a 与 boot_b 尾随区
+fastboot oem boot-android                 # 立即从当前活动槽位尾随区加载并启动内核
+fastboot getvar trailing-boot             # 查询当前槽位尾随内核状态与有效字节数
+fastboot getvar primary-boot-os           # 查询持久化默认启动目标（fastboot / esp / android）
+```
+
+刷写时的前置校验规则：
+
+- 仅接受未稀疏化的原始 Android Boot Image（v0–v4），拒绝 sparse / meta / UBI 格式镜像。
+- 严格校验负载边界与尾部填充：若文件大小超出 `PurePayloadEnd`，仅接受全零尾部填充或标准 `AVBf` 签名封装（自动剥离 AVB 签名与尾部零填充并回显 `INFO` 提示），发现其他非零字节立即报错拒绝。
+- 目标槽位偏移 `0` 必须已存放负载终点不超过 `0x7FF000` 的有效镜像（防止误覆盖尚未刷入 Post-ABL Fastboot 的原厂 `boot` 分区）。
+
+> [!CAUTION]
+> 刷入 `kernel_boot` 会剥离原有 `boot` 镜像的 AVB 签名。**在当前槽位使用尾随内核布局期间切勿重新锁定 Bootloader，否则可能触发校验失败导致无法启动。**
+
 ## 其他扩展与常用命令速查
 
 | 命令 | 说明 |
 | --- | --- |
 | `fastboot flash <part>_ab <img_file>` | 在 A/B 多槽设备上一次刷写 `<part>_a` 与 `<part>_b` 两个槽位；预先校验两个槽位均存在，每刷完一个槽位发送一条 `INFO` 消息 `Flash <part>_a success` / `Flash <part>_b success`（若 GPT 中实际存在同名 `*_ab` 分区则按原名直刷） |
+| `fastboot flash kernel_boot[_a\|_b\|_ab] <boot.img>` | 严格校验负载与尾部填充（自动剥离 AVB）后将内核镜像持久化写入对应 `boot` 槽位尾随区 |
+| `fastboot oem boot-android` | 校验并从当前活动槽位的尾随区加载引导 Android / Linux 内核 |
 | `fastboot oem allow-rpmb-operations <0\|1>` | 当次启动易失性 RPMB 写操作开关，仅门控 `oem clearindex` 与 `oem toggle-region` |
 | `fastboot oem clearindex` | 将 RPMB `DeviceInfo.rollback_index[0..31]` 全部清零并回写（需先开启 `allow-rpmb-operations`） |
 | `fastboot oem toggle-region <PRC\|ROW>` | 重写 RPMB `DeviceInfo` 尾部联想区域锁结构（需先开启 `allow-rpmb-operations`） |
@@ -132,6 +157,8 @@ fastboot getvar log-display         # 返回 yes / no
 | `fastboot getvar devinfo-source` | 读取当前 `DeviceInfo` 的实际数据源：`rpmb`、`devinfo-part` 或 `defaults` |
 | `fastboot getvar allow-rpmb-operations` | 读取当次启动 RPMB 写操作开关状态：`yes` / `no` |
 | `fastboot getvar log-display` | 读取 `misc` 中持久化的 `LinuxLoader` 屏幕日志输出开关状态：`yes` / `no` |
+| `fastboot getvar trailing-boot` | 查询当前活动槽位尾随内核的存在性、有效大小、头版本与偏移 |
+| `fastboot getvar primary-boot-os` | 查询持久化默认启动目标：`fastboot`、`esp` 或 `android` |
 | `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |
 | `fastboot getvar oemowninfo-region` | 只读读取 `oemowninfo` 分区 `+0x00E4` 的 `countrycode` 字段（例如 `CNXX`） |
 | `fastboot getvar rollback-index:0` ~ `31` | 只读输出 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable` |

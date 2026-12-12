@@ -91,8 +91,9 @@
 STATIC UINT64 StartTimer;
 STATIC EFI_EVENT CallbackKeyDetection;
 STATIC BOOLEAN mBootToEspRequested = FALSE;
+STATIC BOOLEAN mBootToAndroidRequested = FALSE;
 STATIC BOOLEAN mPostAblCfgLoaded = FALSE;
-STATIC BOOLEAN mPrimaryBootEspCached = FALSE;
+STATIC UINT8   mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
 STATIC BOOLEAN mScreenLogDisplayCached = TRUE;
 
 #define POST_ABL_MISC_OFFSET   0x1000U
@@ -174,7 +175,7 @@ LocateMiscPartitionBlkIo (
 
 STATIC EFI_STATUS
 ReadPostAblMiscCfg (
-  OUT BOOLEAN *OutPrimaryBootEsp,
+  OUT UINT8   *OutPrimaryBootTarget,
   OUT UINT8   *OutOneShotAction,
   OUT BOOLEAN *OutScreenLogDisplay
   )
@@ -188,8 +189,8 @@ ReadPostAblMiscCfg (
   POST_ABL_MISC_CFG     Cfg;
   UINT32                CalcCrc = 0;
 
-  if (OutPrimaryBootEsp != NULL) {
-    *OutPrimaryBootEsp = FALSE;
+  if (OutPrimaryBootTarget != NULL) {
+    *OutPrimaryBootTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
   }
   if (OutOneShotAction != NULL) {
     *OutOneShotAction = POST_ABL_ONESHOT_NONE;
@@ -239,8 +240,10 @@ ReadPostAblMiscCfg (
     return EFI_CRC_ERROR;
   }
 
-  if (OutPrimaryBootEsp != NULL) {
-    *OutPrimaryBootEsp = (Cfg.PrimaryBootEsp != 0);
+  if (OutPrimaryBootTarget != NULL) {
+    *OutPrimaryBootTarget = (Cfg.PrimaryBootEsp <= POST_ABL_PRIMARY_BOOT_ANDROID)
+                                ? Cfg.PrimaryBootEsp
+                                : POST_ABL_PRIMARY_BOOT_FASTBOOT;
   }
   if (OutOneShotAction != NULL) {
     *OutOneShotAction = Cfg.OneShotAction;
@@ -253,7 +256,7 @@ ReadPostAblMiscCfg (
 
 STATIC EFI_STATUS
 WritePostAblMiscCfg (
-  IN BOOLEAN PrimaryBootEsp,
+  IN UINT8   PrimaryBootTarget,
   IN UINT8   OneShotAction,
   IN BOOLEAN ScreenLogDisplay
   )
@@ -265,6 +268,11 @@ WritePostAblMiscCfg (
   UINTN                 OffsetInBlock;
   UINT8                 *Buf = NULL;
   POST_ABL_MISC_CFG     Cfg;
+  UINT8                 ClampedTarget;
+
+  ClampedTarget = (PrimaryBootTarget <= POST_ABL_PRIMARY_BOOT_ANDROID)
+                      ? PrimaryBootTarget
+                      : POST_ABL_PRIMARY_BOOT_FASTBOOT;
 
   Status = LocateMiscPartitionBlkIo (&BlkIo);
   if (EFI_ERROR (Status)) {
@@ -293,7 +301,7 @@ WritePostAblMiscCfg (
   ZeroMem (&Cfg, sizeof (Cfg));
   Cfg.Magic = POST_ABL_MISC_MAGIC;
   Cfg.Version = POST_ABL_MISC_VERSION;
-  Cfg.PrimaryBootEsp = PrimaryBootEsp ? 1U : 0U;
+  Cfg.PrimaryBootEsp = ClampedTarget;
   Cfg.OneShotAction = OneShotAction;
   Cfg.DisableScreenLog = ScreenLogDisplay ? 0U : 1U;
   Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
@@ -314,7 +322,7 @@ WritePostAblMiscCfg (
     BlkIo->FlushBlocks (BlkIo);
   }
 
-  mPrimaryBootEspCached = PrimaryBootEsp;
+  mPrimaryBootTargetCached = ClampedTarget;
   mScreenLogDisplayCached = ScreenLogDisplay;
   mPostAblCfgLoaded = TRUE;
   return EFI_SUCCESS;
@@ -335,19 +343,34 @@ VOID ClearBootToEspRequest (VOID)
   mBootToEspRequested = FALSE;
 }
 
+BOOLEAN IsBootToAndroidRequested (VOID)
+{
+  return mBootToAndroidRequested;
+}
+
+VOID RequestBootToAndroid (VOID)
+{
+  mBootToAndroidRequested = TRUE;
+}
+
+VOID ClearBootToAndroidRequest (VOID)
+{
+  mBootToAndroidRequested = FALSE;
+}
+
 VOID
 ConsumePostAblOneShotAndInitCfg (
   OUT UINT8 *OutOneShotAction
   )
 {
   EFI_STATUS Status;
-  BOOLEAN    PrimaryBootEsp = FALSE;
+  UINT8      PrimaryBootTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
   UINT8      OneShotAction = POST_ABL_ONESHOT_NONE;
   BOOLEAN    ScreenLogDisplay = TRUE;
 
-  Status = ReadPostAblMiscCfg (&PrimaryBootEsp, &OneShotAction, &ScreenLogDisplay);
+  Status = ReadPostAblMiscCfg (&PrimaryBootTarget, &OneShotAction, &ScreenLogDisplay);
   if (EFI_ERROR (Status)) {
-    mPrimaryBootEspCached = FALSE;
+    mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
     mScreenLogDisplayCached = TRUE;
     mPostAblCfgLoaded = TRUE;
     BackUpBootLogoBltBuffer ();
@@ -358,7 +381,7 @@ ConsumePostAblOneShotAndInitCfg (
     return;
   }
 
-  mPrimaryBootEspCached = PrimaryBootEsp;
+  mPrimaryBootTargetCached = PrimaryBootTarget;
   mScreenLogDisplayCached = ScreenLogDisplay;
   mPostAblCfgLoaded = TRUE;
   if (ScreenLogDisplay) {
@@ -367,7 +390,7 @@ ConsumePostAblOneShotAndInitCfg (
   ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 
   if (OneShotAction != POST_ABL_ONESHOT_NONE) {
-    Status = WritePostAblMiscCfg (PrimaryBootEsp, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
+    Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR,
               "Failed to clear Post-ABL one-shot flag (%u): %r\n",
@@ -385,23 +408,41 @@ STATIC VOID
 EnsurePostAblMiscCfgLoaded (VOID)
 {
   if (!mPostAblCfgLoaded) {
-    BOOLEAN PrimaryBootEsp = FALSE;
+    UINT8   PrimaryBootTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
     BOOLEAN ScreenLogDisplay = TRUE;
-    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootEsp, NULL, &ScreenLogDisplay))) {
-      mPrimaryBootEspCached = PrimaryBootEsp;
+    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget, NULL, &ScreenLogDisplay))) {
+      mPrimaryBootTargetCached = PrimaryBootTarget;
       mScreenLogDisplayCached = ScreenLogDisplay;
     } else {
-      mPrimaryBootEspCached = FALSE;
+      mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
       mScreenLogDisplayCached = TRUE;
     }
     mPostAblCfgLoaded = TRUE;
   }
 }
 
-BOOLEAN IsPrimaryBootEspEnabled (VOID)
+UINT8 GetPrimaryBootTarget (VOID)
 {
   EnsurePostAblMiscCfgLoaded ();
-  return mPrimaryBootEspCached;
+  return mPrimaryBootTargetCached;
+}
+
+CONST CHAR8 *GetPrimaryBootTargetName (IN UINT8 Target)
+{
+  switch (Target) {
+  case POST_ABL_PRIMARY_BOOT_ESP:
+    return "UEFI ESP";
+  case POST_ABL_PRIMARY_BOOT_ANDROID:
+    return "Android (Trailing Boot)";
+  case POST_ABL_PRIMARY_BOOT_FASTBOOT:
+  default:
+    return "Post-ABL Fastboot";
+  }
+}
+
+BOOLEAN IsPrimaryBootEspEnabled (VOID)
+{
+  return (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP);
 }
 
 BOOLEAN IsScreenLogDisplayEnabled (VOID)
@@ -416,9 +457,9 @@ SetScreenLogDisplayEnabled (
   )
 {
   EFI_STATUS Status;
-  BOOLEAN    PrimaryBootEsp = IsPrimaryBootEspEnabled ();
+  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
 
-  Status = WritePostAblMiscCfg (PrimaryBootEsp, POST_ABL_ONESHOT_NONE, Enabled);
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetScreenLogDisplayEnabled: persist to misc failed: %r\n",
@@ -434,13 +475,14 @@ STATIC VOID
 TogglePrimaryBootOs (VOID)
 {
   EFI_STATUS Status;
-  BOOLEAN    NewValue = !IsPrimaryBootEspEnabled ();
+  UINT8      CurrentTarget = GetPrimaryBootTarget ();
+  UINT8      NewTarget = (UINT8)((CurrentTarget + 1U) % 3U);
   BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
 
-  Status = WritePostAblMiscCfg (NewValue, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
+  Status = WritePostAblMiscCfg (NewTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "TogglePrimaryBootOs: persist to misc failed: %r\n", Status));
-    mPrimaryBootEspCached = NewValue;
+    mPrimaryBootTargetCached = NewTarget;
     mPostAblCfgLoaded = TRUE;
   }
 }
@@ -448,7 +490,7 @@ TogglePrimaryBootOs (VOID)
 EFI_STATUS
 RequestPostAblFastbootOneShot (VOID)
 {
-  return WritePostAblMiscCfg (IsPrimaryBootEspEnabled (),
+  return WritePostAblMiscCfg (GetPrimaryBootTarget (),
                               POST_ABL_ONESHOT_FASTBOOT_MENU,
                               IsScreenLogDisplayEnabled ());
 }
@@ -555,8 +597,11 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     RebootDevice (RECOVERY_MODE);
     break;
   case RESTART:
-    if (IsPrimaryBootEspEnabled ()) {
+    if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP) {
       RequestBootToEsp ();
+      ExitMenuKeysDetection ();
+    } else if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ANDROID) {
+      RequestBootToAndroid ();
       ExitMenuKeysDetection ();
     } else {
       DEBUG ((EFI_D_WARN,
@@ -612,6 +657,10 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     break;
   case BOOT_ESP:
     RequestBootToEsp ();
+    ExitMenuKeysDetection ();
+    break;
+  case BOOT_ANDROID:
+    RequestBootToAndroid ();
     ExitMenuKeysDetection ();
     break;
   case TOGGLE_PRIMARY_OS:

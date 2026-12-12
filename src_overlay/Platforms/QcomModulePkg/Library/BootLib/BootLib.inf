@@ -45,6 +45,7 @@
 	Bootconfig.c
 	EarlyEthernet.c
 	EarlyUsbInit.c
+	TrailingBoot.c
 
 [Packages]
 	ArmPkg/ArmPkg.dec

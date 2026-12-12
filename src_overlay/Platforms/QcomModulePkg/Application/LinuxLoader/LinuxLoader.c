@@ -87,6 +87,7 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <Library/DevicePathLib.h>
 #include <Library/FastbootMenu.h>
+#include <Library/TrailingBoot.h>
 #include <Library/UefiLib.h>
 
 #define MAX_APP_STR_LEN 64
@@ -302,6 +303,98 @@ BootFromEsp (IN EFI_HANDLE ParentImageHandle)
   return EFI_NOT_FOUND;
 }
 
+STATIC EFI_STATUS
+BootFromTrailingKernel (
+  IN BOOLEAN IntoRecovery,
+  IN CHAR8   SilentBootMode,
+  IN BOOLEAN AlarmBoot
+  )
+{
+  EFI_STATUS              Status;
+  CHAR16                  BootPartName[MAX_GPT_NAME_SIZE];
+  VOID                    *ImageBuf = NULL;
+  UINT32                  ImageSize = 0;
+  PABL_TRAILING_BOOT_META Meta;
+  BootInfo                Info = {0};
+
+  ZeroMem (BootPartName, sizeof (BootPartName));
+  Status = ResolveBootPartitionForSlot (NULL, BootPartName,
+                                        ARRAY_SIZE (BootPartName));
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "BootFromTrailingKernel: failed to resolve boot slot: %r\n",
+            Status));
+    Print (L"Trailing boot: failed to resolve active boot slot (%r)\r\n", Status);
+    return Status;
+  }
+
+  Status = LoadTrailingBootImage (BootPartName, &ImageBuf, &ImageSize, &Meta);
+  if (EFI_ERROR (Status) || (ImageBuf == NULL) || (ImageSize == 0)) {
+    DEBUG ((EFI_D_ERROR,
+            "BootFromTrailingKernel: LoadTrailingBootImage(%s) failed: %r\n",
+            BootPartName, Status));
+    Print (L"Trailing boot image unavailable on %s (%r)\r\n",
+           BootPartName, Status);
+    return EFI_ERROR (Status) ? Status : EFI_LOAD_ERROR;
+  }
+
+  DEBUG ((EFI_D_WARN,
+          "BootFromTrailingKernel: loaded %u bytes (hv=%u) from %s @ 0x%lx\n",
+          ImageSize, Meta.HeaderVersion, BootPartName, Meta.PayloadOffset));
+
+  ResetBootDevImage ();
+  Info.Images[0].ImageBuffer = ImageBuf;
+  Info.Images[0].ImageSize = ImageSize;
+  Info.Images[0].Name = "boot";
+  Info.NumLoadedImages = 1;
+  Info.MultiSlotBoot = PartitionHasMultiSlot (L"boot");
+  Info.BootIntoRecovery = IntoRecovery;
+  Info.BootReasonAlarm = AlarmBoot;
+  Info.SilentBootMode = SilentBootMode;
+
+  if (Info.MultiSlotBoot) {
+    Status = ClearUnbootable ();
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR,
+              "BootFromTrailingKernel: ClearUnbootable failed (non-fatal): %r\n",
+              Status));
+    }
+  }
+
+  Status = LoadImageAndAuth (&Info, FALSE, FALSE
+#ifndef USE_DUMMY_BCC
+                            , &BccParamsRecvdFromAVB
+#endif
+                            );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "BootFromTrailingKernel: LoadImageAndAuth failed: %r\n",
+            Status));
+    Print (L"Trailing boot LoadImageAndAuth failed: %r\r\n", Status);
+    goto out;
+  }
+
+  if (Info.Images[0].ImageSize > ImageSize) {
+    DEBUG ((EFI_D_ERROR,
+            "BootFromTrailingKernel: incomplete image (%lu > %u)\n",
+            (UINT64)Info.Images[0].ImageSize, ImageSize));
+    Status = EFI_BAD_BUFFER_SIZE;
+    goto out;
+  }
+
+  FlushMuRingLogToLogFs ("boot-trailing-auth");
+  RestoreBootLogoBitBuffer ();
+  Status = BootLinux (&Info);
+  DEBUG ((EFI_D_ERROR,
+          "BootFromTrailingKernel: BootLinux returned %r\n",
+          Status));
+
+out:
+  FreePages (ImageBuf,
+             EFI_SIZE_TO_PAGES (ALIGN_VALUE (ImageSize, BOOT_IMG_MAX_PAGE_SIZE)));
+  return Status;
+}
+
 STATIC VOID
 ConnectAllBlockDevices (VOID)
 {
@@ -380,7 +473,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     DEBUG ((EFI_D_WARN,
             "LinuxLoader: Post-ABL Fastboot one-shot flag detected\n"));
     BootIntoFastboot = TRUE;
-  } else if (IsPrimaryBootEspEnabled ()) {
+  } else if (GetPrimaryBootTarget () != POST_ABL_PRIMARY_BOOT_FASTBOOT) {
     Status = GetKeyPress (&KeyPressed);
     if (Status == EFI_SUCCESS && KeyPressed == SCAN_DOWN) {
       BootIntoFastboot = TRUE;
@@ -404,6 +497,14 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     break;
   case RECOVERY_MODE:
     BootIntoRecovery = TRUE;
+    if (OneShotAction != POST_ABL_ONESHOT_FASTBOOT_MENU) {
+      if (KeyPressed == SCAN_NULL) {
+        GetKeyPress (&KeyPressed);
+      }
+      if (KeyPressed != SCAN_DOWN) {
+        BootIntoFastboot = FALSE;
+      }
+    }
     break;
   case ALARM_BOOT:
     BootReasonAlarm = TRUE;
@@ -471,14 +572,29 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   FlushPrevLogsToLogFs ();
   FlushMuRingLogToLogFs ("fastboot-init");
 
-  if (!BootIntoFastboot && IsPrimaryBootEspEnabled () && !BootIntoRecovery) {
-    Status = BootFromEsp (ImageHandle);
-    DEBUG ((EFI_D_ERROR, "Primary BootFromEsp returned: %r, entering Fastboot...\n", Status));
+  if (!BootIntoFastboot) {
+    if (BootIntoRecovery) {
+      Status = BootFromTrailingKernel (TRUE, SilentBootMode, BootReasonAlarm);
+      DEBUG ((EFI_D_ERROR,
+              "Recovery BootFromTrailingKernel returned: %r, entering Fastboot...\n",
+              Status));
+    } else if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP) {
+      Status = BootFromEsp (ImageHandle);
+      DEBUG ((EFI_D_ERROR,
+              "Primary BootFromEsp returned: %r, entering Fastboot...\n",
+              Status));
+    } else if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ANDROID) {
+      Status = BootFromTrailingKernel (FALSE, SilentBootMode, BootReasonAlarm);
+      DEBUG ((EFI_D_ERROR,
+              "Primary BootFromTrailingKernel returned: %r, entering Fastboot...\n",
+              Status));
+    }
   }
 
 fastboot:
   while (TRUE) {
     ClearBootToEspRequest ();
+    ClearBootToAndroidRequest ();
 
     DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
     Status = FastbootInitialize ();
@@ -486,6 +602,15 @@ fastboot:
       ClearBootToEspRequest ();
       Status = BootFromEsp (ImageHandle);
       DEBUG ((EFI_D_ERROR, "BootFromEsp returned: %r, returning to Fastboot...\n", Status));
+      gBS->Stall (2000000);
+      continue;
+    }
+    if (IsBootToAndroidRequested ()) {
+      ClearBootToAndroidRequest ();
+      Status = BootFromTrailingKernel (FALSE, SilentBootMode, BootReasonAlarm);
+      DEBUG ((EFI_D_ERROR,
+              "BootFromTrailingKernel returned: %r, returning to Fastboot...\n",
+              Status));
       gBS->Stall (2000000);
       continue;
     }

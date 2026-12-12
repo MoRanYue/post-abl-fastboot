@@ -518,6 +518,8 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
 
         for s in [
             b"Boot to ESP",
+            b"Boot to Android",
+            b"Android (Trailing Boot)",
             b"Toggle Primary Boot OS",
             b"Reboot to Post-ABL Fastboot",
             b"Reboot to ABL",
@@ -525,6 +527,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"Boot to Alternate Slot",
             b"oem reboot-post-abl",
             b"oem reboot-edl\x00",
+            b"oem boot-android\x00",
             b"Rebooting the device into EDL mode",
             b"PM_PON_SOFT_SPARE(0x7148)",
             b"Post-ABL misc cfg CRC mismatch",
@@ -761,6 +764,29 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             )
         assert b"androidboot.verifiedbootstate=orange" not in ll_pe, (
             f"{img_path.name}: LinuxLoader still contains legacy verifiedbootstate=orange"
+        )
+        for s in [
+            b"trailing-boot\x00",
+            b"primary-boot-os\x00",
+            b"has-slot:kernel_boot\x00",
+            b"partition-type:kernel_boot_a\x00",
+            b"Trailing non-zero data at 0x%lx after payload (0x%lx)\x00",
+            b"TrailingBoot meta CRC mismatch",
+            b"Flashed trailing kernel to %s",
+            b"boot-trailing-auth",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing trailing boot symbol {s!r}"
+            )
+        for u16_s in ["kernel_boot", "kernel_boot_ab"]:
+            assert u16_s.encode("utf-16le") in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing UTF-16LE trailing target {u16_s!r}"
+            )
+        assert (
+            struct.pack("<I", 0x54424150) in ll_pe
+            or has_arm64_movz_imm16(ll_pe, 0x4150)
+        ), (
+            f"{img_path.name}: LinuxLoader missing trailing boot magic 'PABT' (0x54424150)"
         )
         cpudxe_pe = get_pe_by_guid("b8d9777e-d72a-451f-9bdb-bafb52a68415")
         dxe_pe = get_pe("DxeCore")

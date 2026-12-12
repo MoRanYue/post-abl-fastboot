@@ -111,6 +111,13 @@ STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
      OPTION_ITEM,
      0,
      BOOT_ESP},
+    {{"Boot to Android"},
+     BIG_FACTOR,
+     BGR_GREEN,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     BOOT_ANDROID},
     {{"Toggle Primary Boot OS"},
      BIG_FACTOR,
      BGR_YELLOW,
@@ -464,7 +471,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Primary Boot OS - %a",
-                   IsPrimaryBootEspEnabled () ? "UEFI ESP" : "Post-ABL Fastboot");
+                   GetPrimaryBootTargetName (GetPrimaryBootTarget ()));
       break;
     case 12:
       ZeroMem (StrTemp, sizeof (StrTemp));

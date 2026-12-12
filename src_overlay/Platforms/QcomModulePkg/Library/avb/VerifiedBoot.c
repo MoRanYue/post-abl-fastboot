@@ -469,6 +469,9 @@ LoadBootImageNoAuth (BootInfo *Info, UINT32 *PageSize, BOOLEAN *FastbootPath)
   if (BootImageLoaded) {
     ImageHdrBuffer = Info->Images[0].ImageBuffer;
     ImageHdrSize = BOOT_IMG_MAX_PAGE_SIZE;
+    if (!IsBootDevImage ()) {
+      BootIntoRecovery = Info->BootIntoRecovery;
+    }
   } else {
     Status = LoadImageHeader (Info->Pname, &ImageHdrBuffer, &ImageHdrSize);
     if (Status != EFI_SUCCESS ||

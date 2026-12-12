@@ -120,6 +120,7 @@ found at
 #include "FastbootCmds.h"
 #include "FastbootMain.h"
 #include <Library/FastbootMenu.h>
+#include <Library/TrailingBoot.h>
 #include "LinuxLoaderLib.h"
 #include "MetaFormat.h"
 #include "SparseFormat.h"
@@ -180,6 +181,8 @@ STATIC CHAR8 MaxFetchSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 AllowDangerousCmdsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 AllowRpmbOpsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
+STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
+STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
 STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
 
 struct GetVarSlotInfo {
@@ -276,6 +279,14 @@ STATIC VOID
 AcceptCmd (IN UINT64 Size, IN CHAR8 *Data);
 STATIC VOID
 AcceptCmdHandler (IN EFI_EVENT Event, IN VOID *Context);
+STATIC VOID
+RefreshTrailingBootVars (VOID);
+STATIC BOOLEAN
+ParseTrailingBootFlashTarget (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
+  OUT UINT32       *TargetCount
+  );
 
 #define NAND_PAGES_PER_BLOCK 64
 
@@ -2083,6 +2094,86 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
     return;
   }
 
+  {
+    CHAR16 TrailingTargets[2][MAX_GPT_NAME_SIZE];
+    UINT32 TrailingTargetCount = 0;
+
+    if (ParseTrailingBootFlashTarget (PartitionName, TrailingTargets,
+                                      &TrailingTargetCount)) {
+      sparse_header_t *SparseHdr = (sparse_header_t *)mFlashDataBuffer;
+      meta_header_t *MetaHdr = (meta_header_t *)mFlashDataBuffer;
+      UbiHeader_t *UbiHdr = (UbiHeader_t *)mFlashDataBuffer;
+      UINT64 StrippedSize = 0;
+      UINT32 HeaderVersion = 0;
+      UINT32 Flags = 0;
+      CHAR8 ErrMsg[128] = "";
+      PABL_TRAILING_BOOT_META Meta;
+      UINT32 Idx;
+
+      if ((SparseHdr->magic == SPARSE_HEADER_MAGIC) ||
+          (MetaHdr->magic == META_HEADER_MAGIC) ||
+          (!AsciiStrnCmp (UbiHdr->HdrMagic, UBI_HEADER_MAGIC, 4))) {
+        FastbootFail ("kernel_boot requires raw Android boot image");
+        goto out;
+      }
+
+      Status = ValidateAndTrimTrailingBootImage (mFlashDataBuffer,
+                                                 mFlashNumDataBytes,
+                                                 &StrippedSize,
+                                                 &HeaderVersion,
+                                                 &Flags,
+                                                 ErrMsg,
+                                                 sizeof (ErrMsg));
+      if (EFI_ERROR (Status)) {
+        FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
+                                          : "Invalid trailing boot image");
+        goto out;
+      }
+
+      if (TrailingTargetCount == 2) {
+        for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+          ZeroMem (ErrMsg, sizeof (ErrMsg));
+          Status = CheckTrailingBootTargetSlot (TrailingTargets[Idx], ErrMsg,
+                                                sizeof (ErrMsg));
+          if (EFI_ERROR (Status)) {
+            FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
+                                              : "Invalid trailing boot slot");
+            goto out;
+          }
+        }
+      }
+
+      for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+        ZeroMem (ErrMsg, sizeof (ErrMsg));
+        Status = FlashTrailingBootImage (TrailingTargets[Idx],
+                                         mFlashDataBuffer,
+                                         mFlashNumDataBytes,
+                                         &Meta,
+                                         ErrMsg,
+                                         sizeof (ErrMsg));
+        if (EFI_ERROR (Status)) {
+          FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
+                                            : "Failed flashing trailing boot");
+          goto out;
+        }
+        AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
+                     "Flashed trailing kernel to %s @ 0x%lx (%lu B, no AVB%a)",
+                     TrailingTargets[Idx],
+                     Meta.PayloadOffset,
+                     Meta.PayloadSize,
+                     ((Meta.Flags & PABL_TB_FLAG_AVB_STRIPPED) != 0)
+                         ? ", AVB stripped"
+                         : "");
+        FastbootInfo (FlashResultStr);
+        WaitForTransferComplete ();
+      }
+
+      RefreshTrailingBootVars ();
+      FastbootOkay ("");
+      goto out;
+    }
+  }
+
   /* Find the lun number from input string */
   Token = StrStr (PartitionName, L":");
 
@@ -2522,10 +2613,107 @@ FatalErrorNotify (IN EFI_EVENT Event, IN VOID *Context)
   Finished = TRUE;
 }
 
+STATIC VOID
+RefreshTrailingBootVars (VOID)
+{
+  EFI_STATUS              Status;
+  CHAR16                  BootPartName[MAX_GPT_NAME_SIZE];
+  CHAR8                   BootPartAscii[MAX_GPT_NAME_SIZE];
+  PABL_TRAILING_BOOT_META Meta;
+  UINT8                   Target = GetPrimaryBootTarget ();
+
+  switch (Target) {
+  case POST_ABL_PRIMARY_BOOT_ESP:
+    AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr), "esp");
+    break;
+  case POST_ABL_PRIMARY_BOOT_ANDROID:
+    AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr), "android");
+    break;
+  case POST_ABL_PRIMARY_BOOT_FASTBOOT:
+  default:
+    AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr), "fastboot");
+    break;
+  }
+
+  ZeroMem (BootPartName, sizeof (BootPartName));
+  Status = ResolveBootPartitionForSlot (NULL, BootPartName,
+                                        ARRAY_SIZE (BootPartName));
+  if (EFI_ERROR (Status)) {
+    AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
+                 "unavailable");
+    return;
+  }
+
+  UnicodeStrToAsciiStrS (BootPartName, BootPartAscii, sizeof (BootPartAscii));
+  Status = ReadTrailingBootMeta (BootPartName, &Meta);
+  if (!EFI_ERROR (Status)) {
+    AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
+                 "present (slot=%a, %lu B, hv=%u, off=0x%lx)",
+                 BootPartAscii, Meta.PayloadSize, Meta.HeaderVersion,
+                 Meta.PayloadOffset);
+  } else if (Status == EFI_NOT_FOUND) {
+    AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
+                 "absent (slot=%a)", BootPartAscii);
+  } else {
+    AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
+                 "corrupt (slot=%a)", BootPartAscii);
+  }
+}
+
+STATIC BOOLEAN
+ParseTrailingBootFlashTarget (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
+  OUT UINT32       *TargetCount
+  )
+{
+  if ((PartName == NULL) || (TargetCount == NULL)) {
+    return FALSE;
+  }
+
+  *TargetCount = 0;
+  if (StrCmp (PartName, L"kernel_boot") == 0) {
+    if (EFI_ERROR (ResolveBootPartitionForSlot (NULL, TargetParts[0],
+                                                MAX_GPT_NAME_SIZE))) {
+      return FALSE;
+    }
+    *TargetCount = 1;
+    return TRUE;
+  }
+
+  if (StrCmp (PartName, L"kernel_boot_a") == 0) {
+    StrCpyS (TargetParts[0], MAX_GPT_NAME_SIZE, L"boot_a");
+    *TargetCount = 1;
+    return TRUE;
+  }
+
+  if (StrCmp (PartName, L"kernel_boot_b") == 0) {
+    StrCpyS (TargetParts[0], MAX_GPT_NAME_SIZE, L"boot_b");
+    *TargetCount = 1;
+    return TRUE;
+  }
+
+  if (StrCmp (PartName, L"kernel_boot_ab") == 0) {
+    if (!PartitionHasMultiSlot ((CONST CHAR16 *)L"boot")) {
+      return FALSE;
+    }
+    StrCpyS (TargetParts[0], MAX_GPT_NAME_SIZE, L"boot_a");
+    StrCpyS (TargetParts[1], MAX_GPT_NAME_SIZE, L"boot_b");
+    *TargetCount = 2;
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+STATIC VOID
+CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
+
 /* Fatal error during fastboot */
 BOOLEAN FastbootFatal (VOID)
 {
-  return (BOOLEAN)(Finished || IsBootToEspRequested ());
+  return (BOOLEAN)(Finished || IsBootToEspRequested () ||
+                   IsBootToAndroidRequested ());
 }
 
 /* This function must be called to deallocate the USB buffers, as well
@@ -2919,10 +3107,33 @@ CmdUpdateSnapshot (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
 STATIC VOID
 CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
 {
-  if (IsPrimaryBootEspEnabled ()) {
+  UINT8 Target = GetPrimaryBootTarget ();
+
+  if (Target == POST_ABL_PRIMARY_BOOT_ESP) {
     ExitMenuKeysDetection ();
     FastbootOkay ("");
+    WaitForTransferComplete ();
     RequestBootToEsp ();
+    Finished = TRUE;
+    return;
+  }
+
+  if (Target == POST_ABL_PRIMARY_BOOT_ANDROID) {
+    CHAR16                  BootPartName[MAX_GPT_NAME_SIZE];
+    PABL_TRAILING_BOOT_META Meta;
+    EFI_STATUS              Status;
+
+    Status = ResolveBootPartitionForSlot (NULL, BootPartName,
+                                          ARRAY_SIZE (BootPartName));
+    if (EFI_ERROR (Status) ||
+        EFI_ERROR (ReadTrailingBootMeta (BootPartName, &Meta))) {
+      FastbootFail ("No valid trailing boot image in active slot");
+      return;
+    }
+    ExitMenuKeysDetection ();
+    FastbootOkay ("");
+    WaitForTransferComplete ();
+    RequestBootToAndroid ();
     Finished = TRUE;
     return;
   }
@@ -2944,6 +3155,7 @@ STATIC VOID UpdateGetVarVariable (VOID)
                IsChargingScreenEnable ());
   AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                IsChargingScreenEnable ());
+  RefreshTrailingBootVars ();
 }
 
 STATIC EFI_STATUS
@@ -3074,6 +3286,22 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   if (!AsciiStrnCmp (LookupArg, "partition-size:",
                      AsciiStrLen ("partition-size:"))) {
     CONST CHAR8 *PartToken = LookupArg + AsciiStrLen ("partition-size:");
+    if ((AsciiStrCmp (PartToken, "kernel_boot") == 0) ||
+        (AsciiStrCmp (PartToken, "kernel_boot_a") == 0) ||
+        (AsciiStrCmp (PartToken, "kernel_boot_b") == 0)) {
+      CONST CHAR16 *Suffix = NULL;
+      if (AsciiStrCmp (PartToken, "kernel_boot_a") == 0) {
+        Suffix = L"_a";
+      } else if (AsciiStrCmp (PartToken, "kernel_boot_b") == 0) {
+        Suffix = L"_b";
+      }
+      if (!EFI_ERROR (ResolveBootPartitionForSlot (Suffix, PartNameUniStr,
+                                                   ARRAY_SIZE (PartNameUniStr))) &&
+          !EFI_ERROR (GetPartitionSizeViaName (PartNameUniStr, DynSizeResp))) {
+        FastbootOkay (DynSizeResp);
+        return;
+      }
+    }
     if ((PartToken[0] != '\0') &&
         (AsciiStrLen (PartToken) < ARRAY_SIZE (PartNameUniStr))) {
       AsciiStrToUnicodeStrS (PartToken, PartNameUniStr,
@@ -3839,6 +4067,43 @@ CmdOemRebootEdl (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 
   // Shouldn't get here
   FastbootFail ("Failed to reboot");
+}
+
+STATIC VOID
+CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  EFI_STATUS              Status;
+  CHAR16                  BootPartName[MAX_GPT_NAME_SIZE];
+  PABL_TRAILING_BOOT_META Meta;
+
+  if ((Arg != NULL) && (Arg[0] != '\0')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  ZeroMem (BootPartName, sizeof (BootPartName));
+  Status = ResolveBootPartitionForSlot (NULL, BootPartName,
+                                        ARRAY_SIZE (BootPartName));
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to resolve active boot slot");
+    return;
+  }
+
+  Status = ReadTrailingBootMeta (BootPartName, &Meta);
+  if (Status == EFI_NOT_FOUND) {
+    FastbootFail ("No trailing boot image flashed in active slot");
+    return;
+  }
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Trailing boot metadata invalid or corrupted");
+    return;
+  }
+
+  ExitMenuKeysDetection ();
+  FastbootOkay ("");
+  WaitForTransferComplete ();
+  RequestBootToAndroid ();
+  Finished = TRUE;
 }
 
 STATIC VOID
@@ -4877,6 +5142,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem device-info", CmdOemDevinfo},
       {"oem reboot-post-abl", CmdOemRebootPostAbl},
       {"oem reboot-edl", CmdOemRebootEdl},
+      {"oem boot-android", CmdOemBootAndroid},
       {"oem toggle-log-display", CmdOemToggleLogDisplay},
       {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
       {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
@@ -4914,6 +5180,17 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
                 IsScreenLogDisplayEnabled () ? "yes" : "no");
   FastbootPublishVar ("log-display", LogDisplayStr);
+  RefreshTrailingBootVars ();
+  FastbootPublishVar ("trailing-boot", TrailingBootVarStr);
+  FastbootPublishVar ("primary-boot-os", PrimaryBootOsVarStr);
+  if (MultiSlotBoot) {
+    FastbootPublishVar ("has-slot:kernel_boot", "yes");
+    FastbootPublishVar ("partition-type:kernel_boot_a", "raw");
+    FastbootPublishVar ("partition-type:kernel_boot_b", "raw");
+  } else {
+    FastbootPublishVar ("has-slot:kernel_boot", "no");
+    FastbootPublishVar ("partition-type:kernel_boot", "raw");
+  }
   FastbootPublishVar ("is-userspace", "no");
 
   if (!EFI_ERROR (BoardReadLenovoUnlockSn (StrBlUnlockSn1,
