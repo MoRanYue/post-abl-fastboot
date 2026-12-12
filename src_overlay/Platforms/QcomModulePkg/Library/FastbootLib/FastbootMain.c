@@ -324,11 +324,13 @@ EFI_STATUS HandleUsbEvents (VOID)
   if (UsbDeviceEventDeviceStateChange == Msg) {
     if (UsbDeviceStateConnected == Payload.DeviceState) {
       DEBUG ((EFI_D_VERBOSE, "Fastboot Device connected\n"));
+      FastbootResetState ();
       /* Queue receive buffer */
-      Status = Fbd.UsbDeviceProtocol->Send (0x1, 511, Fbd.gRxBuffer);
+      Status = Fbd.UsbDeviceProtocol->Send (ENDPOINT_IN, 511, Fbd.gRxBuffer);
     }
     if (UsbDeviceStateDisconnected == Payload.DeviceState) {
       DEBUG ((EFI_D_VERBOSE, "Fastboot Device disconnected\n"));
+      FastbootResetState ();
     }
   } else if (UsbDeviceEventTransferNotification == Msg) {
     /* Check if the transfer notification is on the Bulk EP and process it*/

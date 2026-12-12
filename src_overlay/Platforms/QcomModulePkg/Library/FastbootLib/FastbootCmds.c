@@ -166,6 +166,8 @@ STATIC CHAR8 StrSocVersion[MAX_RSP_SIZE];
 STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
+STATIC CHAR8 MaxFetchSizeStr[MAX_RSP_SIZE];
+STATIC CHAR8 AllowDangerousCmdsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
 
 struct GetVarSlotInfo {
@@ -232,7 +234,22 @@ STATIC BOOLEAN LunSet;
 
 STATIC FASTBOOT_CMD *cmdlist;
 STATIC UINT32 IsAllowUnlock;
+STATIC BOOLEAN mAllowDangerousCommands = FALSE;
 
+STATIC BOOLEAN
+IsDangerousCmdAllowed (VOID)
+{
+  return (IsUnlocked () || mAllowDangerousCommands);
+}
+
+STATIC BOOLEAN
+IsCriticalCmdAllowed (VOID)
+{
+  return (IsUnlockCritical () || mAllowDangerousCommands);
+}
+
+STATIC EFI_STATUS
+GetPartitionSizeViaName (IN CHAR16 *PartName, OUT CHAR8 *PartSize);
 STATIC EFI_STATUS
 FastbootCommandSetup (VOID *Base, UINT64 Size);
 STATIC VOID
@@ -1295,7 +1312,7 @@ HandleMetaImgFlash (IN CHAR16 *PartitionName,
     }
     AsciiStrToUnicodeStrS (img_header_entry[i].ptn_name, PartitionNameFromMeta, MAX_GPT_NAME_SIZE);
 
-    if (!IsUnlockCritical () &&
+    if (!IsCriticalCmdAllowed () &&
         IsCriticalPartition (PartitionNameFromMeta)) {
       FastbootFail ("Flashing is not allowed for Critical Partitions\n");
       return EFI_INVALID_PARAMETER;
@@ -1408,10 +1425,7 @@ EFI_STATUS CreateSparseImgFlashThread (IN FlashInfo* ThreadFlashInfo)
 STATIC VOID
 CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
 {
-  CHAR8 Response[13] = "DATA";
-  UINT32 InitStrLen = AsciiStrLen ("DATA");
-
-  CHAR16 OutputString[FASTBOOT_STRING_MAX_LENGTH];
+  CHAR8 Response[13];
   CHAR8 *NumBytesString = (CHAR8 *)arg;
 
   /* Argument is 8-character ASCII string hex representation of number of
@@ -1436,17 +1450,9 @@ CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
     return;
   }
 
-  UnicodeSPrint (OutputString, sizeof (OutputString),
-                 (CONST CHAR16 *)L"Downloading %d bytes\r\n", mNumDataBytes);
+  AsciiSPrint (Response, sizeof (Response), "DATA%08x", (UINT32)mNumDataBytes);
 
-  /* NumBytesString is a 8 bit string, InitStrLen is 4, and the AsciiStrnCpyS()
-   * require "DestMax > SourceLen", so init length of Response as 13.
-   */
-  AsciiStrnCpyS (Response + InitStrLen, sizeof (Response) - InitStrLen,
-                 NumBytesString, AsciiStrLen (NumBytesString));
-
-  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response,
-                sizeof (Response));
+  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response, 12);
 
   if (IsUseMThreadParallel ()) {
     KernIntf->Lock->AcquireLock (LockDownload);
@@ -1455,9 +1461,8 @@ CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   mState = ExpectDataState;
   mBytesReceivedSoFar = 0;
   GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
-      ENDPOINT_OUT, sizeof (Response), GetFastbootDeviceData ()->gTxBuffer);
-  DEBUG ((EFI_D_VERBOSE, "CmdDownload: Send 12 %a\n",
-          GetFastbootDeviceData ()->gTxBuffer));
+      ENDPOINT_OUT, 12, GetFastbootDeviceData ()->gTxBuffer);
+  DEBUG ((EFI_D_VERBOSE, "CmdDownload: Send 12 %a\n", Response));
 }
 
 #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
@@ -1746,12 +1751,12 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   if ((GetAVBVersion () == AVB_LE) ||
       ((GetAVBVersion () != AVB_LE) &&
       (TargetBuildVariantUser ()))) {
-    if (!IsUnlocked ()) {
+    if (!IsDangerousCmdAllowed ()) {
       FastbootFail ("Flashing is not allowed in Lock State");
       return;
     }
 
-    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
+    if (!IsCriticalCmdAllowed () && IsCriticalPartition (PartitionName)) {
       FastbootFail ("Flashing is not allowed for Critical Partitions\n");
       return;
     }
@@ -2019,12 +2024,12 @@ CmdErase (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   if ((GetAVBVersion () == AVB_LE) ||
       ((GetAVBVersion () != AVB_LE) &&
       (TargetBuildVariantUser ()))) {
-    if (!IsUnlocked ()) {
+    if (!IsDangerousCmdAllowed ()) {
       FastbootFail ("Erase is not allowed in Lock State");
       return;
     }
 
-    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
+    if (!IsCriticalCmdAllowed () && IsCriticalPartition (PartitionName)) {
       FastbootFail ("Erase is not allowed for Critical Partitions\n");
       return;
     }
@@ -2116,7 +2121,7 @@ CmdSetActive (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   Slot NewSlot = {{0}};
   EFI_STATUS Status;
 
-  if (TargetBuildVariantUser () && !IsUnlocked ()) {
+  if (TargetBuildVariantUser () && !IsDangerousCmdAllowed ()) {
     FastbootFail ("Slot Change is not allowed in Lock State\n");
     return;
   }
@@ -2257,7 +2262,7 @@ AcceptData (IN UINT64 Size, IN VOID *Data)
 {
   UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
   UINT32 PageSize = 0;
-  UINT32 RoundSize = 0;
+  UINT64 RoundSize = 0;
 
   /* Protocol doesn't say anything about sending extra data so just ignore it.*/
   if (Size > RemainingBytes) {
@@ -2276,10 +2281,10 @@ AcceptData (IN UINT64 Size, IN VOID *Data)
      * buffer which it's not zero initialized, its content might leak
      */
     GetPageSize (&PageSize);
-    RoundSize = ROUND_TO_PAGE (mNumDataBytes, PageSize - 1);
+    RoundSize = ROUND_TO_PAGE (mNumDataBytes, (UINT64)(PageSize - 1));
     if (RoundSize < MaxDownLoadSize) {
-      gBS->SetMem ((VOID *)(Data + mNumDataBytes), RoundSize - mNumDataBytes,
-                   0);
+      gBS->SetMem ((VOID *)((UINT8 *)Data + mNumDataBytes),
+                   (UINTN)(RoundSize - mNumDataBytes), 0);
     }
     mState = ExpectCmdState;
 
@@ -2294,7 +2299,7 @@ AcceptData (IN UINT64 Size, IN VOID *Data)
     }
   } else {
     GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
-        ENDPOINT_IN, GetXfrSize (), (Data + mBytesReceivedSoFar));
+        ENDPOINT_IN, GetXfrSize (), (VOID *)((UINT8 *)Data + mBytesReceivedSoFar));
     DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
   }
 }
@@ -2507,6 +2512,10 @@ FastbootCmdsInit (VOID)
   mDataBuffer = NULL;
   mUsbDataBuffer = NULL;
   mFlashDataBuffer = NULL;
+  mState = ExpectCmdState;
+  mBytesReceivedSoFar = 0;
+  mAllowDangerousCommands = FALSE;
+  AsciiStrnCpyS (AllowDangerousCmdsStr, sizeof (AllowDangerousCmdsStr), "no", 2);
   Finished = FALSE;
 
   DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
@@ -2665,7 +2674,7 @@ CmdUpdateSnapshot (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
       FastbootOkay ("");
       return;
     } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
-      if (!IsUnlocked ()) {
+      if (!IsDangerousCmdAllowed ()) {
         FastbootFail ("Snapshot Cancel is not allowed in Lock State");
         return;
       }
@@ -2720,24 +2729,58 @@ STATIC VOID UpdateGetVarVariable (VOID)
                IsChargingScreenEnable ());
 }
 
-STATIC VOID WaitForTransferComplete (VOID)
+STATIC EFI_STATUS
+WaitForTxComplete (IN UINTN ExpectedSize,
+                   OUT BOOLEAN *Disconnected OPTIONAL)
 {
   USB_DEVICE_EVENT Msg;
   USB_DEVICE_EVENT_DATA Payload;
   UINTN PayloadSize;
 
+  if (Disconnected != NULL) {
+    *Disconnected = FALSE;
+  }
+
   /* Wait for the transfer to complete */
   while (1) {
     GetFastbootDeviceData ()->UsbDeviceProtocol->HandleEvent (&Msg,
             &PayloadSize, &Payload);
-    if (UsbDeviceEventTransferNotification == Msg) {
+    if (UsbDeviceEventDeviceStateChange == Msg) {
+      if (UsbDeviceStateDisconnected == Payload.DeviceState) {
+        if (Disconnected != NULL) {
+          *Disconnected = TRUE;
+        }
+        return EFI_DEVICE_ERROR;
+      }
+    } else if (UsbDeviceEventTransferNotification == Msg) {
       if (1 == USB_INDEX_TO_EP (Payload.TransferOutcome.EndpointIndex)) {
         if (USB_ENDPOINT_DIRECTION_IN ==
-            USB_INDEX_TO_EPDIR (Payload.TransferOutcome.EndpointIndex))
-          break;
+            USB_INDEX_TO_EPDIR (Payload.TransferOutcome.EndpointIndex)) {
+          if (Payload.TransferOutcome.Status == UsbDeviceTransferStatusCompleteOK) {
+            if ((ExpectedSize != 0) &&
+                (Payload.TransferOutcome.BytesCompleted != ExpectedSize)) {
+              DEBUG ((EFI_D_ERROR,
+                      "Fastboot TX size mismatch: expected %u, sent %u\n",
+                      (UINT32)ExpectedSize,
+                      (UINT32)Payload.TransferOutcome.BytesCompleted));
+              return EFI_DEVICE_ERROR;
+            }
+            return EFI_SUCCESS;
+          } else if (Payload.TransferOutcome.Status ==
+                     UsbDeviceTransferStatusCancelled) {
+            return EFI_ABORTED;
+          } else {
+            return EFI_DEVICE_ERROR;
+          }
+        }
       }
     }
   }
+}
+
+STATIC VOID WaitForTransferComplete (VOID)
+{
+  WaitForTxComplete (0, NULL);
 }
 
 STATIC VOID CmdGetVarAll (VOID)
@@ -2763,8 +2806,10 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   FASTBOOT_VAR *Var;
   Slot CurrentSlot;
   CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
-  CHAR8 *Token = AsciiStrStr (Arg, "partition-");
+  CHAR8 LookupArg[MAX_FASTBOOT_COMMAND_SIZE + MAX_SLOT_SUFFIX_SZ];
+  CHAR8 *Token;
   CHAR8 CurrentSlotAsc[MAX_SLOT_SUFFIX_SZ];
+  CHAR8 DynSizeResp[MAX_RSP_SIZE];
 
   UpdateGetVarVariable ();
 
@@ -2773,8 +2818,16 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     return;
   }
 
+  if (AsciiStrLen (Arg) >= sizeof (LookupArg)) {
+    FastbootFail ("GetVar Variable Name Too Long");
+    return;
+  }
+
+  AsciiStrCpyS (LookupArg, sizeof (LookupArg), Arg);
+
+  Token = AsciiStrStr (LookupArg, "partition-");
   if (Token) {
-    Token = AsciiStrStr (Arg, ":");
+    Token = AsciiStrStr (LookupArg, ":");
     if (Token) {
       Token = Token + AsciiStrLen (":");
       if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
@@ -2782,21 +2835,36 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
         return;
       }
 
-      AsciiStrToUnicodeStrS (Token, PartNameUniStr, MAX_SLOT_SUFFIX_SZ);
+      AsciiStrToUnicodeStrS (Token, PartNameUniStr, ARRAY_SIZE (PartNameUniStr));
 
       if (PartitionHasMultiSlot (PartNameUniStr)) {
         CurrentSlot = GetCurrentSlotSuffix ();
-        UnicodeStrToAsciiStrS (CurrentSlot.Suffix, CurrentSlotAsc, MAX_GPT_NAME_SIZE);
-        AsciiStrnCatS ((CHAR8 *)Arg, AsciiStrLen (CurrentSlotAsc),
-                      CurrentSlotAsc, AsciiStrLen (CurrentSlotAsc));
+        UnicodeStrToAsciiStrS (CurrentSlot.Suffix, CurrentSlotAsc,
+                               ARRAY_SIZE (CurrentSlotAsc));
+        AsciiStrnCatS (LookupArg, sizeof (LookupArg), CurrentSlotAsc,
+                       AsciiStrLen (CurrentSlotAsc));
       }
     }
   }
 
   for (Var = Varlist; Var; Var = Var->next) {
-    if (!AsciiStrCmp (Var->name, Arg)) {
+    if (!AsciiStrCmp (Var->name, LookupArg)) {
       FastbootOkay (Var->value);
       return;
+    }
+  }
+
+  if (!AsciiStrnCmp (LookupArg, "partition-size:",
+                     AsciiStrLen ("partition-size:"))) {
+    CONST CHAR8 *PartToken = LookupArg + AsciiStrLen ("partition-size:");
+    if ((PartToken[0] != '\0') &&
+        (AsciiStrLen (PartToken) < ARRAY_SIZE (PartNameUniStr))) {
+      AsciiStrToUnicodeStrS (PartToken, PartNameUniStr,
+                             ARRAY_SIZE (PartNameUniStr));
+      if (!EFI_ERROR (GetPartitionSizeViaName (PartNameUniStr, DynSizeResp))) {
+        FastbootOkay (DynSizeResp);
+        return;
+      }
     }
   }
 
@@ -2832,8 +2900,11 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
       return;
     }
   }
-  /* Bypass IsUnlocked () check to allow RAM boot via `fastboot boot`
-   * regardless of unlock state readback. */
+  if (!IsDangerousCmdAllowed ()) {
+    FastbootFail (
+          "Fastboot boot command is not available in locked device");
+      return;
+  }
   if (Size < sizeof (boot_img_hdr)) {
     FastbootFail ("Invalid Boot image Header");
     return;
@@ -2895,6 +2966,324 @@ out:
   return;
 }
 #endif
+
+STATIC BOOLEAN
+ParseFastbootUint64 (IN CONST CHAR8 *Str, OUT UINT64 *OutVal)
+{
+  UINT64 Val = 0;
+  UINT64 Digit = 0;
+  BOOLEAN IsHex = FALSE;
+  CONST CHAR8 *Ptr = Str;
+
+  if ((Ptr == NULL) || (*Ptr == '\0') || (OutVal == NULL)) {
+    return FALSE;
+  }
+
+  if ((Ptr[0] == '0') && ((Ptr[1] == 'x') || (Ptr[1] == 'X'))) {
+    IsHex = TRUE;
+    Ptr += 2;
+    if (*Ptr == '\0') {
+      return FALSE;
+    }
+  }
+
+  while (*Ptr != '\0') {
+    CHAR8 Ch = *Ptr++;
+    if (IsHex) {
+      if ((Ch >= '0') && (Ch <= '9')) {
+        Digit = (UINT64)(Ch - '0');
+      } else if ((Ch >= 'a') && (Ch <= 'f')) {
+        Digit = (UINT64)(Ch - 'a' + 10);
+      } else if ((Ch >= 'A') && (Ch <= 'F')) {
+        Digit = (UINT64)(Ch - 'A' + 10);
+      } else {
+        return FALSE;
+      }
+      if (Val > ((MAX_UINT64 - Digit) >> 4)) {
+        return FALSE;
+      }
+      Val = (Val << 4) | Digit;
+    } else {
+      if ((Ch >= '0') && (Ch <= '9')) {
+        Digit = (UINT64)(Ch - '0');
+      } else {
+        return FALSE;
+      }
+      if (Val > ((MAX_UINT64 - Digit) / 10)) {
+        return FALSE;
+      }
+      Val = (Val * 10) + Digit;
+    }
+  }
+
+  *OutVal = Val;
+  return TRUE;
+}
+
+STATIC VOID
+CmdFetch (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  EFI_STATUS Status;
+  EFI_USB_DEVICE_PROTOCOL *UsbProto;
+  EFI_BLOCK_IO_PROTOCOL *BlockIo = NULL;
+  EFI_HANDLE *Handle = NULL;
+  CHAR8 CmdBuf[MAX_FASTBOOT_COMMAND_SIZE + 1];
+  CHAR8 *PartStr;
+  CHAR8 *OffsetStr = NULL;
+  CHAR8 *SizeStr = NULL;
+  CHAR8 *Colon;
+  CHAR16 PartitionName[MAX_GPT_NAME_SIZE];
+  CHAR16 SlotSuffix[MAX_SLOT_SUFFIX_SZ];
+  UINT64 PartitionSize;
+  UINT64 Offset = 0;
+  UINT64 FetchSize = 0;
+  UINT64 Remaining;
+  UINT64 CurOffset;
+  UINT64 MaxChunk;
+  UINT32 BlockSize;
+  UINT8 *TxBuf;
+  BOOLEAN Disconnected = FALSE;
+
+  if (!IsDangerousCmdAllowed ()) {
+    FastbootFail ("Fetch is not allowed in Lock State");
+    return;
+  }
+
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    FastbootFail ("Invalid fetch arguments");
+    return;
+  }
+
+  if (AsciiStrLen (Arg) >= sizeof (CmdBuf)) {
+    FastbootFail ("Fetch command too long");
+    return;
+  }
+
+  AsciiStrCpyS (CmdBuf, sizeof (CmdBuf), Arg);
+  PartStr = CmdBuf;
+
+  Colon = AsciiStrStr (PartStr, ":");
+  if (Colon != NULL) {
+    *Colon = '\0';
+    OffsetStr = Colon + 1;
+    Colon = AsciiStrStr (OffsetStr, ":");
+    if (Colon != NULL) {
+      *Colon = '\0';
+      SizeStr = Colon + 1;
+      if (AsciiStrStr (SizeStr, ":") != NULL) {
+        FastbootFail ("Too many fetch arguments");
+        return;
+      }
+    }
+  }
+
+  if (PartStr[0] == '\0') {
+    FastbootFail ("Empty partition name");
+    return;
+  }
+
+  if (AsciiStrLen (PartStr) >= ARRAY_SIZE (PartitionName)) {
+    FastbootFail ("Invalid partition name");
+    return;
+  }
+
+  AsciiStrToUnicodeStrS (PartStr, PartitionName, ARRAY_SIZE (PartitionName));
+
+  Status = PartitionGetInfo (PartitionName, &BlockIo, &Handle);
+  if (EFI_ERROR (Status) && PartitionHasMultiSlot ((CONST CHAR16 *)L"boot")) {
+    GetPartitionHasSlot (PartitionName, ARRAY_SIZE (PartitionName), SlotSuffix,
+                         MAX_SLOT_SUFFIX_SZ);
+    Status = PartitionGetInfo (PartitionName, &BlockIo, &Handle);
+  }
+
+  if (EFI_ERROR (Status) || (BlockIo == NULL) || (BlockIo->Media == NULL)) {
+    FastbootFail ("Partition not found");
+    return;
+  }
+
+  PartitionSize = GetPartitionSize (BlockIo);
+  BlockSize = BlockIo->Media->BlockSize;
+  if ((PartitionSize == 0) || (BlockSize == 0)) {
+    FastbootFail ("Invalid partition geometry");
+    return;
+  }
+
+  if ((OffsetStr != NULL) && (OffsetStr[0] != '\0')) {
+    if (!ParseFastbootUint64 (OffsetStr, &Offset)) {
+      FastbootFail ("Invalid fetch offset");
+      return;
+    }
+  }
+
+  if (Offset >= PartitionSize) {
+    FastbootFail ("Fetch offset out of partition bounds");
+    return;
+  }
+
+  if ((SizeStr != NULL) && (SizeStr[0] != '\0')) {
+    if (!ParseFastbootUint64 (SizeStr, &FetchSize)) {
+      FastbootFail ("Invalid fetch size");
+      return;
+    }
+  } else {
+    FetchSize = PartitionSize - Offset;
+  }
+
+  if (FetchSize == 0) {
+    FastbootFail ("Invalid fetch size");
+    return;
+  }
+
+  if (FetchSize > (UINT64)MAX_FETCH_SIZE) {
+    FastbootFail ("Fetch size exceeds max-fetch-size");
+    return;
+  }
+
+  if (FetchSize > (PartitionSize - Offset)) {
+    FastbootFail ("Fetch range exceeds partition size");
+    return;
+  }
+
+  UsbProto = GetFastbootDeviceData ()->UsbDeviceProtocol;
+  TxBuf = (UINT8 *)GetFastbootDeviceData ()->gTxBuffer;
+  if ((UsbProto == NULL) || (TxBuf == NULL)) {
+    FastbootFail ("USB TX buffer unavailable");
+    return;
+  }
+
+  if (BlockSize > (UINT32)FASTBOOT_FETCH_IO_CHUNK_SIZE) {
+    MaxChunk = BlockSize;
+  } else {
+    MaxChunk = ((UINT64)FASTBOOT_FETCH_IO_CHUNK_SIZE / BlockSize) * BlockSize;
+  }
+  if ((MaxChunk + (2ULL * BlockSize)) > (UINT64)USB_BUFFER_SIZE) {
+    MaxChunk = (((UINT64)USB_BUFFER_SIZE - (2ULL * BlockSize)) / BlockSize) *
+               BlockSize;
+  }
+  if (MaxChunk == 0) {
+    FastbootFail ("Unsupported storage block size");
+    return;
+  }
+
+  AsciiSPrint ((CHAR8 *)TxBuf, FASTBOOT_RSP_BUF_SIZE, "DATA%08x",
+               (UINT32)FetchSize);
+  Status = UsbProto->Send (ENDPOINT_OUT, 12, TxBuf);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to send DATA header");
+    return;
+  }
+
+  Status = WaitForTxComplete (12, &Disconnected);
+  if (EFI_ERROR (Status)) {
+    if (!Disconnected) {
+      UsbProto->Send (ENDPOINT_IN, GetXfrSize (),
+                      GetFastbootDeviceData ()->gRxBuffer);
+    }
+    return;
+  }
+
+  Remaining = FetchSize;
+  CurOffset = Offset;
+  while (Remaining > 0) {
+    UINT64 ChunkLen = (Remaining > MaxChunk) ? MaxChunk : Remaining;
+    EFI_LBA StartLba = CurOffset / BlockSize;
+    UINTN IntraOff = (UINTN)(CurOffset % BlockSize);
+    UINTN ReadBytes = ALIGN_VALUE (IntraOff + (UINTN)ChunkLen, BlockSize);
+
+    Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId, StartLba,
+                                  ReadBytes, TxBuf);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR,
+              "CmdFetch: ReadBlocks failed at offset 0x%lx len 0x%x: %r\n",
+              CurOffset, (UINT32)ReadBytes, Status));
+      FastbootFail ("Failed to read partition");
+      return;
+    }
+
+    if (IntraOff != 0) {
+      gBS->CopyMem (TxBuf, TxBuf + IntraOff, (UINTN)ChunkLen);
+    }
+
+    Status = UsbProto->Send (ENDPOINT_OUT, (UINTN)ChunkLen, TxBuf);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "CmdFetch: USB Send failed: %r\n", Status));
+      UsbProto->Send (ENDPOINT_IN, GetXfrSize (),
+                      GetFastbootDeviceData ()->gRxBuffer);
+      return;
+    }
+
+    Status = WaitForTxComplete ((UINTN)ChunkLen, &Disconnected);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR, "CmdFetch: WaitForTxComplete failed: %r\n", Status));
+      if (!Disconnected) {
+        UsbProto->Send (ENDPOINT_IN, GetXfrSize (),
+                        GetFastbootDeviceData ()->gRxBuffer);
+      }
+      return;
+    }
+
+    CurOffset += ChunkLen;
+    Remaining -= ChunkLen;
+  }
+
+  FastbootOkay ("");
+}
+
+STATIC VOID
+CmdOemAllowDangerousCommands (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8 ArgBuf[64];
+  CHAR8 *Ptr;
+  UINTN Len;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    FastbootOkay (mAllowDangerousCommands ? "allow-dangerous-commands: 1"
+                                          : "allow-dangerous-commands: 0");
+    return;
+  }
+
+  if (AsciiStrLen (Arg) >= sizeof (ArgBuf)) {
+    FastbootFail ("Usage: fastboot oem allow-dangerous-commands <0|1>");
+    return;
+  }
+
+  AsciiStrCpyS (ArgBuf, sizeof (ArgBuf), Arg);
+  Ptr = ArgBuf;
+  while (*Ptr == ' ') {
+    Ptr++;
+  }
+  Len = AsciiStrLen (Ptr);
+  while ((Len > 0) &&
+         ((Ptr[Len - 1] == ' ') || (Ptr[Len - 1] == '\r') ||
+          (Ptr[Len - 1] == '\n') || (Ptr[Len - 1] == '\t'))) {
+    Ptr[--Len] = '\0';
+  }
+
+  if (*Ptr == '\0') {
+    FastbootOkay (mAllowDangerousCommands ? "allow-dangerous-commands: 1"
+                                          : "allow-dangerous-commands: 0");
+    return;
+  }
+
+  if (!AsciiStrCmp (Ptr, "1")) {
+    mAllowDangerousCommands = TRUE;
+    AsciiStrnCpyS (AllowDangerousCmdsStr, sizeof (AllowDangerousCmdsStr), "yes",
+                   3);
+    FastbootOkay ("allow-dangerous-commands: 1 (volatile)");
+  } else if (!AsciiStrCmp (Ptr, "0")) {
+    mAllowDangerousCommands = FALSE;
+    AsciiStrnCpyS (AllowDangerousCmdsStr, sizeof (AllowDangerousCmdsStr), "no",
+                   2);
+    FastbootOkay ("allow-dangerous-commands: 0");
+  } else {
+    FastbootFail ("Usage: fastboot oem allow-dangerous-commands <0|1>");
+  }
+}
 
 STATIC VOID
 CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
@@ -3302,6 +3691,10 @@ CmdOemDevinfo (CONST CHAR8 *arg, VOID *data, UINT32 sz)
                IsChargingScreenEnable () ? "true" : "false");
   FastbootInfo (DeviceInfo);
   WaitForTransferComplete ();
+  AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Allow dangerous commands: %a",
+               mAllowDangerousCommands ? "true" : "false");
+  FastbootInfo (DeviceInfo);
+  WaitForTransferComplete ();
   FastbootOkay ("");
 }
 
@@ -3592,15 +3985,25 @@ PublishGetVarPartitionInfo (
     if (PartitionNameUniCode[0] == '\0') {
       continue;
     }
-    UnicodeStrToAsciiStrS (PtnEntries[PtnLoopCount].PartEntry.PartitionName,
-                          (CHAR8 *)PublishedPartInfo[PtnLoopCount].part_name, MAX_GPT_NAME_SIZE);
+    Status = UnicodeStrToAsciiStrS (
+        PtnEntries[PtnLoopCount].PartEntry.PartitionName,
+        (CHAR8 *)PublishedPartInfo[PtnLoopCount].part_name,
+        sizeof (PublishedPartInfo[PtnLoopCount].part_name));
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_VERBOSE,
+              "Skipping static var publish for long partition name: %s\n",
+              PartitionNameUniCode));
+      continue;
+    }
 
     /* Fill partition size variable and response string */
     AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_size_str,
-                      MAX_GET_VAR_NAME_SIZE, "partition-size:",
+                      sizeof (PublishedPartInfo[PtnLoopCount].getvar_size_str),
+                      "partition-size:",
                       AsciiStrLen ("partition-size:"));
-    Status = AsciiStrnCatS (PublishedPartInfo[PtnLoopCount].getvar_size_str,
-                            MAX_GET_VAR_NAME_SIZE,
+    Status = AsciiStrnCatS (
+                            PublishedPartInfo[PtnLoopCount].getvar_size_str,
+                            sizeof (PublishedPartInfo[PtnLoopCount].getvar_size_str),
                             PublishedPartInfo[PtnLoopCount].part_name,
                             AsciiStrLen (
                               PublishedPartInfo[PtnLoopCount].part_name));
@@ -3615,10 +4018,12 @@ PublishGetVarPartitionInfo (
 
     /* Fill partition type variable and response string */
     AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
-                    MAX_GET_VAR_NAME_SIZE, "partition-type:",
+                    sizeof (PublishedPartInfo[PtnLoopCount].getvar_type_str),
+                    "partition-type:",
                     AsciiStrLen ("partition-type:"));
-    Status = AsciiStrnCatS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
-                              MAX_GET_VAR_NAME_SIZE,
+    Status = AsciiStrnCatS (
+                              PublishedPartInfo[PtnLoopCount].getvar_type_str,
+                              sizeof (PublishedPartInfo[PtnLoopCount].getvar_type_str),
                               PublishedPartInfo[PtnLoopCount].part_name,
                               AsciiStrLen (
                                 PublishedPartInfo[PtnLoopCount].part_name));
@@ -3751,6 +4156,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem select-display-panel", CmdOemSelectDisplayPanel},
       {"oem device-info", CmdOemDevinfo},
       {"oem reboot-post-abl", CmdOemRebootPostAbl},
+      {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
       {"continue", CmdContinue},
       {"reboot", CmdReboot},
 #ifdef DYNAMIC_PARTITION_SUPPORT
@@ -3763,6 +4169,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"reboot-bootloader", CmdRebootBootloader},
       {"getvar:", CmdGetVar},
       {"download:", CmdDownload},
+      {"fetch:", CmdFetch},
       {"oem display-cmdline", CmdOemDisplayCommandLine},
   };
 
@@ -3777,6 +4184,10 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   AsciiSPrint (MaxDownloadSizeStr,
                   sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
   FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
+  AsciiSPrint (MaxFetchSizeStr,
+                  sizeof (MaxFetchSizeStr), "0x%lx", (UINT64)MAX_FETCH_SIZE);
+  FastbootPublishVar ("max-fetch-size", MaxFetchSizeStr);
+  FastbootPublishVar ("allow-dangerous-commands", AllowDangerousCmdsStr);
   FastbootPublishVar ("is-userspace", "no");
 
   if (!EFI_ERROR (BoardReadLenovoUnlockSn (StrBlUnlockSn1,
@@ -3922,4 +4333,10 @@ VOID *FastbootDloadBuffer (VOID)
 ANDROID_FASTBOOT_STATE FastbootCurrentState (VOID)
 {
   return mState;
+}
+
+VOID FastbootResetState (VOID)
+{
+  mState = ExpectCmdState;
+  mBytesReceivedSoFar = 0;
 }

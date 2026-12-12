@@ -524,9 +524,20 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         assert b"Failed to load/authenticate boot image: %r" in ll_pe, (
             f"{img_path.name}: LinuxLoader missing CmdBoot handler string"
         )
-        assert b"Fastboot boot command is not available in locked device" not in ll_pe, (
-            f"{img_path.name}: LinuxLoader CmdBoot still blocks on IsUnlocked()"
+        assert b"Fastboot boot command is not available in locked device" in ll_pe, (
+            f"{img_path.name}: LinuxLoader CmdBoot missing restored lock check string"
         )
+        for s in [
+            b"fetch:\x00",
+            b"max-fetch-size\x00",
+            b"oem allow-dangerous-commands\x00",
+            b"allow-dangerous-commands\x00",
+            b"Fetch is not allowed in Lock State\x00",
+            b"allow-dangerous-commands: 1 (volatile)\x00",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing fetch/dangerous-cmd string {s!r}"
+            )
 
         logfs_guid_bytes = uuid.UUID("BC0330EB-3410-4951-A617-03898DBE3372").bytes_le
         assert logfs_guid_bytes in ll_pe, (
