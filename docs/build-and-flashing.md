@@ -8,6 +8,8 @@
 
 ```text
 .
+├── .github/workflows/
+│   └── build.yml         # GitHub Actions Ubuntu 24.04 + LLVM-14 自动构建与 Draft Release 工作流
 ├── docs/                 # 分类技术文档
 ├── src_overlay/          # 覆盖至 mu_aloha_platforms 的平台配置、源码修改、补丁与 TB522 DXE
 │   ├── Platforms/
@@ -18,7 +20,8 @@
 │   ├── build_cfg/
 │   └── patches/          # 自动导出的 QcomModulePkg git diff 补丁
 ├── scripts/
-│   ├── setup_wsl_env.sh          # WSL2 Ubuntu 22.04 编译环境与 mu_aloha_platforms 初始化
+│   ├── setup_wsl_env.sh          # 初始化并校验锁定上游提交、NuGet 与 Python 3.11 依赖
+│   ├── requirements.lock.txt     # 锁定的 Python 3.11 依赖版本清单
 │   ├── build_pakala.sh           # 一键同步 src_overlay、编译预初始化程序、BootShim 与 V4 镜像
 │   ├── no_avb_preinit.c          # 独立 AArch64 预初始化助手（用于 NO_AVB 场景二阶段 fstab 绑定）
 │   ├── verify_rebuilt_images.py  # 自动化校验 BootShim、MemoryMap、BDS、全部 DXE 二进制补丁
@@ -89,3 +92,11 @@ fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img
 ```powershell
 fastboot flash boot <stock_boot.img>
 ```
+
+## 4. GitHub Actions 自动构建与 Draft Release
+
+仓库在 `.github/workflows/build.yml` 提供了基于 `ubuntu-24.04` 的自动构建工作流：
+
+- 工具链与版本锁定：显式安装 Ubuntu 24.04 官方源中的 LLVM-14（`clang-14`、`lld-14`、`llvm-14`）与 Python 3.11，并通过 `setup_wsl_env.sh` 与 `build_pakala.sh` 锁定 `mu_aloha_platforms` 提交、`clo_abl_edk2` 标签与提交、NuGet CLI 版本及 SHA-256，以及 `scripts/requirements.lock.txt` 中的全部 Python 依赖。
+- 触发与校验：在 `main` 分支的 `src_overlay/**`、`scripts/**`、`.github/workflows/build.yml` 发生 push 或 pull request 时自动执行全量干净构建与 `scripts/verify_rebuilt_images.py` 校验，也可通过 `workflow_dispatch` 手动触发并指定是否生成 Draft Release 及自定义 Tag 名称。
+- 自动 Tag 与 Draft Release：`main` 分支 push 或手动开启发布选项时，构建与校验全部通过后自动创建带注释 Git Tag（默认格式 `vYYYY.MM.DD-<short_sha>`）并发布包含 `uefi_tb522_nosb_v4.img`、`SM8750_EFI_TB522_NOSB.fd`、`tb522_sm8750_mojito.dtb`、`verification_report.json` 与 `SHA256SUMS.txt` 的 Draft Release（需确保仓库 Settings -> Actions -> General 中允许工作流创建 Tag 与 Release）。

@@ -8,25 +8,65 @@ MU_DIR="${WORK_DIR}/mu_aloha_platforms"
 OUT_DIR="${REPO_WIN}/output"
 LOG_DIR="${REPO_WIN}/scripts"
 CLEAN_BUILD="${CLEAN_BUILD:-1}"
+MU_ALOHA_COMMIT="${MU_ALOHA_COMMIT:-14ef986c8dd29dd82ef3067a1ebaa9cdd02450c1}"
+CLO_ABL_REPO="${CLO_ABL_REPO:-https://git.codelinaro.org/clo/la/abl/tianocore/edk2.git}"
 CLO_ABL_TAG="${CLO_ABL_TAG:-KERNEL.PLATFORM.4.0.r1-15000-kernel.0}"
+CLO_ABL_COMMIT="${CLO_ABL_COMMIT:-c63d5920b04d93c182adeb764d8befa796406ae6}"
 CLO_DIR="${WORK_DIR}/clo_abl_edk2"
 
 mkdir -p "${WORK_DIR}/.nuget/packages" "${OUT_DIR}"
 export TMPDIR="${TMPDIR:-/tmp}"
 export NUGET_PACKAGES="${WORK_DIR}/.nuget/packages"
-export PATH="${WORK_DIR}/bin:${PATH}"
-export CLANG_BIN="/usr/lib/llvm-14/bin/"
-export CLANGPDB_BIN="/usr/lib/llvm-14/bin/"
+export CLANG_BIN="${CLANG_BIN:-/usr/lib/llvm-14/bin/}"
+export CLANGPDB_BIN="${CLANGPDB_BIN:-${CLANG_BIN}}"
+export PATH="${CLANG_BIN%/}:${WORK_DIR}/bin:${PATH}"
+
+for tool in clang lld-link llvm-objcopy; do
+    if [ ! -x "${CLANG_BIN%/}/${tool}" ]; then
+        echo "ERROR: Required LLVM tool missing or not executable: ${CLANG_BIN%/}/${tool}" >&2
+        exit 1
+    fi
+done
+echo "Using LLVM toolchain: $("${CLANG_BIN%/}/clang" --version | head -n 1)"
 
 # Ensure venv is active
 # shellcheck disable=SC1091
 source "${WORK_DIR}/venv/bin/activate"
 
-if [ ! -d "${CLO_DIR}/QcomModulePkg" ]; then
+retry_cmd() {
+    local attempt=1
+    local max_attempts=3
+    while true; do
+        if "$@"; then
+            return 0
+        fi
+        if [ "${attempt}" -ge "${max_attempts}" ]; then
+            echo "ERROR: command failed after ${max_attempts} attempts: $*" >&2
+            return 1
+        fi
+        echo "WARN: attempt ${attempt}/${max_attempts} failed; retrying in 10s..." >&2
+        attempt=$((attempt + 1))
+        sleep 10
+    done
+}
+
+ACTUAL_MU_COMMIT="$(git -C "${MU_DIR}" rev-parse HEAD)"
+if [ "${ACTUAL_MU_COMMIT}" != "${MU_ALOHA_COMMIT}" ]; then
+    echo "ERROR: ${MU_DIR} HEAD (${ACTUAL_MU_COMMIT}) != pinned (${MU_ALOHA_COMMIT})" >&2
+    exit 1
+fi
+
+if [ ! -d "${CLO_DIR}/QcomModulePkg" ] || \
+   [ "$(git -C "${CLO_DIR}" rev-parse HEAD 2>/dev/null || true)" != "${CLO_ABL_COMMIT}" ]; then
     echo "[0/6] Cloning CLO ABL baseline (${CLO_ABL_TAG}) into ${CLO_DIR}..."
     rm -rf "${CLO_DIR}"
-    GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "${CLO_ABL_TAG}" \
-        https://git.codelinaro.org/clo/la/abl/tianocore/edk2.git "${CLO_DIR}"
+    retry_cmd env GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "${CLO_ABL_TAG}" \
+        "${CLO_ABL_REPO}" "${CLO_DIR}"
+fi
+ACTUAL_CLO_COMMIT="$(git -C "${CLO_DIR}" rev-parse HEAD)"
+if [ "${ACTUAL_CLO_COMMIT}" != "${CLO_ABL_COMMIT}" ]; then
+    echo "ERROR: ${CLO_DIR} HEAD (${ACTUAL_CLO_COMMIT}) != pinned (${CLO_ABL_COMMIT})" >&2
+    exit 1
 fi
 
 cd "${MU_DIR}"
