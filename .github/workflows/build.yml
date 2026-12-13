@@ -133,7 +133,9 @@ jobs:
         run: |
           rm -rf release_artifacts
           mkdir -p release_artifacts
-          cp -f output/uefi_tb522_nosb_v4.img release_artifacts/
+          BUILD_YYYYMMDD="$(date -u '+%Y%m%d')"
+          IMG_NAME="PABL-FB_TB522_${BUILD_YYYYMMDD}.img"
+          cp -f output/uefi_tb522_nosb_v4.img "release_artifacts/${IMG_NAME}"
           cp -f output/SM8750_EFI_TB522_NOSB.fd release_artifacts/
           cp -f output/verification_report.json release_artifacts/
           if [ -f output/tb522_sm8750_mojito.dtb ]; then
@@ -142,6 +144,7 @@ jobs:
           (cd release_artifacts && sha256sum * > ../SHA256SUMS.txt)
           mv -f SHA256SUMS.txt release_artifacts/SHA256SUMS.txt
           {
+            echo "IMG_NAME=\"${IMG_NAME}\""
             echo "LLVM_VERSION=\"$(/usr/lib/llvm-14/bin/clang --version | head -n 1)\""
             echo "GCC_VERSION=\"$(aarch64-linux-gnu-gcc --version | head -n 1)\""
             echo "BUILD_DATE_UTC=\"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\""
@@ -248,7 +251,7 @@ jobs:
             echo ""
             echo "### Flashing Notes"
             echo "- Always back up stock \`boot\` before flashing."
-            echo "- Flash \`uefi_tb522_nosb_v4.img\` via \`fastbootd\` (\`fastboot flash boot\`) or \`fastboot flash pabl_fb\` when updating an existing trailing-kernel layout."
+            echo "- Flash \`${IMG_NAME}\` via \`fastbootd\` (\`fastboot flash boot\`) or \`fastboot flash pabl_fb\` when updating an existing trailing-kernel layout."
           } > release_notes.md
 
           gh release create "${TAG}" \
