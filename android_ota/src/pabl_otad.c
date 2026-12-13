@@ -1213,6 +1213,44 @@ static int toggle_force_ro_if_exists(const char *part_dev, int new_val, int *had
     return 0;
 }
 
+static void prepare_block_rw(const char *part_dev, int *out_had_fro, int *out_old_fro, int *out_old_blkro)
+{
+    *out_had_fro = 0;
+    *out_old_fro = 0;
+    *out_old_blkro = 0;
+    (void)toggle_force_ro_if_exists(part_dev, 0, out_had_fro, out_old_fro);
+
+    int rfd = open(part_dev, O_RDONLY | O_CLOEXEC);
+    if (rfd >= 0) {
+        int cur_ro = 0;
+        if (ioctl(rfd, BLKROGET, &cur_ro) == 0 && cur_ro != 0) {
+            *out_old_blkro = cur_ro;
+            int zero = 0;
+            if (ioctl(rfd, BLKROSET, &zero) == 0) {
+                log_msg("INFO", "Cleared BLKROSET on %s (was %d)", part_dev, cur_ro);
+            } else {
+                log_msg("WARN", "BLKROSET(0) failed on %s: %s", part_dev, strerror(errno));
+            }
+        }
+        close(rfd);
+    }
+}
+
+static void restore_block_ro(const char *part_dev, int had_fro, int old_fro, int old_blkro)
+{
+    if (old_blkro != 0) {
+        int rfd = open(part_dev, O_RDONLY | O_CLOEXEC);
+        if (rfd >= 0) {
+            (void)ioctl(rfd, BLKROSET, &old_blkro);
+            close(rfd);
+        }
+    }
+    if (had_fro && old_fro != 0) {
+        int dummy_h = 0, dummy_o = 0;
+        (void)toggle_force_ro_if_exists(part_dev, old_fro, &dummy_h, &dummy_o);
+    }
+}
+
 static int atomic_backup_partition(const char *part_dev, const char *dst_path, char *err, size_t err_sz)
 {
     int sfd = open(part_dev, O_RDONLY | O_CLOEXEC);
@@ -1282,12 +1320,12 @@ static int write_file_to_block_verified(const char *src_path, const char *part_d
         return -1;
     }
 
-    int had_fro = 0, old_fro = 0;
-    (void)toggle_force_ro_if_exists(part_dev, 0, &had_fro, &old_fro);
+    int had_fro = 0, old_fro = 0, old_blkro = 0;
+    prepare_block_rw(part_dev, &had_fro, &old_fro, &old_blkro);
 
     int dfd = open(part_dev, O_RDWR | O_CLOEXEC);
     if (dfd < 0) {
-        if (had_fro && old_fro != 0) (void)toggle_force_ro_if_exists(part_dev, old_fro, &had_fro, &old_fro);
+        restore_block_ro(part_dev, had_fro, old_fro, old_blkro);
         close(sfd);
         snprintf(err, err_sz, "open block %s rw failed: %s", part_dev, strerror(errno));
         return -1;
@@ -1296,7 +1334,7 @@ static int write_file_to_block_verified(const char *src_path, const char *part_d
     if (get_fd_byte_size(dfd, &dst_sz) != 0 || src_sz != dst_sz) {
         close(dfd);
         close(sfd);
-        if (had_fro && old_fro != 0) (void)toggle_force_ro_if_exists(part_dev, old_fro, &had_fro, &old_fro);
+        restore_block_ro(part_dev, had_fro, old_fro, old_blkro);
         snprintf(err, err_sz, "size mismatch writing %s (%llu) -> %s (%llu)",
                  src_path, (unsigned long long)src_sz, part_dev, (unsigned long long)dst_sz);
         return -1;
@@ -1317,7 +1355,7 @@ static int write_file_to_block_verified(const char *src_path, const char *part_d
         snprintf(err, err_sz, "write failed on %s: %s", part_dev, strerror(errno));
     }
     close(dfd);
-    if (had_fro && old_fro != 0) (void)toggle_force_ro_if_exists(part_dev, old_fro, &had_fro, &old_fro);
+    restore_block_ro(part_dev, had_fro, old_fro, old_blkro);
     return rc;
 }
 
@@ -1455,8 +1493,11 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
 
     /* 3. Flush modified GPT holes to /dev/block/sde */
     {
+        int sde_had_fro = 0, sde_old_fro = 0, sde_old_blkro = 0;
+        prepare_block_rw(PABL_LUN4_DEV, &sde_had_fro, &sde_old_fro, &sde_old_blkro);
         int sde_fd = open(PABL_LUN4_DEV, O_RDWR | O_CLOEXEC);
         if (sde_fd < 0) {
+            restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
             free(front_buf);
             snprintf(err, err_sz, "open %s rw failed: %s", PABL_LUN4_DEV, strerror(errno));
             goto fail;
@@ -1475,6 +1516,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
             int bfd = open(sl->backing_path, O_RDONLY | O_CLOEXEC);
             if (bfd < 0) {
                 close(sde_fd);
+                restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
                 free(front_buf);
                 snprintf(err, err_sz, "open hole backing %s failed", sl->backing_path);
                 goto fail;
@@ -1483,6 +1525,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
             if (pabl_sha256_fd(bfd, 0, byte_len, cur_sha) != 0) {
                 close(bfd);
                 close(sde_fd);
+                restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
                 free(front_buf);
                 snprintf(err, err_sz, "hash hole %s failed", h->name);
                 goto fail;
@@ -1492,6 +1535,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
                     fsync(sde_fd) != 0) {
                     close(bfd);
                     close(sde_fd);
+                    restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
                     free(front_buf);
                     snprintf(err, err_sz, "flush hole %s -> sde LBA %llu failed",
                              h->name, (unsigned long long)h->first_lba);
@@ -1503,6 +1547,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
                     memcmp(rb_sha, cur_sha, 32) != 0) {
                     close(bfd);
                     close(sde_fd);
+                    restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
                     free(front_buf);
                     snprintf(err, err_sz, "readback verify failed on GPT hole %s", h->name);
                     goto fail;
@@ -1514,6 +1559,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
             close(bfd);
         }
         close(sde_fd);
+        restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
     }
 
     /* 4. Archive pure stock target pinned partitions (abl, xbl) before overwriting */
@@ -1539,6 +1585,9 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
             goto fail;
         }
 
+        int boot_had_fro = 0, boot_old_fro = 0, boot_old_blkro = 0;
+        prepare_block_rw(tgt_boot_dev, &boot_had_fro, &boot_old_fro, &boot_old_blkro);
+
         int sfd = open(stage_boot, O_RDONLY | O_CLOEXEC);
         int tfd = open(tgt_boot_dev, O_RDWR | O_CLOEXEC);
         uint8_t recon_sha[32];
@@ -1552,6 +1601,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
             snprintf(err, err_sz, "open stage/target boot failed: %s", strerror(errno));
         }
         if (tfd >= 0) close(tfd);
+        restore_block_ro(tgt_boot_dev, boot_had_fro, boot_old_fro, boot_old_blkro);
         if (sfd >= 0) close(sfd);
         unlink(stage_boot);
         {

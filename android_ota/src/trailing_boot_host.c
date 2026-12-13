@@ -52,7 +52,8 @@ static int pread_full(int fd, void *buf, size_t len, uint64_t off)
     uint8_t *p = (uint8_t *)buf;
     size_t done = 0;
     while (done < len) {
-        ssize_t n = pread(fd, p + done, len - done, (off_t)(off + done));
+        size_t chunk = (len - done > 65536U) ? 65536U : (len - done);
+        ssize_t n = pread(fd, p + done, chunk, (off_t)(off + done));
         if (n < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -71,7 +72,8 @@ static int pwrite_full(int fd, const void *buf, size_t len, uint64_t off)
     const uint8_t *p = (const uint8_t *)buf;
     size_t done = 0;
     while (done < len) {
-        ssize_t n = pwrite(fd, p + done, len - done, (off_t)(off + done));
+        size_t chunk = (len - done > 65536U) ? 65536U : (len - done);
+        ssize_t n = pwrite(fd, p + done, chunk, (off_t)(off + done));
         if (n < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -615,7 +617,7 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
     /* 1. Write front PABL-FB padded to 4K + 4K boundary clear if room remains */
     uint64_t full_front = (front_pure_end / PABL_SECTOR_SIZE) * PABL_SECTOR_SIZE;
     if (full_front > 0 && pwrite_full(target_fd, front_buf, (size_t)full_front, 0) != 0) {
-        snprintf(err, err_sz, "failed writing front PABL-FB");
+        snprintf(err, err_sz, "failed writing front PABL-FB: %s", strerror(errno));
         return -1;
     }
     uint8_t zblk[PABL_SECTOR_SIZE];
@@ -623,14 +625,14 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
         memset(zblk, 0, sizeof(zblk));
         memcpy(zblk, front_buf + full_front, (size_t)(front_pure_end - full_front));
         if (pwrite_full(target_fd, zblk, sizeof(zblk), full_front) != 0) {
-            snprintf(err, err_sz, "failed writing front PABL-FB tail");
+            snprintf(err, err_sz, "failed writing front PABL-FB tail: %s", strerror(errno));
             return -1;
         }
     }
     if (front_aligned + PABL_SECTOR_SIZE <= PABL_BOOT_META_OFFSET) {
         memset(zblk, 0, sizeof(zblk));
         if (pwrite_full(target_fd, zblk, sizeof(zblk), front_aligned) != 0) {
-            snprintf(err, err_sz, "failed clearing front boundary block");
+            snprintf(err, err_sz, "failed clearing front boundary block: %s", strerror(errno));
             return -1;
         }
     }
@@ -644,12 +646,12 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
     while (pos < full_base) {
         size_t chunk = ((full_base - pos) > sizeof(buf)) ? sizeof(buf) : (size_t)(full_base - pos);
         if (pread_full(stock_fd, buf, chunk, pos) != 0) {
-            snprintf(err, err_sz, "failed reading stock boot body");
+            snprintf(err, err_sz, "failed reading stock boot body: %s", strerror(errno));
             return -1;
         }
         payload_crc = pabl_crc32_update(payload_crc, buf, chunk);
         if (pwrite_full(target_fd, buf, chunk, PABL_BOOT_PAYLOAD_OFFSET + pos) != 0) {
-            snprintf(err, err_sz, "failed writing trailing boot body");
+            snprintf(err, err_sz, "failed writing trailing boot body: %s", strerror(errno));
             return -1;
         }
         pos += chunk;
@@ -677,8 +679,9 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
 
     if (pwrite_full(target_fd, trailer, (size_t)aligned_trailer,
                     PABL_BOOT_PAYLOAD_OFFSET + full_base) != 0) {
+        int saved_errno = errno;
         free(trailer);
-        snprintf(err, err_sz, "failed writing trailing tail+AVB");
+        snprintf(err, err_sz, "failed writing trailing tail+AVB: %s", strerror(saved_errno));
         return -1;
     }
     free(trailer);
@@ -688,14 +691,14 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
     if (PABL_BOOT_PAYLOAD_OFFSET + aligned_stored + PABL_SECTOR_SIZE <= target_sz) {
         if (pwrite_full(target_fd, zblk, sizeof(zblk),
                         PABL_BOOT_PAYLOAD_OFFSET + aligned_stored) != 0) {
-            snprintf(err, err_sz, "failed clearing post-payload block");
+            snprintf(err, err_sz, "failed clearing post-payload block: %s", strerror(errno));
             return -1;
         }
     }
     if (target_sz >= PABL_SECTOR_SIZE &&
         (target_sz - PABL_SECTOR_SIZE) > (PABL_BOOT_PAYLOAD_OFFSET + aligned_stored)) {
         if (pwrite_full(target_fd, zblk, sizeof(zblk), target_sz - PABL_SECTOR_SIZE) != 0) {
-            snprintf(err, err_sz, "failed clearing target partition tail");
+            snprintf(err, err_sz, "failed clearing target partition tail: %s", strerror(errno));
             return -1;
         }
     }
@@ -720,7 +723,7 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
     memcpy(zblk, &meta, sizeof(meta));
     if (pwrite_full(target_fd, zblk, sizeof(zblk), PABL_BOOT_META_OFFSET) != 0 ||
         fsync(target_fd) != 0) {
-        snprintf(err, err_sz, "failed writing/syncing PABT metadata");
+        snprintf(err, err_sz, "failed writing/syncing PABT metadata: %s", strerror(errno));
         return -1;
     }
 
