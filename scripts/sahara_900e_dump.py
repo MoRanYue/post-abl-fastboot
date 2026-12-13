@@ -6,6 +6,7 @@ Dumps non-DDR crash/context regions plus targeted DDR diagnostic slices
 Display_Reserved, UEFI_FD) into ramdump_900e/.
 """
 
+import argparse
 import ctypes
 from ctypes import wintypes
 import json
@@ -196,9 +197,62 @@ def parse_memory_table(raw: bytes, is64: bool) -> list[dict]:
     return entries
 
 
+def decode_mu_ringlog(rbuf: bytes, expected_magic: int, out_path: Path, label: str) -> None:
+    if len(rbuf) < 16:
+        return
+    magic, write_idx, total_written, capacity = struct.unpack_from("<IIII", rbuf, 0)
+    if magic == expected_magic and 0 < capacity <= len(rbuf) - 16:
+        payload = rbuf[16 : 16 + capacity]
+        if total_written <= capacity:
+            ordered = payload[:total_written]
+        else:
+            w = write_idx % capacity
+            ordered = payload[w:] + payload[:w]
+        txt = ordered.decode("utf-8", errors="replace")
+        out_path.write_text(txt, encoding="utf-8", newline="\n")
+        lines = txt.splitlines()
+        print(f"  Decoded {label} ({total_written} bytes written, {len(lines)} lines) -> {out_path.name}")
+        for tail_line in lines[-12:]:
+            print(f"    | {tail_line}")
+
+
+def decode_ramoops_buffer(slot: bytes, out_path: Path, label: str) -> None:
+    if len(slot) <= 12:
+        return
+    sig, start, size = struct.unpack_from("<III", slot, 0)
+    if sig != 0x43474244:  # PERSISTENT_RAM_SIG ('DBGC')
+        return
+    buf_cap = len(slot) - 12
+    data = slot[12:]
+    if size == 0:
+        return
+    if size >= buf_cap:
+        w = start % buf_cap
+        ordered = data[w:] + data[:w]
+    elif start == size:
+        ordered = data[:size]
+    else:
+        w = start % buf_cap
+        valid = min(size, buf_cap)
+        if w >= valid:
+            ordered = data[w - valid : w]
+        else:
+            ordered = data[buf_cap - (valid - w) :] + data[:w]
+    txt = ordered.decode("utf-8", errors="replace")
+    out_path.write_text(txt, encoding="utf-8", newline="\n")
+    lines = txt.splitlines()
+    print(f"  Decoded {label} (start={start}, size={size}, {len(lines)} lines) -> {out_path.name}")
+
+
 def main() -> None:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    ser = WinSerial(COM_PORT, timeout_ms=2500)
+    parser = argparse.ArgumentParser(description="Selective Qualcomm Sahara 64-bit Memory Debug dumper")
+    parser.add_argument("--port", default=COM_PORT, help=f"Serial device path (default: {COM_PORT})")
+    parser.add_argument("--out-dir", default=str(OUT_DIR), help=f"Output directory (default: {OUT_DIR})")
+    args = parser.parse_args()
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ser = WinSerial(args.port, timeout_ms=2500)
     try:
         try:
             cmd, pkt = read_sahara_packet(ser)
@@ -233,10 +287,10 @@ def main() -> None:
         print(f"Sahara Memory Debug: is64={is64} table_addr=0x{table_addr:x} table_len=0x{table_len:x}")
         ser.set_timeout(5000)
         table_raw = sahara_read_mem(ser, is64, table_addr, table_len, chunk_sz=table_len)
-        (OUT_DIR / "memory_table.bin").write_bytes(table_raw)
+        (out_dir / "memory_table.bin").write_bytes(table_raw)
 
         entries = parse_memory_table(table_raw, is64)
-        (OUT_DIR / "memory_table.json").write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+        (out_dir / "memory_table.json").write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8", newline="\n")
         print(f"Parsed {len(entries)} Sahara memory table entries.")
         for idx, e in enumerate(entries):
             print(f"  [{idx:02d}] {e['filename']:20s} desc={e['desc']:20s} base={e['mem_base_hex']} len={e['length_hex']}")
@@ -256,7 +310,7 @@ def main() -> None:
                 print(f"Skipping huge region {safe_fn} ({e['length_hex']})")
                 continue
             data = sahara_read_mem(ser, is64, base, length)
-            (OUT_DIR / safe_fn).write_bytes(data)
+            (out_dir / safe_fn).write_bytes(data)
             print(f"  Dumped {safe_fn} ({len(data)} bytes)")
 
         # 2. Dump targeted DDR diagnostic slices
@@ -271,6 +325,7 @@ def main() -> None:
             ("ddr_0xB81C0000_dbi_dump_head.bin", 0xB81C0000, 0x1000000),
             ("ddr_0xBD930000_dxe_heap_hobs.bin", 0xBD930000, 0x800000),
             ("ddr_0xD7C00000_dxe_heap_top_stack.bin", 0xD7C00000, 0x400000),
+            ("ddr_0xF3000000_kernel_log_rings.bin", 0xF3000000, 0x200000),
             ("ddr_0xFC800000_display_head.bin", 0xFC800000, 0x200000),
             ("ddr_0xFF300000_uefi_fd.bin", 0xFF300000, 0x400000),
         ]
@@ -286,27 +341,27 @@ def main() -> None:
                 print(f"  WARN: slice {fname} (0x{addr:x}+0x{sz:x}) not covered by memory table, skipping.")
                 continue
             data = sahara_read_mem(ser, is64, addr, sz)
-            (OUT_DIR / fname).write_bytes(data)
+            (out_dir / fname).write_bytes(data)
             print(f"  Dumped slice {fname} ({len(data)} bytes)")
 
-        ring_path = OUT_DIR / "ddr_0xA7ED9000_mu_ringlog.bin"
+        ring_path = out_dir / "ddr_0xA7ED9000_mu_ringlog.bin"
         if ring_path.exists():
-            rbuf = ring_path.read_bytes()
-            if len(rbuf) >= 16:
-                magic, write_idx, total_written, capacity = struct.unpack_from("<IIII", rbuf, 0)
-                if magic == 0x474C554D and 0 < capacity <= len(rbuf) - 16:
-                    payload = rbuf[16 : 16 + capacity]
-                    if total_written <= capacity:
-                        ordered = payload[:total_written]
-                    else:
-                        w = write_idx % capacity
-                        ordered = payload[w:] + payload[:w]
-                    txt = ordered.decode("utf-8", errors="replace")
-                    (OUT_DIR / "mu_ringlog.txt").write_text(txt, encoding="utf-8")
-                    lines = txt.splitlines()
-                    print(f"  Decoded Mu RingLog ({total_written} bytes written, {len(lines)} lines) -> mu_ringlog.txt")
-                    for tail_line in lines[-12:]:
-                        print(f"    | {tail_line}")
+            decode_mu_ringlog(ring_path.read_bytes(), 0x474C554D, out_dir / "mu_ringlog.txt", "Mu RingLog")
+
+        klog_path = out_dir / "ddr_0xF3000000_kernel_log_rings.bin"
+        if klog_path.exists():
+            kbuf = klog_path.read_bytes()
+            if len(kbuf) >= 0x120000:
+                decode_mu_ringlog(kbuf[0x100000:0x110000], 0x474C554D, out_dir / "live_ringlog.txt", "LIVE_RING")
+                decode_mu_ringlog(kbuf[0x110000:0x120000], 0x474F4C50, out_dir / "prev_ringlog.txt", "PREV_RING")
+                decode_ramoops_buffer(kbuf[0x0C0000:0x100000], out_dir / "ramoops_console.txt", "ramoops console")
+                for slot_idx in range(6):
+                    off = slot_idx * 0x20000
+                    decode_ramoops_buffer(
+                        kbuf[off : off + 0x20000],
+                        out_dir / f"ramoops_dmesg_{slot_idx}.txt",
+                        f"ramoops dmesg {slot_idx}",
+                    )
 
         print("Sahara selective 900E memory dump COMPLETED cleanly.")
     finally:
