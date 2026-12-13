@@ -55,8 +55,71 @@ static void kmsg_log(const char *msg)
     }
 }
 
+static void strip_hook_from_ld_preload(void)
+{
+    const char *preload = getenv("LD_PRELOAD");
+    if (!preload || !preload[0]) {
+        return;
+    }
+    const char *hook_path = "/system/lib64/libpabl_ue_hook.so";
+    if (strcmp(preload, hook_path) == 0) {
+        unsetenv("LD_PRELOAD");
+        return;
+    }
+
+    size_t len = strlen(preload);
+    char *copy = (char *)malloc(len + 1);
+    char *filtered = (char *)malloc(len + 1);
+    if (!copy || !filtered) {
+        free(copy);
+        free(filtered);
+        return;
+    }
+    memcpy(copy, preload, len + 1);
+    filtered[0] = '\0';
+
+    /* Preserve any pre-existing colon/space-separated preload entries while stripping our hook
+     * so update_engine postinstall child processes do not inherit a 64-bit system-only preload. */
+    size_t flen = 0;
+    char *p = copy;
+    while (*p) {
+        while (*p == ':' || *p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        char *start = p;
+        while (*p && *p != ':' && *p != ' ' && *p != '\t') {
+            p++;
+        }
+        if (*p) {
+            *p++ = '\0';
+        }
+        if (strcmp(start, hook_path) == 0) {
+            continue;
+        }
+        size_t tlen = strlen(start);
+        if (flen > 0) {
+            filtered[flen++] = ':';
+        }
+        memcpy(filtered + flen, start, tlen);
+        flen += tlen;
+        filtered[flen] = '\0';
+    }
+
+    if (flen == 0) {
+        unsetenv("LD_PRELOAD");
+    } else {
+        setenv("LD_PRELOAD", filtered, 1);
+    }
+    free(copy);
+    free(filtered);
+}
+
 __attribute__((constructor)) static void pabl_hook_init(void)
 {
+    strip_hook_from_ld_preload();
     kmsg_log("pabl_ue_hook: loaded into update_engine\n");
     __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "pabl_ue_hook loaded");
 }

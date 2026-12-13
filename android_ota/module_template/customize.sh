@@ -26,6 +26,8 @@ use_pinned_pabl_fb=0
 EOF
 fi
 
+rm -f /data/adb/pabl_ota/last_error.txt
+
 ui_print "- Capturing working NO_AVB abl/xbl from active slot into pinned/..."
 if PABL_MODULE_PROP="$MODPATH/module.prop" "$MODPATH/bin/pabl_otad" capture-pinned; then
     ui_print "- Full OTA is ready immediately (target slot self-heals to CLEAN stock after 1st Full OTA)."

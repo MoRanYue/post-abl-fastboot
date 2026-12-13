@@ -585,6 +585,25 @@ static int attach_loop_device(const char *backing_path, int readonly, const char
         }
     }
 
+    int pfd = open(out_loop_dev, O_RDONLY | O_CLOEXEC);
+    uint8_t probe_buf[4096];
+    ssize_t pr = -1;
+    int probe_errno = errno;
+    if (pfd >= 0) {
+        (void)ioctl(pfd, BLKFLSBUF, 0);
+        pr = pread(pfd, probe_buf, sizeof(probe_buf), 0);
+        probe_errno = errno;
+        if (pr <= 0) {
+            (void)ioctl(pfd, LOOP_CLR_FD, 0);
+        }
+        close(pfd);
+    }
+    if (pr <= 0) {
+        log_msg("ERROR", "loop readback probe failed on %s (%s): %s (check kernel sepolicy for loop backing file)",
+                out_loop_dev, backing_path, strerror(probe_errno));
+        return -1;
+    }
+
     *out_loop_nr = nr;
     return 0;
 }
@@ -1669,6 +1688,7 @@ static int run_daemon(void)
         update_module_prop_description(NULL);
     } else {
         g_holes_ready = 1;
+        clear_last_error();
         update_module_prop_description(NULL);
     }
 
