@@ -39,7 +39,7 @@
 - 自动日志留存：自动把启动与内核异常日志留存到 `logfs` FAT12 日志分区，方便事后导出排查。
 - 针对高级选项的临时门控：修改变量 `allow-dangerous-commands` 和 `allow-rpmb-operations` 的值为 1 以开启高级调试功能
 - 和 Android 内核共存：引导存放在同一分区内的内核、单独升级内核或 PABL-FB，或者完整恢复原厂内核。
-- 切槽保护**TODO**
+- Virtual A/B 切槽保护与 OTA 兼容：自动保护待验证 OTA 槽位状态，并提供 KernelSU MetaMount Android 端桥接模块以适配官方增量/全量 OTA。
 
 ## 快速开始（刷入）
 
@@ -107,6 +107,7 @@ python3 scripts/verify_rebuilt_images.py
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot/GSN/PSN 读取与 A/B 槽位保护。
 - [重启方式矩阵](docs/reboot-matrix.md)：按默认启动目标（PABL-FB / Android / UEFI ESP）拆分的各模式间切换与重启速查表。
 - [NO_AVB 场景下的 Android 引导实现与限制](docs/android-no-avb-boot.md)：无 `vbmeta` 槽位下通过 `fastboot boot` 拉起 Android、对齐 `green` / `locked` 状态的实现链路与已知限制说明。
+- [Android 层 OTA 兼容与自动迁移方案](docs/android-ota-bridge.md)：基于统一三洞分区表、无损尾随内核格式与 KernelSU MetaMount 的系统更新桥接及自动迁移指引。
 - [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：`fastboot fetch` 分区导出、`oem allow-dangerous-commands` / `oem allow-rpmb-operations` 易失性开关、`oem clearindex` 回滚索引清零、`oem toggle-region` 区域切换、`oem toggle-log-display` 屏幕日志开关、`oem reboot-edl` 以及只读电池电量、RPMB 区域锁与回滚索引查询速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程与多种刷入方式详解。

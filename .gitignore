@@ -9,6 +9,8 @@
 /logfs_out
 # Generated build artifacts
 /output/
+/android_ota/build/
+/android_ota/output/
 
 # Python / build temporary artifacts
 __pycache__/

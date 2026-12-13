@@ -764,23 +764,27 @@ ValidateAndPlanTrailingBootImage (
       return EFI_COMPROMISED_DATA;
     }
 
-    if (!SafeAddU64 (PurePayloadEnd, VbmetaSz, &CompactSize) ||
+    if (!SafeAddU64 (OrigSize, VbmetaSz, &CompactSize) ||
         !SafeAddU64 (CompactSize, AVB_FOOTER_SIZE, &CompactSize) ||
         (CompactSize > MAX_UINT32)) {
       SetErrMsg (ErrMsg, ErrMsgSize,
-                 "Compacted boot+AVB size overflow (payload=0x%lx vb=0x%lx)",
-                 PurePayloadEnd, VbmetaSz);
+                 "Compacted boot+AVB size overflow (orig=0x%lx vb=0x%lx)",
+                 OrigSize, VbmetaSz);
       return EFI_BAD_BUFFER_SIZE;
     }
 
     OutPlan->StoredSize = CompactSize;
-    OutPlan->Flags = PABL_TB_FLAG_AVB_COMPACTED | PABL_TB_FLAG_ZERO_TRIMMED;
+    OutPlan->Flags = PABL_TB_FLAG_AVB_COMPACTED |
+                     PABL_TB_FLAG_ZERO_TRIMMED |
+                     PABL_TB_FLAG_LOSSLESS_AVB;
     OutPlan->HasCompactedAvb = TRUE;
+    OutPlan->OrigImageSize = OrigSize;
     OutPlan->OrigVbmetaOffset = VbmetaOff;
+    OutPlan->OrigPartitionSize = ImageSize;
     OutPlan->VbmetaSize = VbmetaSz;
     CopyMem (OutPlan->RewrittenFooter, Footer, AVB_FOOTER_SIZE);
-    NewOrigSizeBe = SwapBytes64 (PurePayloadEnd);
-    NewVbmetaOffBe = SwapBytes64 (PurePayloadEnd);
+    NewOrigSizeBe = SwapBytes64 (OrigSize);
+    NewVbmetaOffBe = SwapBytes64 (OrigSize);
     CopyMem (OutPlan->RewrittenFooter + 12, &NewOrigSizeBe, sizeof (NewOrigSizeBe));
     CopyMem (OutPlan->RewrittenFooter + 20, &NewVbmetaOffBe, sizeof (NewVbmetaOffBe));
     return EFI_SUCCESS;
@@ -872,6 +876,7 @@ FlashTrailingBootImageValidated (
   EFI_BLOCK_IO_PROTOCOL   *BlkIo = NULL;
   UINT32                  BlockSize;
   UINT64                  PartitionSize;
+  UINT64                  BaseDataEnd;
   UINT64                  FullBlockBytes;
   UINT64                  RemPayloadBytes;
   UINT64                  TrailerSize;
@@ -895,13 +900,16 @@ FlashTrailingBootImageValidated (
     return EFI_INVALID_PARAMETER;
   }
 
+  BaseDataEnd = Plan->HasCompactedAvb ? Plan->OrigImageSize : Plan->PurePayloadEnd;
   if (Plan->HasCompactedAvb) {
-    if ((Plan->VbmetaSize < 256ULL) ||
+    if ((BaseDataEnd < Plan->PurePayloadEnd) ||
+        (BaseDataEnd > ImageSize) ||
+        (Plan->VbmetaSize < 256ULL) ||
         (Plan->VbmetaSize > PABL_TB_MAX_VBMETA_SIZE) ||
         (Plan->OrigVbmetaOffset > ImageSize) ||
         (Plan->VbmetaSize > (ImageSize - Plan->OrigVbmetaOffset)) ||
         (Plan->StoredSize !=
-         (Plan->PurePayloadEnd + Plan->VbmetaSize + AVB_FOOTER_SIZE))) {
+         (BaseDataEnd + Plan->VbmetaSize + AVB_FOOTER_SIZE))) {
       return EFI_INVALID_PARAMETER;
     }
   }
@@ -931,7 +939,7 @@ FlashTrailingBootImageValidated (
   }
 
   T0 = GetTimerCountms ();
-  PayloadCrc = Crc32StreamUpdate (0U, ImageData, (UINTN)Plan->PurePayloadEnd);
+  PayloadCrc = Crc32StreamUpdate (0U, ImageData, (UINTN)BaseDataEnd);
   if (Plan->HasCompactedAvb) {
     PayloadCrc = Crc32StreamUpdate (
         PayloadCrc, (CONST UINT8 *)ImageData + Plan->OrigVbmetaOffset,
@@ -946,8 +954,8 @@ FlashTrailingBootImageValidated (
     return EFI_OUT_OF_RESOURCES;
   }
 
-  FullBlockBytes = (Plan->PurePayloadEnd / BlockSize) * BlockSize;
-  RemPayloadBytes = Plan->PurePayloadEnd - FullBlockBytes;
+  FullBlockBytes = (BaseDataEnd / BlockSize) * BlockSize;
+  RemPayloadBytes = BaseDataEnd - FullBlockBytes;
 
   if (FullBlockBytes > 0) {
     Status = WriteBlocksInChunks (BlkIo, PABL_BOOT_PAYLOAD_OFFSET, ImageData,
@@ -1031,6 +1039,9 @@ FlashTrailingBootImageValidated (
   Meta.HeaderVersion = Plan->HeaderVersion;
   Meta.Flags = Plan->Flags;
   Meta.PayloadCrc32 = PayloadCrc;
+  Meta.OrigImageSize = Plan->OrigImageSize;
+  Meta.OrigVbmetaOffset = Plan->OrigVbmetaOffset;
+  Meta.OrigPartitionSize = Plan->OrigPartitionSize;
   Status = gBS->CalculateCrc32 (&Meta, OFFSET_OF (PABL_TRAILING_BOOT_META, MetaCrc32),
                                 &MetaCrc);
   if (EFI_ERROR (Status)) {

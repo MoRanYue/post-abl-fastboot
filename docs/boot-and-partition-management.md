@@ -52,14 +52,14 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 | 字节偏移区间 | 大小 | 用途 |
 | --- | --- | --- |
 | `0x000000 .. 0x7FEFFF` | `8 MiB - 4 KiB` | 前置 Post-ABL Fastboot UEFI 镜像（单独刷写尾随内核时保持只读不动） |
-| `0x7FF000 .. 0x7FFFFF` | `4 KiB` | `PABL_TRAILING_BOOT_META` 元数据块（魔数 `'PABT'` / `0x54424150`、版本 `1`、负载偏移 `0x800000`、有效大小、头版本、标志位、负载 CRC32 与头 CRC32，其余字节清零） |
+| `0x7FF000 .. 0x7FFFFF` | `4 KiB` | `PABL_TRAILING_BOOT_META` 元数据块（魔数 `'PABT'` / `0x54424150`、版本 `1`、负载偏移 `0x800000`、有效大小、头版本、标志位、负载 CRC32、`OrigImageSize` / `OrigVbmetaOffset` / `OrigPartitionSize` 无损还原字段与头 CRC32，其余字节清零） |
 | `0x800000 .. PartitionSize` | `88 MiB`（TB522FU） | 剥离尾部零填充后的纯净 `ANDROID!` 尾随内核镜像（含可选紧凑型 `AVB0` VBMeta + 重写 `AVBf` 尾部） |
 
 严格写入前校验与容错机制：
 
 - 槽位前置保护：`FlashTrailingBootImage()` / `FlashTrailingBootImageValidated()` 在写入前读取 `boot_<slot>` 偏移 `0` 的镜像头，要求该槽位已经存放有效且负载终点不超过 `0x7FF000` 的 `ANDROID!` 镜像（即已刷入 Post-ABL Fastboot），防止误将尾随内核覆盖写入尚未刷入 Post-ABL Fastboot 的原厂 `boot` 槽位。
 - 前段就地更新与尾随区保护：`fastboot flash pabl_fb[_a|_b|_ab]` 调用 `ValidateAndPlanFrontPablImage()` 与 `FlashFrontPablImageValidated()`，严格校验输入镜像负载与对齐后大小均不超过 `PABL_BOOT_META_OFFSET`（`0x7FF000`，且任何超出有效负载的尾部字节必须全零），仅写回前段 `[0x000000, AlignedSize)`（以及未触及 `0x7FF000` 边界时的单扇区边界清零），绝对不触碰 `0x7FF000` 元数据块及 `0x800000..` 的尾随 Android/Linux 内核，并在写入后回读校验元数据块确认尾随内核保持完整；而常规 `fastboot flash boot[_a|_b|_ab]` 仍维持整分区写入，用于还原原厂整分区镜像或全新刷写。
-- 负载、零填充与紧凑型 AVB 元数据保留：`ValidateAndPlanTrailingBootImage()` 按 `BootImg` v0–v4 规范精确计算 `PurePayloadEnd`。若输入镜像长度大于 `PurePayloadEnd`，会先检查镜像末尾 64 字节的 `AVBf` footer 魔数以避免对带 AVB 镜像重复扫描整段零填充，仅放行全 `0x00` 填充或末尾 64 字节带有合法 `AVBf` footer 且中间仅包含全零或标准 GKI `AVB0` 签名块的镜像。零填充检测使用 64 字节（8 路 `UINT64`）展开循环单遍扫描非缓存 USB 传输缓冲区；`Crc32StreamUpdate()` 在 AArch64 下启用 ARMv8 硬件 `crc32x` / `crc32b` 指令按 32 字节（4 路 `UINT64`）展开计算。对于带 AVB 的镜像，会剥离中间约 60+ MiB 零填充并将原始 `AVB0` VBMeta 块（`<= 1 MiB`）与重写了 `original_image_size = PurePayloadEnd`、`vbmeta_offset = PurePayloadEnd` 的 64 字节 `AVBf` footer 紧凑拼接在 `PurePayloadEnd` 之后落盘（置 `PABL_TB_FLAG_AVB_COMPACTED`），以便 `NoAVB KeyMint` 继续读取真实的 1032 字节公钥、`VBH`（`SHA256(VBMeta)`）与版本/补丁号并与 `/data` FBE 密钥绑定对齐；任意未声明的尾部非零字节均直接拒绝并报错。
+- 负载、零填充与无损紧凑型 AVB 元数据保留：`ValidateAndPlanTrailingBootImage()` 按 `BootImg` v0–v4 规范精确计算 `PurePayloadEnd`。若输入镜像长度大于 `PurePayloadEnd`，会先检查镜像末尾 64 字节的 `AVBf` footer 魔数以避免对带 AVB 镜像重复扫描整段零填充，仅放行全 `0x00` 填充或末尾 64 字节带有合法 `AVBf` footer 且中间仅包含全零或标准 GKI `AVB0` 签名块的镜像。零填充检测使用 64 字节（8 路 `UINT64`）展开循环单遍扫描非缓存 USB 传输缓冲区；`Crc32StreamUpdate()` 在 AArch64 下启用 ARMv8 硬件 `crc32x` / `crc32b` 指令按 32 字节（4 路 `UINT64`）展开计算。对于带 AVB 的镜像，会保留 `[0 .. OrigSize)` 完整原始有效数据（含 16 KiB GKI `AVB0` 签名块），剥离中间约 60+ MiB 零填充并将原始 `AVB0` VBMeta 块（`<= 1 MiB`）与重写了 `original_image_size = OrigSize`、`vbmeta_offset = OrigSize` 的 64 字节 `AVBf` footer 紧凑拼接在 `OrigSize` 之后落盘，同时在元数据块记录 `PABL_TB_FLAG_AVB_COMPACTED | PABL_TB_FLAG_ZERO_TRIMMED | PABL_TB_FLAG_LOSSLESS_AVB`（`0x0E`）与原始 `OrigImageSize`、`OrigVbmetaOffset`、`OrigPartitionSize`。这既可让 `NoAVB KeyMint` 继续读取真实的 1032 字节公钥、`VBH`（`SHA256(VBMeta)`）与版本/补丁号并与 `/data` FBE 密钥绑定对齐，也允许 Android 侧 OTA 桥接服务随时零冗余地按字节无损还原完整 96 MiB 原厂 `boot.img`；任意未声明的尾部非零字节均直接拒绝并报错。
 - 幂等与掉电顺序：写入尾随区并清零负载后一扇区及分区末尾扇区（保证物理 `boot_<slot>` 分区末尾无 `AVBf`）后，最后写入 `0x7FF000` 元数据块；加载引导时校验头 CRC32 与全量负载（含紧凑 AVB 元数据）CRC32，再经 `LoadImageAndAuth()` 与 `BootLinux()` 接力引导。
 
 > [!CAUTION]
@@ -131,5 +131,6 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 原厂 `abl` 在每次正常引导自编译 `boot` 时都会扣减 LUN4 GPT 中的 `RetryCount`，若未及时标记成功，连续重启 7 次后将耗尽重试计数并触发切槽或退回官方 Fastboot。为此做了如下修复：
 
 - 恢复 `PartitionTableUpdate.c` 中 `IsUpdatePartitionAttributes()` 的 GPT 属性写回开关，并修复循环内的 `MaxHandles` 重置问题。
-- 在 `LinuxLoader` 启动时调用 `MarkCurrentSlotSuccessful()`，自动将当前活动槽位 `boot_a` / `boot_b` 的 LUN4 主/备 GPT 属性置为 `Successful=1`、`RetryCount=7`、`Unbootable=0`。
-- 该操作保持幂等：当活动槽位属性已满足上述状态时，不产生额外的磁盘写入。
+- 在 `LinuxLoader` 启动时调用 `MarkCurrentSlotSuccessful()`，仅当当前活动槽位已处于已验证态（`Successful == 1`）时，自动将 LUN4 主/备 GPT 属性维持为 `Successful=1`、`RetryCount=7`、`Unbootable=0`（防止反复重启耗尽重试次数被动切槽）。
+- 当检测到当前槽位处于 Virtual A/B OTA 后首次启动的待验证态（`Successful == 0`）时，`MarkCurrentSlotSuccessful()` 主动保持只读并保留 `Successful=0` 与原有 `RetryCount` 不变，将最终标记成功与快照合并交由 Android 侧 `update_engine` / `update_verifier` 完成；若新槽引导失败，XBL / ABL 原生 A/B 自动回滚机制可正常接管退回旧槽。
+- 该操作保持幂等：当活动槽位属性已满足上述状态或处于待验证态时，不产生额外的磁盘写入。

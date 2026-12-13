@@ -1853,6 +1853,13 @@ MarkCurrentSlotSuccessful (VOID)
   }
 
   OldAttr = BootEntry->PartEntry.Attributes;
+  if ((OldAttr & PART_ATT_SUCCESSFUL_VAL) == 0ULL) {
+    DEBUG ((EFI_D_WARN,
+            "MarkCurrentSlotSuccessful: Slot %s is pending OTA verification (Successful=0, attr=0x%lx); preserving state for Virtual A/B\n",
+            CurrentSlot.Suffix, OldAttr));
+    return EFI_SUCCESS;
+  }
+
   NewAttr = (OldAttr & ~PART_ATT_UNBOOTABLE_VAL) |
             PART_ATT_SUCCESSFUL_VAL |
             PART_ATT_MAX_RETRY_COUNT_VAL;

@@ -1,0 +1,89 @@
+# Android 层 OTA 兼容与自动迁移方案（KernelSU MetaMount Bridge）
+
+[返回 README](../README.md)
+
+本文档说明如何在保留 NO_AVB 分区布局、PABL-FB 引导程序及可用 `abl` / `xbl` 启动链部件的前提下，使联想官方增量与全量 A/B OTA 在 Android 15/17（ZUXOS）上正常完成块级 diff 与写入，并在切槽生效前自动完成 PABL-FB 无损迁移与启动链回填。
+
+## 背景与统一三洞分区表
+
+早期方案为进入 `NO_AVB` 需要按当前活动槽位切换两套 LUN4 分区表（分别保留非活动槽的 `pvmfw`）。实测表明，原厂 ABL 仅检查当前活动槽位的 `pvmfw_<active>`；当在 LUN4 GPT（参见 `partition_table/Slot_B_GPT_main4 - 副本.bin`）中同时移除 `vbmeta_a`（`idx 14`，LBA `137946..137961`）、`pvmfw_a`（`idx 29`，LBA `217754..218009`）与 `pvmfw_b`（`idx 62`，LBA `428308..428563`）且保持 `bak_lba=1048575`、`last_lba=1048570` 时，A/B 双槽均可直接稳定启动，且具备以下优势：
+
+- OTA 全程无需改写磁盘上的 LUN4 GPT 分区表，消除改表掉电变砖风险。
+- 当新槽启动失败时，XBL / ABL 可直接按原生 A/B 重试机制自动回滚至旧槽，不会因旧槽残留 `pvmfw` 导致回滚死锁。
+
+## 系统侧架构与零竞态“阻止重启”机制
+
+本方案以 KernelSU（搭配 `hybrid_mount` 等 MetaMount 元模块）为前提，源码位于仓库 `android_ota/` 目录，由三个原生 AArch64 组件组成：
+
+- `pabl_otad`（根权限后台守护进程与 CLI 工具，监听 `/dev/pabl_ota/otad.sock`）
+- `pabl_ue_shim`（通过 MetaMount 替换 `/system/bin/update_engine` 的轻量入口包装器）
+- `libpabl_ue_hook.so`（通过 `LD_PRELOAD` 注入原厂 `/dev/pabl_ota/update_engine.real` 的 `IBootControl::setActiveBootSlot` 拦截钩子）
+
+### 1. 隔离挂载命名空间与非破坏性影子块设备
+
+1. 在 `post-fs-data.sh` 阶段（早于 MetaMount 挂载），脚本将系统原版 `/system/bin/update_engine` bind-mount 至 `/dev/pabl_ota/update_engine.real`，并启动 `pabl_otad daemon`。
+2. `pabl_otad` 启动后准备两类基于 `/dev/loop-control`（4096 字节块大小、匹配原厂 SELinux 标签）的本地影子设备：
+   - 3 个 GPT 洞可读写 loop 设备（`vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：从 `/dev/block/sde` 对应物理 LBA 预读内容做初始种子，并记录初始 SHA-256。
+   - 当前活动槽只读影子 loop 设备：`boot_<active>` 由物理分区内的无损 `TrailingBoot` 自动字节级重建为完整 96 MiB 原厂镜像（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；`abl_<active>`、`xbl_<active>`（通过配置 `pinned_partitions=abl,xbl` 控制）来自 `/data/adb/pabl_ota/stock/slot_<active>/` 归档的原厂基线。
+3. 当 `init` 拉起 `update_engine` 时，`pabl_ue_shim` 首先执行 `unshare(CLONE_NEWNS)` 与 `MS_SLAVE` 隔离，通知 `pabl_otad` 通过 `setns()` 仅在该私有命名空间内用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name`，将上述洞分区与活动槽源分区指向对应影子 loop，其余所有目标分区（含 `super`、`boot_<target>`、`abl_<target>`、`xbl_<target>` 等）全部直通真实物理分区。
+4. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
+
+### 2. Fail-Closed 切槽拦截与自动迁移流水线
+
+`update_engine` 完成全部目标分区写入与 SHA-256 校验后，在发布“已更新，需要重启”状态前会调用 AIDL 接口 `BpBootControl::setActiveBootSlot(target_slot)`。`libpabl_ue_hook.so` 同步拦截该调用并向 `pabl_otad` 发起 `MIGRATE <target_slot>`：
+
+1. 预检 `/data/adb/pabl_ota/pinned/` 下全部固定启动链镜像（`abl.img`、`xbl.img`）的完整性、`.sha256` 校验与目标分区尺寸匹配性。
+2. 检查 3 个 GPT 洞的实时内容；若内容被本次 OTA 修改，则写回 `/dev/block/sde` 对应 LBA 并回读校验 SHA-256。
+3. 从新写入的目标分区原子备份纯净原厂 `abl_<target>`、`xbl_<target>` 到 `/data/adb/pabl_ota/stock/slot_<target>/`（连同 `.sha256`），供下一次增量 OTA diff 使用。
+4. 将新槽原厂 `boot_<target>` 暂存后校验其 1032 字节 OEM AVB 公钥与当前活动槽一致（防止不同签名密钥导致 `/data` FBE 解密失败），连同当前活动槽（或 `pinned/pabl_fb.img`）的 PABL-FB 前端封装为无损 `TrailingBoot` 格式写回 `boot_<target>`，并完成 CRC32 与重建 SHA-256 双重回读验证。
+5. 动态解析 `readlink -f /dev/block/by-name/abl_<target>` 与 `xbl_<target>`（自动兼容 `force_ro` 只读属性切换），回填 `/data/adb/pabl_ota/pinned/` 中经验证可用的 NO_AVB `abl.img` 与 `xbl.img`，写后回读校验 SHA-256。
+6. 仅当以上步骤全部成功时，钩子才放行真正的 `setActiveBootSlot(target_slot)`；在迁移结束或失败时，系统更新界面停留在完成阶段或直接报错中止切槽，不暴露重启入口且活动槽保持为旧槽。
+
+> [!CAUTION]
+> **切勿在未准备完整原厂基线与可用 NO_AVB `abl`/`xbl` 镜像的情况下强制修改槽位或跳过迁移校验；在未还原全套原厂签名镜像与原厂 GPT 前也严禁回锁 Bootloader，否则新旧槽均可能失去 NO_AVB 引导能力并触发无法启动。**
+
+## `init_boot` 与 KernelSU Root 保留协作流程
+
+本桥接模块刻意不接管、不覆盖 `init_boot_<slot>` 分区，以确保增量 OTA 对 `init_boot` 的兼容并配合 KernelSU Manager 原生“安装到另一个槽位”流程工作：
+
+1. 日常使用及发起 OTA 前，需使用 KernelSU 管理器修补模式（或确保原厂镜像已通过 KernelSU 管理器的“还原原厂镜像”入口保留在管理器备份中），或至少在发起 OTA 前先通过 KernelSU 管理器还原原厂 `init_boot_<active>`（若尚未触发 OTA，可在下载/校验前后按 KernelSU 官方提示操作）。
+2. 当系统更新完成下载与校验、自动迁移结束并提示重启时，在点击重启前打开 KernelSU 管理器，选择“安装” -> “安装到未使用的槽位（安装 OTA 后）”为目标槽 `init_boot_<target>` 注入 KernelSU LKM，然后再重启设备。
+
+## 构建模块与 Day-0 基线导入
+
+### 1. 在 WSL2 中编译打包模块
+
+需准备 Android NDK r29（默认路径 `/home/user/ndk/android-ndk-r29`），在仓库执行：
+
+```bash
+bash android_ota/build_module.sh
+```
+
+构建产物输出至 `android_ota/output/pabl_ota_bridge.zip`，可通过 KernelSU 管理器直接刷入并重启生效。
+
+### 2. 导入 Day-0 基线（OTA 前必做）
+
+在首次执行系统更新前，需在设备 root shell 中导入当前活动槽位的原厂 `abl`/`xbl` 基线（供增量 OTA 做源镜像 diff）以及已知可用的 NO_AVB `abl`/`xbl` 镜像（供目标槽自动回填）。若当前槽位上的 PABL-FB 尚未升级为无损 `TrailingBoot`（`pabl_otad verify-boot` 显示 `LEGACY_V1`），可先通过 `fastboot flash pabl_fb` 更新最新固件并重刷一次 `kernel_boot`，或通过 `--stock-boot` 参数一并导入当前槽原厂 `boot.img` 作为回退源：
+
+```sh
+/data/adb/modules/pabl_ota_bridge/bin/pabl_otad init-baseline \
+  --slot b \
+  --stock-abl /data/local/tmp/stock_abl_b.img \
+  --stock-xbl /data/local/tmp/stock_xbl_b.img \
+  --stock-boot /data/local/tmp/stock_boot_b.img \
+  --pinned-abl /data/local/tmp/noavb_abl.img \
+  --pinned-xbl /data/local/tmp/noavb_xbl.img
+```
+
+导入后可通过以下命令核验基线状态、当前活动槽 `boot` 容器状态与守护进程在线状态：
+
+```sh
+/data/adb/modules/pabl_ota_bridge/bin/pabl_otad status
+/data/adb/modules/pabl_ota_bridge/bin/pabl_otad verify-boot /dev/block/by-name/boot_b
+```
+
+常用运行日志与审计记录位置：
+
+- 启动与守护进程日志：`/data/adb/pabl_ota/logs/daemon_boot.log`、`/data/adb/pabl_ota/logs/otad.log`
+- 最近一次迁移状态摘要：`/data/adb/pabl_ota/last_migration.txt`
+- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`）

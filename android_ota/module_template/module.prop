@@ -1,0 +1,6 @@
+id=pabl_ota_bridge
+name=PABL-FB OTA Bridge
+version=v1.0.0
+versionCode=100
+author=WASDDestroy
+description=KernelSU MetaMount bridge for incremental & full OTA on NO_AVB PABL-FB (3-hole GPT shadow, lossless TrailingBoot migration, abl/xbl auto-backfill).

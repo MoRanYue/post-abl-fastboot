@@ -782,6 +782,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"oem boot-recovery",
             b"detected Recovery boot from StockABL handoff",
             b"boot-trailing-auth",
+            b"pending OTA verification (Successful=0",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing trailing boot symbol {s!r}"

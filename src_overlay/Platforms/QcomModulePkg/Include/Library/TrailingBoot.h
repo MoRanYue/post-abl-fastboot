@@ -19,6 +19,7 @@
 #define PABL_TB_FLAG_AVB_STRIPPED   0x00000001U
 #define PABL_TB_FLAG_ZERO_TRIMMED   0x00000002U
 #define PABL_TB_FLAG_AVB_COMPACTED  0x00000004U
+#define PABL_TB_FLAG_LOSSLESS_AVB   0x00000008U
 
 #define AVB_FOOTER_SIZE_CONST       64ULL
 #define PABL_TB_MAX_VBMETA_SIZE     0x00100000ULL /* 1 MiB max compact AVB meta */
@@ -29,7 +30,9 @@ typedef struct {
   UINT32  HeaderVersion;
   UINT32  Flags;
   BOOLEAN HasCompactedAvb;
+  UINT64  OrigImageSize;
   UINT64  OrigVbmetaOffset;
+  UINT64  OrigPartitionSize;
   UINT64  VbmetaSize;
   UINT8   RewrittenFooter[AVB_FOOTER_SIZE_CONST];
 } PABL_TRAILING_BOOT_PLAN;
@@ -50,7 +53,9 @@ typedef struct {
   UINT32 HeaderVersion;
   UINT32 Flags;
   UINT32 PayloadCrc32;
-  UINT32 Reserved[6];
+  UINT64 OrigImageSize;
+  UINT64 OrigVbmetaOffset;
+  UINT64 OrigPartitionSize;
   UINT32 MetaCrc32;
 } PABL_TRAILING_BOOT_META;
 #pragma pack()
