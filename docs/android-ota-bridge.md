@@ -90,8 +90,10 @@ bash android_ota/build_module.sh
 /data/adb/modules/pabl_ota_bridge/bin/pabl_otad verify-boot /dev/block/by-name/boot_b
 ```
 
-常用运行日志与审计记录位置：
+常用运行日志、状态反馈与 CLI 管理：
 
+- 动态模块描述：`pabl_otad` 会在安装、启动、基线变更以及 OTA 迁移成功/失败时自动原子更新 `/data/adb/modules/pabl_ota_bridge/module.prop` 的 `description=` 行，在 KernelSU 管理器模块列表直接展示实时状态（如 `[Status: Baseline ✅ | Pinned ✅]`、`[Status: Baseline ❌ | Pinned ✅, apply full OTA or init-baseline first]` 或 `[Status: ERROR ❌, boot signature mismatch!]`）。
+- 手动刷新与错误清理：可执行 `pabl_otad update-prop` 立即重新计算描述状态；若需清除持久化错误提示（`/data/adb/pabl_ota/last_error.txt`），可执行 `pabl_otad clear-error`。
 - 启动与守护进程日志：`/data/adb/pabl_ota/logs/daemon_boot.log`、`/data/adb/pabl_ota/logs/otad.log`
-- 最近一次迁移状态摘要：`/data/adb/pabl_ota/last_migration.txt`
+- 最近一次迁移与错误摘要：`/data/adb/pabl_ota/last_migration.txt`、`/data/adb/pabl_ota/last_error.txt`
 - 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`）

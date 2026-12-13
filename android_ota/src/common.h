@@ -43,6 +43,8 @@ extern "C" {
 #define PABL_LOGS_DIR               "/data/adb/pabl_ota/logs"
 #define PABL_LOG_FILE               "/data/adb/pabl_ota/logs/otad.log"
 #define PABL_LAST_MIG_FILE          "/data/adb/pabl_ota/last_migration.txt"
+#define PABL_LAST_ERR_FILE          "/data/adb/pabl_ota/last_error.txt"
+#define PABL_DEFAULT_MODULE_PROP    "/data/adb/modules/pabl_ota_bridge/module.prop"
 
 #define PABL_BYNAME_DIR_A           "/dev/block/by-name"
 #define PABL_BYNAME_DIR_B           "/dev/block/platform/soc/1d84000.ufshc/by-name"

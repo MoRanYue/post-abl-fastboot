@@ -27,10 +27,11 @@ EOF
 fi
 
 ui_print "- Capturing working NO_AVB abl/xbl from active slot into pinned/..."
-if "$MODPATH/bin/pabl_otad" capture-pinned; then
+if PABL_MODULE_PROP="$MODPATH/module.prop" "$MODPATH/bin/pabl_otad" capture-pinned; then
     ui_print "- Full OTA is ready immediately (target slot self-heals to CLEAN stock after 1st Full OTA)."
 else
     ui_print "! Warning: capture-pinned could not run in installer; daemon will retry at boot."
+    PABL_MODULE_PROP="$MODPATH/module.prop" "$MODPATH/bin/pabl_otad" update-prop 2>/dev/null || true
 fi
 
 ui_print "- Data directory ready: /data/adb/pabl_ota"

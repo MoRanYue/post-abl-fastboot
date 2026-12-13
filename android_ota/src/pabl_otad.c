@@ -614,6 +614,196 @@ static int is_stock_baseline_clean(int slot, char *reason_buf, size_t reason_sz)
     return 1;
 }
 
+static void clear_last_error(void)
+{
+    unlink(PABL_LAST_ERR_FILE);
+}
+
+static void record_last_error(const char *err_msg)
+{
+    char clean[160];
+    if (!err_msg || !err_msg[0]) {
+        snprintf(clean, sizeof(clean), "migration failed");
+    } else if (strstr(err_msg, "OEM AVB pubkey mismatch") != NULL) {
+        snprintf(clean, sizeof(clean), "boot signature mismatch!");
+    } else {
+        size_t j = 0;
+        for (size_t i = 0; err_msg[i] && j + 1 < sizeof(clean); i++) {
+            unsigned char c = (unsigned char)err_msg[i];
+            if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+            if (c == ' ' && (j == 0 || clean[j - 1] == ' ')) continue;
+            if (c >= 0x20 && c < 0x7F) {
+                clean[j++] = (char)c;
+            }
+        }
+        clean[j] = '\0';
+        if (j >= 140) {
+            memcpy(clean + 136, "...", 4);
+        }
+    }
+    (void)write_kv_meta(PABL_LAST_ERR_FILE, "%s\n", clean);
+}
+
+static int read_last_error(char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0) return -1;
+    out[0] = '\0';
+    FILE *fp = fopen(PABL_LAST_ERR_FILE, "r");
+    if (!fp) return -1;
+    char buf[256] = {0};
+    if (!fgets(buf, sizeof(buf), fp)) {
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+    char *t = trim_ws(buf);
+    if (!*t) return -1;
+    snprintf(out, out_sz, "%s", t);
+    return 0;
+}
+
+static int check_all_pinned_ready(void)
+{
+    for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+        char ppath[PATH_MAX];
+        snprintf(ppath, sizeof(ppath), "%s/%s.img", PABL_PINNED_DIR, g_cfg.pinned[i].part_base);
+        uint8_t sha[32];
+        char err[128];
+        if (access(ppath, R_OK) != 0 || verify_optional_sha256_sidecar(ppath, sha, err, sizeof(err)) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void inspect_active_boot_state(int slot, int *out_has_pabl, int *out_boot_ok, const char **out_desc)
+{
+    int has_pabl = 0;
+    int boot_ok = 0;
+    const char *desc = "UNKNOWN";
+    if (slot >= 0) {
+        char bname[32], bdev[PATH_MAX];
+        snprintf(bname, sizeof(bname), "boot%s", slot_suffix(slot));
+        if (resolve_real_part_dev(bname, bdev, sizeof(bdev)) == 0) {
+            int bfd = open(bdev, O_RDONLY | O_CLOEXEC);
+            if (bfd >= 0) {
+                pabl_trailing_boot_meta_t meta;
+                char berr[128];
+                if (pabl_inspect_phys_boot_fd(bfd, &meta, NULL, NULL, NULL, berr, sizeof(berr)) == 0) {
+                    has_pabl = 1;
+                    if (meta.flags & PABL_TB_FLAG_LOSSLESS_AVB) {
+                        boot_ok = 1;
+                        desc = "LOSSLESS_V2 (self-reconstructs)";
+                    } else {
+                        char fb[PATH_MAX];
+                        snprintf(fb, sizeof(fb), "%s/%s/boot.img", PABL_STOCK_DIR, slot_name(slot));
+                        if (access(fb, R_OK) == 0) {
+                            boot_ok = 1;
+                            desc = "LEGACY_V1 (using stock/boot.img fallback)";
+                        } else {
+                            desc = "LEGACY_V1 (reflash PABL-FB+kernel_boot OR supply --stock-boot)";
+                        }
+                    }
+                } else {
+                    desc = "NO PABL-FB TRAILING BOOT";
+                }
+                close(bfd);
+            }
+        }
+    }
+    if (out_has_pabl) *out_has_pabl = has_pabl;
+    if (out_boot_ok) *out_boot_ok = boot_ok;
+    if (out_desc) *out_desc = desc;
+}
+
+static void update_module_prop_description(const char *migrated_slot_opt)
+{
+    const char *prop_path = getenv("PABL_MODULE_PROP");
+    if (!prop_path || !prop_path[0]) {
+        prop_path = PABL_DEFAULT_MODULE_PROP;
+    }
+    if (access(prop_path, R_OK) != 0) {
+        return;
+    }
+
+    load_config();
+    int slot = detect_active_slot();
+    int pinned_ok = check_all_pinned_ready();
+    char clean_reason[128] = {0};
+    int stock_clean = (slot >= 0) ? is_stock_baseline_clean(slot, clean_reason, sizeof(clean_reason)) : 0;
+    int has_pabl = 0, boot_ok = 0;
+    inspect_active_boot_state(slot, &has_pabl, &boot_ok, NULL);
+    int baseline_ok = (stock_clean && boot_ok);
+
+    char err_txt[160] = {0};
+    int has_err = (read_last_error(err_txt, sizeof(err_txt)) == 0);
+
+    const char *prefix = "Allows incremental/full OTA when NO_AVB PABL-FB is present. ";
+    const char *ok_emo = "\xE2\x9C\x85";
+    const char *no_emo = "\xE2\x9D\x8C";
+    char new_desc[512];
+
+    if (has_err) {
+        snprintf(new_desc, sizeof(new_desc), "%s[Status: ERROR %s, %s]", prefix, no_emo, err_txt);
+    } else if (slot >= 0 && !has_pabl) {
+        snprintf(new_desc, sizeof(new_desc), "%s[Status: ERROR %s, active boot has no PABL-FB trailing boot]",
+                 prefix, no_emo);
+    } else if (migrated_slot_opt && migrated_slot_opt[0]) {
+        snprintf(new_desc, sizeof(new_desc), "%s[Status: Baseline %s | Pinned %s, migrated to %s, reboot ready]",
+                 prefix, ok_emo, ok_emo, migrated_slot_opt);
+    } else if (baseline_ok && pinned_ok) {
+        snprintf(new_desc, sizeof(new_desc), "%s[Status: Baseline %s | Pinned %s]",
+                 prefix, ok_emo, ok_emo);
+    } else if (!baseline_ok && pinned_ok) {
+        snprintf(new_desc, sizeof(new_desc),
+                 "%s[Status: Baseline %s | Pinned %s, apply full OTA or init-baseline first]",
+                 prefix, no_emo, ok_emo);
+    } else if (baseline_ok && !pinned_ok) {
+        snprintf(new_desc, sizeof(new_desc),
+                 "%s[Status: Baseline %s | Pinned %s, run capture-pinned first]",
+                 prefix, ok_emo, no_emo);
+    } else {
+        snprintf(new_desc, sizeof(new_desc),
+                 "%s[Status: Baseline %s | Pinned %s, run capture-pinned & apply full OTA or init-baseline]",
+                 prefix, no_emo, no_emo);
+    }
+
+    FILE *in = fopen(prop_path, "r");
+    if (!in) return;
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", prop_path);
+    int out_fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (out_fd < 0) {
+        fclose(in);
+        return;
+    }
+
+    char line[1024];
+    int replaced = 0;
+    while (fgets(line, sizeof(line), in)) {
+        if (strncmp(line, "description=", 12) == 0) {
+            dprintf(out_fd, "description=%s\n", new_desc);
+            replaced = 1;
+        } else {
+            size_t len = strlen(line);
+            (void)write(out_fd, line, len);
+            if (len > 0 && line[len - 1] != '\n') {
+                (void)write(out_fd, "\n", 1);
+            }
+        }
+    }
+    if (!replaced) {
+        dprintf(out_fd, "description=%s\n", new_desc);
+    }
+    fclose(in);
+    (void)fchmod(out_fd, 0644);
+    fsync(out_fd);
+    close(out_fd);
+    if (rename(tmp, prop_path) != 0) {
+        unlink(tmp);
+    }
+}
+
 static int capture_pinned_from_active(int force, int quiet)
 {
     ensure_dirs();
@@ -664,6 +854,7 @@ static int capture_pinned_from_active(int force, int quiet)
     if (captured_any || force) {
         write_pinned_meta("active_slot_capture", slot);
     }
+    update_module_prop_description(NULL);
     return 0;
 }
 
@@ -1327,12 +1518,16 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         }
     }
 
+    clear_last_error();
+    update_module_prop_description(slot_suffix(target_slot));
     log_msg("INFO", "=== MIGRATE -> %s SUCCEEDED ===", slot_suffix(target_slot));
     acquire_wakelock(0);
     pthread_mutex_unlock(&g_mig_lock);
     return 0;
 
 fail:
+    record_last_error(err);
+    update_module_prop_description(NULL);
     log_msg("ERROR", "=== MIGRATE FAILED (fail-closed): %s ===", err);
     acquire_wakelock(0);
     pthread_mutex_unlock(&g_mig_lock);
@@ -1414,8 +1609,10 @@ static int run_daemon(void)
 
     if (setup_shadow_devices() != 0) {
         log_msg("ERROR", "setup_shadow_devices failed");
+        update_module_prop_description(NULL);
         return 1;
     }
+    update_module_prop_description(NULL);
 
     unlink(PABL_SOCK_PATH);
     int sfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -1710,7 +1907,9 @@ static int cmd_init_baseline(int argc, char **argv)
         if (is_stock_baseline_clean(target_slot, clean_reason, sizeof(clean_reason))) {
             printf("Baseline status (%s): %s\n", sname, clean_reason);
         }
+        clear_last_error();
     }
+    update_module_prop_description(NULL);
     return 0;
 }
 
@@ -1763,40 +1962,16 @@ static int cmd_status(void)
 
     int boot_ok = 0;
     const char *boot_desc = "UNKNOWN";
-    if (slot >= 0) {
-        char bname[32], bdev[PATH_MAX];
-        snprintf(bname, sizeof(bname), "boot%s", slot_suffix(slot));
-        if (resolve_real_part_dev(bname, bdev, sizeof(bdev)) == 0) {
-            int bfd = open(bdev, O_RDONLY | O_CLOEXEC);
-            if (bfd >= 0) {
-                pabl_trailing_boot_meta_t meta;
-                char berr[128];
-                if (pabl_inspect_phys_boot_fd(bfd, &meta, NULL, NULL, NULL, berr, sizeof(berr)) == 0) {
-                    if (meta.flags & PABL_TB_FLAG_LOSSLESS_AVB) {
-                        boot_ok = 1;
-                        boot_desc = "LOSSLESS_V2 (self-reconstructs)";
-                    } else {
-                        char fb[PATH_MAX];
-                        snprintf(fb, sizeof(fb), "%s/%s/boot.img", PABL_STOCK_DIR, slot_name(slot));
-                        if (access(fb, R_OK) == 0) {
-                            boot_ok = 1;
-                            boot_desc = "LEGACY_V1 (using stock/boot.img fallback)";
-                        } else {
-                            boot_desc = "LEGACY_V1 (reflash PABL-FB+kernel_boot OR supply --stock-boot)";
-                        }
-                    }
-                } else {
-                    boot_desc = "NO PABL-FB TRAILING BOOT";
-                }
-                close(bfd);
-            }
-        }
-    }
+    inspect_active_boot_state(slot, NULL, &boot_ok, &boot_desc);
     printf("Active Boot State : %s\n", boot_desc);
 
     char clean_reason[128] = "unknown";
     int stock_clean = (slot >= 0) ? is_stock_baseline_clean(slot, clean_reason, sizeof(clean_reason)) : 0;
     printf("Stock Baseline    : %s\n", clean_reason);
+    char last_err[160] = {0};
+    if (read_last_error(last_err, sizeof(last_err)) == 0) {
+        printf("Last Error        : %s\n", last_err);
+    }
     printf("Full OTA Ready    : %s\n",
            all_pinned_ok ? "READY (self-heals target slot to CLEAN)" : "NOT READY (run capture-pinned)");
     printf("Incr OTA Ready    : %s\n",
@@ -1827,7 +2002,7 @@ static int cmd_status(void)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <daemon|status|capture-pinned [--force]|verify-boot <path>|init-baseline ...>\n", argv[0]);
+        fprintf(stderr, "Usage: %s <daemon|status|capture-pinned [--force]|update-prop|clear-error|verify-boot <path>|init-baseline ...>\n", argv[0]);
         return 1;
     }
     if (strcmp(argv[1], "daemon") == 0) return run_daemon();
@@ -1835,6 +2010,17 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "capture-pinned") == 0) {
         int force = (argc >= 3 && strcmp(argv[2], "--force") == 0);
         return capture_pinned_from_active(force, 0);
+    }
+    if (strcmp(argv[1], "update-prop") == 0) {
+        ensure_dirs();
+        update_module_prop_description(NULL);
+        return 0;
+    }
+    if (strcmp(argv[1], "clear-error") == 0) {
+        ensure_dirs();
+        clear_last_error();
+        update_module_prop_description(NULL);
+        return 0;
     }
     if (strcmp(argv[1], "verify-boot") == 0 && argc >= 3) return cmd_verify_boot(argv[2]);
     if (strcmp(argv[1], "init-baseline") == 0) return cmd_init_baseline(argc, argv);
