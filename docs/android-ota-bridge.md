@@ -24,7 +24,7 @@
 1. 在 `post-fs-data.sh` 阶段（早于 MetaMount 挂载），脚本将系统原版 `/system/bin/update_engine` bind-mount 至 `/dev/pabl_ota/update_engine.real`，并启动 `pabl_otad daemon`。
 2. `pabl_otad` 启动后准备两类基于 `/dev/loop-control`（4096 字节块大小、匹配原厂 SELinux 标签）的本地影子设备：
    - 3 个 GPT 洞可读写 loop 设备（`vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：从 `/dev/block/sde` 对应物理 LBA 预读内容做初始种子，并记录初始 SHA-256。
-   - 当前活动槽只读影子 loop 设备：`boot_<active>` 由物理分区内的无损 `TrailingBoot` 自动字节级重建为完整 96 MiB 原厂镜像（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；`abl_<active>`、`xbl_<active>`（通过配置 `pinned_partitions=abl,xbl` 控制）来自 `/data/adb/pabl_ota/stock/slot_<active>/` 归档的原厂基线。
+   - 当前活动槽只读影子 loop 设备：`boot_<active>` 由物理分区内的无损 `TrailingBoot` 自动字节级重建为完整 96 MiB 原厂镜像（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；`abl_<active>`、`xbl_<active>`（通过配置 `pinned_partitions=abl,xbl` 控制）来自 `/data/adb/pabl_ota/stock/slot_<active>/` 归档的原厂基线；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，亦同步挂出 `init_boot_<active>` 只读影子，避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
 3. 当 `init` 拉起 `update_engine` 时，`pabl_ue_shim` 首先执行 `unshare(CLONE_NEWNS)` 与 `MS_SLAVE` 隔离，通知 `pabl_otad` 通过 `setns()` 仅在该私有命名空间内用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name`，将上述洞分区与活动槽源分区指向对应影子 loop，其余所有目标分区（含 `super`、`boot_<target>`、`abl_<target>`、`xbl_<target>` 等）全部直通真实物理分区。
 4. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
 
@@ -32,22 +32,26 @@
 
 `update_engine` 完成全部目标分区写入与 SHA-256 校验后，在发布“已更新，需要重启”状态前会调用 AIDL 接口 `BpBootControl::setActiveBootSlot(target_slot)`。`libpabl_ue_hook.so` 同步拦截该调用并向 `pabl_otad` 发起 `MIGRATE <target_slot>`：
 
-1. 预检 `/data/adb/pabl_ota/pinned/` 下全部固定启动链镜像（`abl.img`、`xbl.img`）的完整性、`.sha256` 校验与目标分区尺寸匹配性。
+1. 预检 `/data/adb/pabl_ota/pinned/` 下全部固定启动链镜像（`abl.img`、`xbl.img`）的完整性、`.sha256` 校验与目标分区尺寸匹配性；启用 `ksud_patch_ota=1` 时同步预检 `ksud` 路径与 KMI 版本。
 2. 检查 3 个 GPT 洞的实时内容；若内容被本次 OTA 修改，则写回 `/dev/block/sde` 对应 LBA 并回读校验 SHA-256。
 3. 从新写入的目标分区原子备份纯净原厂 `abl_<target>`、`xbl_<target>` 到 `/data/adb/pabl_ota/stock/slot_<target>/`（连同 `.sha256`），供下一次增量 OTA diff 使用。
 4. 将新槽原厂 `boot_<target>` 暂存后校验其 1032 字节 OEM AVB 公钥与当前活动槽一致（防止不同签名密钥导致 `/data` FBE 解密失败），连同当前活动槽（或 `pinned/pabl_fb.img`）的 PABL-FB 前端封装为无损 `TrailingBoot` 格式写回 `boot_<target>`，并完成 CRC32 与重建 SHA-256 双重回读验证。
-5. 动态解析 `readlink -f /dev/block/by-name/abl_<target>` 与 `xbl_<target>`（自动兼容 `force_ro` 只读属性切换），回填 `/data/adb/pabl_ota/pinned/` 中经验证可用的 NO_AVB `abl.img` 与 `xbl.img`，写后回读校验 SHA-256。
-6. 仅当以上步骤全部成功时，钩子才放行真正的 `setActiveBootSlot(target_slot)`；在迁移结束或失败时，系统更新界面停留在完成阶段或直接报错中止切槽，不暴露重启入口且活动槽保持为旧槽。
+5. 动态解析 `readlink -f /dev/block/by-name/abl_<target>` 与 `xbl_<target>`（自动清理并恢复 `force_ro` 与 `BLKROSET` 只读标志），回填 `/data/adb/pabl_ota/pinned/` 中经验证可用的 NO_AVB `abl.img` 与 `xbl.img`，写后回读校验 SHA-256。
+6. 将目标槽位原厂 `init_boot_<target>` 备份至 `/data/adb/pabl_ota/stock/slot_<target>/init_boot.img`，清除 `init_boot_<target>` 的 `BLKROSET` 只读标志，并在可写工作目录执行 `ksud boot-patch --ota --kmi <kmi> --flash`（失败则直接 fail-closed 中止切槽并恢复只读保护）。
+7. 仅当以上步骤全部成功时，钩子才放行真正的 `setActiveBootSlot(target_slot)`；在迁移结束或失败时，系统更新界面停留在完成阶段或直接报错中止切槽，不暴露重启入口且活动槽保持为旧槽。
 
 > [!CAUTION]
 > **切勿在未准备完整原厂基线与可用 NO_AVB `abl`/`xbl` 镜像的情况下强制修改槽位或跳过迁移校验；在未还原全套原厂签名镜像与原厂 GPT 前也严禁回锁 Bootloader，否则新旧槽均可能失去 NO_AVB 引导能力并触发无法启动。**
 
-## `init_boot` 与 KernelSU Root 保留协作流程
+## `init_boot` 与 KernelSU 强绑定自动修补流程
 
-本桥接模块刻意不接管、不覆盖 `init_boot_<slot>` 分区，以确保增量 OTA 对 `init_boot` 的兼容并配合 KernelSU Manager 原生“安装到另一个槽位”流程工作：
+由于 PABL-FB 占据 `boot` 分区前端并改写了原厂镜像头部结构，KernelSU App 的图形界面无法从 `boot` 自动识别 KMI，因此无法直接靠图形向导完成“安装到另一个槽位”。模块默认启用强制绑定步骤 `ksud_patch_ota=1`：
 
-1. 日常使用及发起 OTA 前，需使用 KernelSU 管理器修补模式（或确保原厂镜像已通过 KernelSU 管理器的“还原原厂镜像”入口保留在管理器备份中），或至少在发起 OTA 前先通过 KernelSU 管理器还原原厂 `init_boot_<active>`（若尚未触发 OTA，可在下载/校验前后按 KernelSU 官方提示操作）。
-2. 当系统更新完成下载与校验、自动迁移结束并提示重启时，在点击重启前打开 KernelSU 管理器，选择“安装” -> “安装到未使用的槽位（安装 OTA 后）”为目标槽 `init_boot_<target>` 注入 KernelSU LKM，然后再重启设备。
+1. 自动识别目标 KMI（配置项 `ksud_kmi=auto` 时优先调用 `ksud boot-info current-kmi`，回退解析 `uname -r`，如 `android15-6.6`；也可在 `config.conf` 中手动指定）。
+2. 在迁移末尾（切槽前）先将新写入的纯净原厂 `init_boot_<target>` 归档至 `/data/adb/pabl_ota/stock/slot_<target>/init_boot.img`（供后续增量 OTA 挂出只读影子参与块级 diff），再清除 `BLKROSET` 只读锁并切换到可写工作目录执行 `ksud boot-patch --ota --kmi <kmi> --flash`，并将完整日志记录到 `/data/adb/pabl_ota/logs/ksud_patch.log`。
+3. 该步骤同样遵循 fail-closed：若 `ksud` 缺失、KMI 无法判定或修补刷写任一环节失败，迁移会立即中止并拦截切槽。迁移全部成功后即可直接点击系统更新重启，无需再手动进 KernelSU App 选槽修补。
+
+若某次升级暂不希望自动注入 KernelSU，可在 `/data/adb/pabl_ota/config.conf` 中将 `ksud_patch_ota=0`。
 
 ## 构建模块与 Day-0 基线导入
 
@@ -94,6 +98,6 @@ bash android_ota/build_module.sh
 
 - 动态模块描述：`pabl_otad` 会在安装、启动、基线变更以及 OTA 迁移成功/失败时自动原子更新 `/data/adb/modules/pabl_ota_bridge/module.prop` 的 `description=` 行，在 KernelSU 管理器模块列表直接展示实时状态（如 `[Status: Baseline ✅ | Pinned ✅]`、`[Status: Baseline ❌ | Pinned ✅, apply full OTA or init-baseline first]` 或 `[Status: ERROR ❌, boot signature mismatch!]`）。
 - 手动刷新与错误清理：可执行 `pabl_otad update-prop` 立即重新计算描述状态；若需清除持久化错误提示（`/data/adb/pabl_ota/last_error.txt`），可执行 `pabl_otad clear-error`。
-- 启动与守护进程日志：`/data/adb/pabl_ota/logs/daemon_boot.log`、`/data/adb/pabl_ota/logs/otad.log`
+- 启动与守护进程日志：`/data/adb/pabl_ota/logs/daemon_boot.log`、`/data/adb/pabl_ota/logs/otad.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`
 - 最近一次迁移与错误摘要：`/data/adb/pabl_ota/last_migration.txt`、`/data/adb/pabl_ota/last_error.txt`
-- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`）
+- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_patch_ota`、`ksud_kmi`）

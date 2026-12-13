@@ -1,6 +1,6 @@
 id=pabl_ota_bridge
 name=PABL-FB OTA Bridge
-version=v1.0.2
-versionCode=102
+version=v1.1.0
+versionCode=110
 author=WASDDestroy
 description=Allows incremental/full OTA when NO_AVB PABL-FB is present. [Status: Baseline ❌ | Pinned ❌, initializing...]

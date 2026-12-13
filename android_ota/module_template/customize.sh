@@ -17,12 +17,16 @@ mkdir -p /data/adb/pabl_ota/pinned \
 if [ ! -f /data/adb/pabl_ota/config.conf ]; then
     cat <<'EOF' > /data/adb/pabl_ota/config.conf
 # Comma-separated partitions to shadow on active slot and backfill from pinned/ on target slot.
-# Note: init_boot is intentionally managed by KernelSU Manager.
+# Note: init_boot is auto-archived on OTA and patched via ksud boot-patch --ota --kmi <kmi> --flash.
 pinned_partitions=abl,xbl
 # Require OEM AVB public key SHA-256 continuity on boot_<target> before migration (FBE safety).
 check_oem_pubkey=1
 # Set to 1 to install /data/adb/pabl_ota/pinned/pabl_fb.img instead of copying front PABL-FB from active slot.
 use_pinned_pabl_fb=0
+# Automatically run `ksud boot-patch --ota --kmi <kmi> --flash` during OTA migration (fail-closed).
+ksud_patch_ota=1
+# KMI version passed to ksud boot-patch (`auto` uses `ksud boot-info current-kmi` / uname, e.g. android15-6.6).
+ksud_kmi=auto
 EOF
 fi
 

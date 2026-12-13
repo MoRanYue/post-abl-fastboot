@@ -42,6 +42,8 @@ extern "C" {
 #define PABL_WORK_DIR               "/data/adb/pabl_ota/work"
 #define PABL_LOGS_DIR               "/data/adb/pabl_ota/logs"
 #define PABL_LOG_FILE               "/data/adb/pabl_ota/logs/otad.log"
+#define PABL_KSUD_LOG_FILE          "/data/adb/pabl_ota/logs/ksud_patch.log"
+#define PABL_KSUD_TMP_DIR           "/data/adb/pabl_ota/work/ksud_tmp"
 #define PABL_LAST_MIG_FILE          "/data/adb/pabl_ota/last_migration.txt"
 #define PABL_LAST_ERR_FILE          "/data/adb/pabl_ota/last_error.txt"
 #define PABL_DEFAULT_MODULE_PROP    "/data/adb/modules/pabl_ota_bridge/module.prop"

@@ -22,6 +22,7 @@
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <time.h>
@@ -41,6 +42,8 @@ typedef struct {
     size_t            pinned_count;
     int               check_oem_pubkey;
     int               use_pinned_pabl_fb;
+    int               ksud_patch_ota;
+    char              ksud_kmi[64];
 } otad_config_t;
 
 typedef struct {
@@ -169,6 +172,8 @@ static void load_config(void)
     g_cfg.pinned_count = 2;
     g_cfg.check_oem_pubkey = 1;
     g_cfg.use_pinned_pabl_fb = 0;
+    g_cfg.ksud_patch_ota = 1;
+    snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "auto");
 
     FILE *fp = fopen(PABL_CONFIG_PATH, "r");
     if (!fp) {
@@ -203,6 +208,12 @@ static void load_config(void)
             g_cfg.check_oem_pubkey = (atoi(v) != 0);
         } else if (strcmp(k, "use_pinned_pabl_fb") == 0) {
             g_cfg.use_pinned_pabl_fb = (atoi(v) != 0);
+        } else if (strcmp(k, "ksud_patch_ota") == 0) {
+            g_cfg.ksud_patch_ota = (atoi(v) != 0);
+        } else if (strcmp(k, "ksud_kmi") == 0) {
+            if (*v) {
+                snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "%s", v);
+            }
         }
     }
     fclose(fp);
@@ -1046,6 +1057,30 @@ static int setup_shadow_devices(void)
         }
     }
 
+    /* 4. Setup RO shadow for active init_boot if pure stock was previously archived */
+    {
+        char ib_stock[PATH_MAX];
+        snprintf(ib_stock, sizeof(ib_stock), "%s/%s/init_boot.img", PABL_STOCK_DIR, slot_name(g_active_slot));
+        uint8_t ib_sha[32];
+        char ib_err[128];
+        if (access(ib_stock, R_OK) == 0 &&
+            verify_optional_sha256_sidecar(ib_stock, ib_sha, ib_err, sizeof(ib_err)) == 0 &&
+            g_loop_count < MAX_SHADOW_LOOPS) {
+            char ib_part[32];
+            snprintf(ib_part, sizeof(ib_part), "init_boot%s", slot_suffix(g_active_slot));
+            shadow_loop_t *sl = &g_loops[g_loop_count];
+            memset(sl, 0, sizeof(*sl));
+            snprintf(sl->byname_name, sizeof(sl->byname_name), "%s", ib_part);
+            snprintf(sl->backing_path, sizeof(sl->backing_path), "%s", ib_stock);
+            snprintf(sl->selinux_ctx, sizeof(sl->selinux_ctx), "%s", SELINUX_CTX_BOOT_BLK);
+            if (attach_loop_device(sl->backing_path, 1, sl->selinux_ctx,
+                                   &sl->loop_nr, sl->loop_dev, sizeof(sl->loop_dev)) == 0) {
+                log_msg("INFO", "Active init_boot RO shadow: %s -> %s", sl->byname_name, sl->loop_dev);
+                g_loop_count++;
+            }
+        }
+    }
+
     save_loops_state();
     return 0;
 }
@@ -1359,6 +1394,219 @@ static int write_file_to_block_verified(const char *src_path, const char *part_d
     return rc;
 }
 
+static int resolve_ksud_path(char *out, size_t out_sz)
+{
+    static const char *cands[] = { "/data/adb/ksud", "/data/adb/ksu/bin/ksud" };
+    for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+        if (access(cands[i], X_OK) == 0) {
+            snprintf(out, out_sz, "%s", cands[i]);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int is_valid_kmi_str(const char *s)
+{
+    if (!s || strncmp(s, "android", 7) != 0) return 0;
+    int has_dash = 0, has_dot = 0;
+    size_t len = strlen(s);
+    if (len < 10 || len >= 64) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '-') has_dash = 1;
+        else if (c == '.') has_dot = 1;
+        else if (!isalnum(c) && c != '_') return 0;
+    }
+    return (has_dash && has_dot);
+}
+
+static int detect_ksud_kmi(const char *ksud_path, char *out_kmi, size_t out_sz, char *err, size_t err_sz)
+{
+    if (g_cfg.ksud_kmi[0] != '\0' && strcmp(g_cfg.ksud_kmi, "auto") != 0) {
+        if (!is_valid_kmi_str(g_cfg.ksud_kmi)) {
+            snprintf(err, err_sz, "invalid ksud_kmi '%s' in config.conf", g_cfg.ksud_kmi);
+            return -1;
+        }
+        snprintf(out_kmi, out_sz, "%s", g_cfg.ksud_kmi);
+        return 0;
+    }
+
+    int pfd[2];
+    if (pipe2(pfd, O_CLOEXEC) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(pfd[0]);
+            dup2(pfd[1], STDOUT_FILENO);
+            close(pfd[1]);
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) {
+                dup2(dn, STDIN_FILENO);
+                dup2(dn, STDERR_FILENO);
+                close(dn);
+            }
+            char *argv[] = { (char *)ksud_path, (char *)"boot-info", (char *)"current-kmi", NULL };
+            execv(ksud_path, argv);
+            _exit(127);
+        }
+        close(pfd[1]);
+        char buf[128] = {0};
+        size_t total = 0;
+        while (total + 1 < sizeof(buf)) {
+            ssize_t n = read(pfd[0], buf + total, sizeof(buf) - 1 - total);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (n == 0) break;
+            total += (size_t)n;
+        }
+        close(pfd[0]);
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+            char *t = trim_ws(buf);
+            if (is_valid_kmi_str(t)) {
+                snprintf(out_kmi, out_sz, "%s", t);
+                return 0;
+            }
+        }
+    }
+
+    struct utsname uts;
+    if (uname(&uts) == 0) {
+        unsigned int maj = 0, min = 0;
+        const char *andr = strstr(uts.release, "-android");
+        if (sscanf(uts.release, "%u.%u", &maj, &min) == 2 && andr != NULL) {
+            const char *gp = andr + 8;
+            unsigned int gen = 0;
+            if (isdigit((unsigned char)*gp)) {
+                while (isdigit((unsigned char)*gp)) {
+                    gen = gen * 10U + (unsigned int)(*gp - '0');
+                    gp++;
+                }
+                char cand[64];
+                snprintf(cand, sizeof(cand), "android%u-%u.%u", gen, maj, min);
+                if (is_valid_kmi_str(cand)) {
+                    snprintf(out_kmi, out_sz, "%s", cand);
+                    return 0;
+                }
+            }
+        }
+    }
+
+    snprintf(err, err_sz, "cannot detect KMI for ksud boot-patch (set ksud_kmi in config.conf)");
+    return -1;
+}
+
+static void cleanup_dir_files(const char *dir_path)
+{
+    DIR *d = opendir(dir_path);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        char full[PATH_MAX];
+        snprintf(full, sizeof(full), "%s/%s", dir_path, de->d_name);
+        unlink(full);
+    }
+    closedir(d);
+}
+
+static int run_ksud_ota_boot_patch(const char *ksud_path, const char *kmi, int target_slot,
+                                   char *err, size_t err_sz)
+{
+    char ib_name[32], ib_dev[PATH_MAX];
+    snprintf(ib_name, sizeof(ib_name), "init_boot%s", slot_suffix(target_slot));
+    int has_ib = (resolve_real_part_dev(ib_name, ib_dev, sizeof(ib_dev)) == 0);
+    int ib_had_fro = 0, ib_old_fro = 0, ib_old_blkro = 0;
+
+    if (has_ib) {
+        char bak_path[PATH_MAX];
+        snprintf(bak_path, sizeof(bak_path), "%s/%s/init_boot.img",
+                 PABL_STOCK_DIR, slot_name(target_slot));
+        if (atomic_backup_partition(ib_dev, bak_path, err, err_sz) != 0) {
+            return -1;
+        }
+        log_msg("INFO", "Archived stock %s -> %s", ib_name, bak_path);
+        prepare_block_rw(ib_dev, &ib_had_fro, &ib_old_fro, &ib_old_blkro);
+    }
+
+    if (mkdir_p(PABL_KSUD_TMP_DIR, 0700) != 0) {
+        if (has_ib) restore_block_ro(ib_dev, ib_had_fro, ib_old_fro, ib_old_blkro);
+        snprintf(err, err_sz, "mkdir %s failed: %s", PABL_KSUD_TMP_DIR, strerror(errno));
+        return -1;
+    }
+    cleanup_dir_files(PABL_KSUD_TMP_DIR);
+
+    int lfd = open(PABL_KSUD_LOG_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (lfd >= 0) close(lfd);
+        if (has_ib) restore_block_ro(ib_dev, ib_had_fro, ib_old_fro, ib_old_blkro);
+        snprintf(err, err_sz, "fork for ksud failed: %s", strerror(errno));
+        return -1;
+    }
+    if (pid == 0) {
+        setenv("PATH", "/data/adb/ksu/bin:/system/bin:/vendor/bin:/sbin", 1);
+        if (chdir(PABL_KSUD_TMP_DIR) != 0) {
+            _exit(125);
+        }
+        int dn = open("/dev/null", O_RDONLY);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            close(dn);
+        }
+        if (lfd >= 0) {
+            dup2(lfd, STDOUT_FILENO);
+            dup2(lfd, STDERR_FILENO);
+            close(lfd);
+        }
+        char *argv[] = {
+            (char *)ksud_path,
+            (char *)"boot-patch",
+            (char *)"--ota",
+            (char *)"--kmi",
+            (char *)kmi,
+            (char *)"--flash",
+            NULL
+        };
+        execv(ksud_path, argv);
+        _exit(127);
+    }
+
+    if (lfd >= 0) close(lfd);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+
+    if (has_ib) {
+        restore_block_ro(ib_dev, ib_had_fro, ib_old_fro, ib_old_blkro);
+    }
+    cleanup_dir_files(PABL_KSUD_TMP_DIR);
+
+    char last_line[256] = {0};
+    FILE *fp = fopen(PABL_KSUD_LOG_FILE, "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            char *t = trim_ws(line);
+            if (*t) snprintf(last_line, sizeof(last_line), "%s", t);
+        }
+        fclose(fp);
+    }
+
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        snprintf(err, err_sz, "ksud boot-patch --ota --kmi %s --flash failed (rc=%d): %s",
+                 kmi, rc, last_line[0] ? last_line : "see logs/ksud_patch.log");
+        return -1;
+    }
+
+    log_msg("INFO", "ksud boot-patch --ota --kmi %s --flash succeeded (%s)",
+            kmi, last_line[0] ? last_line : "done");
+    return 0;
+}
+
 static int handle_migrate(int target_slot, char *err, size_t err_sz)
 {
     pthread_mutex_lock(&g_mig_lock);
@@ -1415,6 +1663,19 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
             goto fail;
         }
         close(dfd);
+    }
+
+    char ksud_path[PATH_MAX] = {0};
+    char ksud_kmi[64] = {0};
+    if (g_cfg.ksud_patch_ota) {
+        if (resolve_ksud_path(ksud_path, sizeof(ksud_path)) != 0) {
+            snprintf(err, err_sz, "ksud binary not found (/data/adb/ksud or /data/adb/ksu/bin/ksud)");
+            goto fail;
+        }
+        if (detect_ksud_kmi(ksud_path, ksud_kmi, sizeof(ksud_kmi), err, err_sz) != 0) {
+            goto fail;
+        }
+        log_msg("INFO", "Pre-flight ksud ready: %s (kmi=%s)", ksud_path, ksud_kmi);
     }
 
     /* 2. Prepare front PABL-FB buffer and expected OEM pubkey from active slot */
@@ -1629,6 +1890,13 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         }
         log_msg("INFO", "Backfilled pinned %s -> %s (%s) & verified sha256",
                 pinned_paths[i], target_devs[i], g_cfg.pinned[i].part_base);
+    }
+
+    /* 6b. Archive stock init_boot_<target> & run mandatory KernelSU OTA patch */
+    if (g_cfg.ksud_patch_ota) {
+        if (run_ksud_ota_boot_patch(ksud_path, ksud_kmi, target_slot, err, err_sz) != 0) {
+            goto fail;
+        }
     }
 
     /* 7. Record migration completion */
@@ -2095,11 +2363,36 @@ static int cmd_status(void)
             }
         }
     }
+    if (slot >= 0) {
+        char ibpath[PATH_MAX];
+        snprintf(ibpath, sizeof(ibpath), "%s/%s/init_boot.img", PABL_STOCK_DIR, slot_name(slot));
+        uint8_t ib_sha[32];
+        if (access(ibpath, R_OK) == 0 && hash_path_sha256(ibpath, ib_sha, NULL, 0) == 0) {
+            char hex[65];
+            pabl_sha256_hex(ib_sha, hex);
+            printf("  stock/%s/init_boot : PRESENT (sha256=%.16s...)\n", slot_name(slot), hex);
+        } else {
+            printf("  stock/%s/init_boot : MISSING (will auto-archive on next OTA)\n", slot_name(slot));
+        }
+    }
 
     int boot_ok = 0;
     const char *boot_desc = "UNKNOWN";
     inspect_active_boot_state(slot, NULL, &boot_ok, &boot_desc);
     printf("Active Boot State : %s\n", boot_desc);
+
+    if (!g_cfg.ksud_patch_ota) {
+        printf("KernelSU OTA Patch: DISABLED\n");
+    } else {
+        char kp[PATH_MAX] = {0}, kk[64] = {0}, kerr[128] = {0};
+        if (resolve_ksud_path(kp, sizeof(kp)) != 0) {
+            printf("KernelSU OTA Patch: MISSING ksud binary\n");
+        } else if (detect_ksud_kmi(kp, kk, sizeof(kk), kerr, sizeof(kerr)) != 0) {
+            printf("KernelSU OTA Patch: KMI ERROR (%s)\n", kerr);
+        } else {
+            printf("KernelSU OTA Patch: ENABLED (ksud=%s, kmi=%s)\n", kp, kk);
+        }
+    }
 
     char clean_reason[128] = "unknown";
     int stock_clean = (slot >= 0) ? is_stock_baseline_clean(slot, clean_reason, sizeof(clean_reason)) : 0;
