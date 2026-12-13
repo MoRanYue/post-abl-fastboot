@@ -238,6 +238,108 @@ static int detect_active_slot(void)
     return -1;
 }
 
+static void get_build_fingerprint(char *out, size_t out_sz)
+{
+    snprintf(out, out_sz, "unknown");
+    FILE *fp = popen("getprop ro.build.fingerprint 2>/dev/null", "r");
+    if (fp) {
+        char buf[256] = {0};
+        if (fgets(buf, sizeof(buf), fp)) {
+            char *t = trim_ws(buf);
+            if (*t) snprintf(out, out_sz, "%s", t);
+        }
+        pclose(fp);
+    }
+}
+
+static int write_kv_meta(const char *path, const char *fmt, ...)
+{
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    va_list ap;
+    va_start(ap, fmt);
+    vdprintf(fd, fmt, ap);
+    va_end(ap);
+    fsync(fd);
+    close(fd);
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static void write_baseline_meta(int slot, const char *state, const char *source, const char *fp)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s/baseline.meta", PABL_STOCK_DIR, slot_name(slot));
+    (void)write_kv_meta(path, "state=%s\nsource=%s\nfingerprint=%s\ntime=%lld\n",
+                        state, source, (fp && fp[0]) ? fp : "unknown", (long long)time(NULL));
+}
+
+static int read_baseline_meta(int slot, char *out_state, size_t s_sz,
+                              char *out_src, size_t src_sz,
+                              char *out_fp, size_t fp_sz)
+{
+    if (out_state && s_sz) out_state[0] = '\0';
+    if (out_src && src_sz) out_src[0] = '\0';
+    if (out_fp && fp_sz) out_fp[0] = '\0';
+
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s/baseline.meta", PABL_STOCK_DIR, slot_name(slot));
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1;
+
+    char line[384];
+    while (fgets(line, sizeof(line), fp)) {
+        char *s = trim_ws(line);
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = trim_ws(s);
+        char *v = trim_ws(eq + 1);
+        if (strcmp(k, "state") == 0 && out_state) snprintf(out_state, s_sz, "%s", v);
+        else if (strcmp(k, "source") == 0 && out_src) snprintf(out_src, src_sz, "%s", v);
+        else if (strcmp(k, "fingerprint") == 0 && out_fp) snprintf(out_fp, fp_sz, "%s", v);
+    }
+    fclose(fp);
+    return 0;
+}
+
+static void write_pinned_meta(const char *source, int captured_slot)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/pinned.meta", PABL_PINNED_DIR);
+    (void)write_kv_meta(path, "source=%s\ncaptured_slot=%s\ntime=%lld\n",
+                        source, (captured_slot >= 0) ? slot_suffix(captured_slot) : "manual",
+                        (long long)time(NULL));
+}
+
+static int read_pinned_meta(char *out_src, size_t src_sz, char *out_slot, size_t slot_sz)
+{
+    if (out_src && src_sz) snprintf(out_src, src_sz, "unknown");
+    if (out_slot && slot_sz) snprintf(out_slot, slot_sz, "unknown");
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/pinned.meta", PABL_PINNED_DIR);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1;
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        char *s = trim_ws(line);
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = trim_ws(s);
+        char *v = trim_ws(eq + 1);
+        if (strcmp(k, "source") == 0 && out_src) snprintf(out_src, src_sz, "%s", v);
+        else if (strcmp(k, "captured_slot") == 0 && out_slot) snprintf(out_slot, slot_sz, "%s", v);
+    }
+    fclose(fp);
+    return 0;
+}
+
 static int get_fd_byte_size(int fd, uint64_t *out_sz)
 {
     struct stat st;
@@ -272,6 +374,8 @@ static int resolve_real_part_dev(const char *part_name, char *out_dev, size_t ou
     }
     return -1;
 }
+
+static int atomic_backup_partition(const char *part_dev, const char *dst_path, char *err, size_t err_sz);
 
 static int copy_fd_region(int src_fd, uint64_t src_off, int dst_fd, uint64_t dst_off, uint64_t len)
 {
@@ -447,6 +551,122 @@ static int attach_loop_device(const char *backing_path, int readonly, const char
     return 0;
 }
 
+static int hash_path_sha256(const char *path, uint8_t out_sha[32], char *err, size_t err_sz)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (err) snprintf(err, err_sz, "cannot open %s: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (get_fd_byte_size(fd, &sz) != 0 || sz == 0 || pabl_sha256_fd(fd, 0, sz, out_sha) != 0) {
+        close(fd);
+        if (err) snprintf(err, err_sz, "cannot hash %s", path);
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
+static int is_stock_baseline_clean(int slot, char *reason_buf, size_t reason_sz)
+{
+    char state[32] = {0}, src[64] = {0}, fp[256] = {0};
+    int has_meta = (read_baseline_meta(slot, state, sizeof(state), src, sizeof(src), fp, sizeof(fp)) == 0);
+    if (has_meta && strcmp(state, "CLEAN") != 0) {
+        snprintf(reason_buf, reason_sz, "marked %s", state[0] ? state : "DIRTY");
+        return 0;
+    }
+
+    for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+        char stock_path[PATH_MAX];
+        snprintf(stock_path, sizeof(stock_path), "%s/%s/%s.img",
+                 PABL_STOCK_DIR, slot_name(slot), g_cfg.pinned[i].part_base);
+        if (access(stock_path, R_OK) != 0) {
+            snprintf(reason_buf, reason_sz, "missing %s", g_cfg.pinned[i].part_base);
+            return 0;
+        }
+        uint8_t s_sha[32];
+        char err[128];
+        if (verify_optional_sha256_sidecar(stock_path, s_sha, err, sizeof(err)) != 0) {
+            snprintf(reason_buf, reason_sz, "corrupt %s", g_cfg.pinned[i].part_base);
+            return 0;
+        }
+        if (!has_meta || strcmp(src, "native_noavb_confirmed") != 0) {
+            char pinned_path[PATH_MAX];
+            snprintf(pinned_path, sizeof(pinned_path), "%s/%s.img",
+                     PABL_PINNED_DIR, g_cfg.pinned[i].part_base);
+            uint8_t p_sha[32];
+            if (access(pinned_path, R_OK) == 0 &&
+                hash_path_sha256(pinned_path, p_sha, NULL, 0) == 0 &&
+                memcmp(s_sha, p_sha, 32) == 0) {
+                snprintf(reason_buf, reason_sz,
+                         "DIRTY (%s matches pinned NO_AVB)", g_cfg.pinned[i].part_base);
+                return 0;
+            }
+        }
+    }
+
+    if (!has_meta) {
+        snprintf(reason_buf, reason_sz, "UNVERIFIED (missing baseline.meta)");
+        return 0;
+    }
+    snprintf(reason_buf, reason_sz, "CLEAN (%s)", src[0] ? src : "verified");
+    return 1;
+}
+
+static int capture_pinned_from_active(int force, int quiet)
+{
+    ensure_dirs();
+    load_config();
+    int slot = detect_active_slot();
+    if (slot < 0) {
+        if (!quiet) fprintf(stderr, "capture-pinned: cannot detect active slot\n");
+        return 1;
+    }
+
+    int captured_any = 0;
+    for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+        const pinned_part_cfg_t *pc = &g_cfg.pinned[i];
+        char dst[PATH_MAX];
+        snprintf(dst, sizeof(dst), "%s/%s.img", PABL_PINNED_DIR, pc->part_base);
+        if (!force && access(dst, R_OK) == 0) {
+            uint8_t existing_sha[32];
+            char err[128];
+            if (verify_optional_sha256_sidecar(dst, existing_sha, err, sizeof(err)) == 0) {
+                if (!quiet) printf("pinned/%s.img already present (kept; pass --force to recapture)\n", pc->part_base);
+                continue;
+            }
+        }
+
+        char part_slot[64], part_dev[PATH_MAX];
+        snprintf(part_slot, sizeof(part_slot), "%s%s", pc->part_base, slot_suffix(slot));
+        if (resolve_real_part_dev(part_slot, part_dev, sizeof(part_dev)) != 0) {
+            if (!quiet) fprintf(stderr, "capture-pinned: cannot resolve %s\n", part_slot);
+            return 1;
+        }
+        char err[256] = {0};
+        if (atomic_backup_partition(part_dev, dst, err, sizeof(err)) != 0) {
+            if (!quiet) fprintf(stderr, "capture-pinned: %s\n", err);
+            return 1;
+        }
+        uint8_t sha[32];
+        char hex[65] = {0};
+        if (hash_path_sha256(dst, sha, NULL, 0) == 0) {
+            pabl_sha256_hex(sha, hex);
+        }
+        if (!quiet) printf("Captured working NO_AVB %s (%s) -> %s (sha256=%.16s...)\n",
+                           part_slot, part_dev, dst, hex);
+        log_msg("INFO", "Captured pinned/%s.img from active %s (sha256=%.16s...)",
+                pc->part_base, part_slot, hex);
+        captured_any = 1;
+    }
+
+    if (captured_any || force) {
+        write_pinned_meta("active_slot_capture", slot);
+    }
+    return 0;
+}
+
 static int setup_shadow_devices(void)
 {
     detach_stale_loops();
@@ -548,35 +768,33 @@ static int setup_shadow_devices(void)
         }
     }
 
-    /* 3. Setup RO shadows for pinned partitions (abl, xbl) on active slot */
-    for (size_t i = 0; i < g_cfg.pinned_count && g_loop_count < MAX_SHADOW_LOOPS; i++) {
-        const pinned_part_cfg_t *pc = &g_cfg.pinned[i];
-        char part_slot[64];
-        snprintf(part_slot, sizeof(part_slot), "%s%s", pc->part_base, slot_suffix(g_active_slot));
-        char stock_path[PATH_MAX];
-        snprintf(stock_path, sizeof(stock_path), "%s/%s/%s.img",
-                 PABL_STOCK_DIR, slot_name(g_active_slot), pc->part_base);
-        if (access(stock_path, R_OK) != 0) {
-            log_msg("WARN", "Stock baseline missing for %s (%s); skipping RO shadow",
-                    part_slot, stock_path);
-            continue;
-        }
-        uint8_t dummy_sha[32];
-        char err[256];
-        if (verify_optional_sha256_sidecar(stock_path, dummy_sha, err, sizeof(err)) != 0) {
-            log_msg("ERROR", "Baseline integrity error (%s); skipping shadow", err);
-            continue;
-        }
-
-        shadow_loop_t *sl = &g_loops[g_loop_count];
-        memset(sl, 0, sizeof(*sl));
-        snprintf(sl->byname_name, sizeof(sl->byname_name), "%s", part_slot);
-        snprintf(sl->backing_path, sizeof(sl->backing_path), "%s", stock_path);
-        snprintf(sl->selinux_ctx, sizeof(sl->selinux_ctx), "%s", pc->selinux_ctx);
-        if (attach_loop_device(sl->backing_path, 1, sl->selinux_ctx,
-                               &sl->loop_nr, sl->loop_dev, sizeof(sl->loop_dev)) == 0) {
-            log_msg("INFO", "Active pinned RO shadow: %s -> %s", sl->byname_name, sl->loop_dev);
-            g_loop_count++;
+    /* 3. Setup RO shadows for pinned partitions (abl, xbl) on active slot ONLY if baseline is CLEAN */
+    {
+        char clean_reason[128] = {0};
+        if (!is_stock_baseline_clean(g_active_slot, clean_reason, sizeof(clean_reason))) {
+            log_msg("WARN", "Active slot %s stock baseline not CLEAN (%s); skipping RO shadows "
+                    "(Full OTA ready; Incremental OTA requires clean baseline)",
+                    slot_suffix(g_active_slot), clean_reason);
+        } else {
+            for (size_t i = 0; i < g_cfg.pinned_count && g_loop_count < MAX_SHADOW_LOOPS; i++) {
+                const pinned_part_cfg_t *pc = &g_cfg.pinned[i];
+                char part_slot[64];
+                snprintf(part_slot, sizeof(part_slot), "%s%s", pc->part_base, slot_suffix(g_active_slot));
+                char stock_path[PATH_MAX];
+                snprintf(stock_path, sizeof(stock_path), "%s/%s/%s.img",
+                         PABL_STOCK_DIR, slot_name(g_active_slot), pc->part_base);
+                shadow_loop_t *sl = &g_loops[g_loop_count];
+                memset(sl, 0, sizeof(*sl));
+                snprintf(sl->byname_name, sizeof(sl->byname_name), "%s", part_slot);
+                snprintf(sl->backing_path, sizeof(sl->backing_path), "%s", stock_path);
+                snprintf(sl->selinux_ctx, sizeof(sl->selinux_ctx), "%s", pc->selinux_ctx);
+                if (attach_loop_device(sl->backing_path, 1, sl->selinux_ctx,
+                                       &sl->loop_nr, sl->loop_dev, sizeof(sl->loop_dev)) == 0) {
+                    log_msg("INFO", "Active pinned RO shadow: %s -> %s (%s)",
+                            sl->byname_name, sl->loop_dev, clean_reason);
+                    g_loop_count++;
+                }
+            }
         }
     }
 
@@ -1045,6 +1263,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         log_msg("INFO", "Archived stock %s%s -> %s",
                 g_cfg.pinned[i].part_base, slot_suffix(target_slot), bak_path);
     }
+    write_baseline_meta(target_slot, "CLEAN", "ota_auto_archive", "ota_pending");
 
     /* 5. Migrate PABL-FB + lossless TrailingBoot to target boot_<target> via staging file */
     {
@@ -1191,6 +1410,8 @@ static int run_daemon(void)
     log_msg("INFO", "pabl_otad starting (active_slot=%s, pinned=%zu)",
             slot_suffix(g_active_slot), g_cfg.pinned_count);
 
+    (void)capture_pinned_from_active(0, 1);
+
     if (setup_shadow_devices() != 0) {
         log_msg("ERROR", "setup_shadow_devices failed");
         return 1;
@@ -1310,18 +1531,65 @@ static int cmd_verify_boot(const char *path)
     return 1;
 }
 
-static int copy_with_sha256(const char *src, const char *dst, char *err, size_t err_sz)
+static int check_clean_stock_candidate(int slot, int active_slot, const char *part_base,
+                                       const char *src_path, int native_noavb,
+                                       char *err, size_t err_sz)
 {
-    int rc = atomic_backup_partition(src, dst, err, err_sz);
-    return rc;
+    if (!native_noavb && strncmp(src_path, "/dev/block/", 11) == 0) {
+        snprintf(err, err_sz,
+                 "REFUSED: dumping live %s (%s) creates a DIRTY stock baseline that breaks incremental OTA diffing! "
+                 "Supply the unmodified stock image for your current OS build, use 'capture-pinned' + 1 Full OTA "
+                 "to self-heal, or pass --stock-is-native-noavb if this build's stock %s natively supports NO_AVB.",
+                 part_base, src_path, part_base);
+        return -1;
+    }
+
+    uint8_t cand_sha[32];
+    if (hash_path_sha256(src_path, cand_sha, err, err_sz) != 0) {
+        return -1;
+    }
+
+    if (!native_noavb) {
+        char pinned_path[PATH_MAX];
+        snprintf(pinned_path, sizeof(pinned_path), "%s/%s.img", PABL_PINNED_DIR, part_base);
+        uint8_t pinned_sha[32];
+        if (access(pinned_path, R_OK) == 0 &&
+            hash_path_sha256(pinned_path, pinned_sha, NULL, 0) == 0 &&
+            memcmp(cand_sha, pinned_sha, 32) == 0) {
+            snprintf(err, err_sz,
+                     "REFUSED: %s matches pinned NO_AVB %s.img (dirty baseline)! "
+                     "Supply unmodified stock %s for your current OS build, or rely on 1 Full OTA to self-heal.",
+                     src_path, part_base, part_base);
+            return -1;
+        }
+
+        if (slot == active_slot) {
+            char part_slot[64], live_dev[PATH_MAX];
+            snprintf(part_slot, sizeof(part_slot), "%s%s", part_base, slot_suffix(slot));
+            uint8_t live_sha[32];
+            if (resolve_real_part_dev(part_slot, live_dev, sizeof(live_dev)) == 0 &&
+                hash_path_sha256(live_dev, live_sha, NULL, 0) == 0 &&
+                memcmp(cand_sha, live_sha, 32) == 0) {
+                snprintf(err, err_sz,
+                         "REFUSED: %s is byte-identical to live booted %s (%s)! "
+                         "Live booted %s is the replaced NO_AVB binary, not clean stock. "
+                         "Use 'capture-pinned' + 1 Full OTA to self-heal, or pass --stock-is-native-noavb if confirmed native.",
+                         src_path, part_slot, live_dev, part_base);
+                return -1;
+            }
+        }
+    }
+    return 0;
 }
 
 static int cmd_init_baseline(int argc, char **argv)
 {
     ensure_dirs();
+    load_config();
     const char *slot_arg = NULL;
     const char *stock_abl = NULL, *stock_xbl = NULL, *stock_boot = NULL;
     const char *pinned_abl = NULL, *pinned_xbl = NULL, *pinned_pabl = NULL;
+    int native_noavb = 0;
 
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--slot") == 0 && i + 1 < argc) slot_arg = argv[++i];
@@ -1331,50 +1599,40 @@ static int cmd_init_baseline(int argc, char **argv)
         else if (strcmp(argv[i], "--pinned-abl") == 0 && i + 1 < argc) pinned_abl = argv[++i];
         else if (strcmp(argv[i], "--pinned-xbl") == 0 && i + 1 < argc) pinned_xbl = argv[++i];
         else if (strcmp(argv[i], "--pinned-pabl-fb") == 0 && i + 1 < argc) pinned_pabl = argv[++i];
+        else if (strcmp(argv[i], "--stock-is-native-noavb") == 0) native_noavb = 1;
         else {
             fprintf(stderr, "unknown argument: %s\n", argv[i]);
             return 1;
         }
     }
 
-    if (!slot_arg || (strcmp(slot_arg, "a") != 0 && strcmp(slot_arg, "b") != 0)) {
-        fprintf(stderr, "must specify --slot a|b\n");
-        return 1;
+    int active_slot = detect_active_slot();
+    int target_slot = -1;
+    if (slot_arg) {
+        if (strcmp(slot_arg, "a") == 0 || strcmp(slot_arg, "_a") == 0) target_slot = 0;
+        else if (strcmp(slot_arg, "b") == 0 || strcmp(slot_arg, "_b") == 0) target_slot = 1;
+        else {
+            fprintf(stderr, "invalid --slot %s (expected a or b)\n", slot_arg);
+            return 1;
+        }
+    } else {
+        target_slot = active_slot;
+        if (target_slot < 0) {
+            fprintf(stderr, "cannot auto-detect active slot; specify --slot a|b\n");
+            return 1;
+        }
     }
-    const char *sname = (strcmp(slot_arg, "a") == 0) ? "slot_a" : "slot_b";
-    char err[256] = {0};
+    const char *sname = slot_name(target_slot);
+    char err[512] = {0};
 
-    if (stock_abl) {
-        char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/%s/abl.img", PABL_STOCK_DIR, sname);
-        if (copy_with_sha256(stock_abl, dst, err, sizeof(err)) != 0) {
-            fprintf(stderr, "stock-abl error: %s\n", err);
-            return 1;
-        }
-        printf("Imported stock abl -> %s\n", dst);
+    if (!pinned_abl && !pinned_xbl) {
+        (void)capture_pinned_from_active(0, 0);
     }
-    if (stock_xbl) {
-        char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/%s/xbl.img", PABL_STOCK_DIR, sname);
-        if (copy_with_sha256(stock_xbl, dst, err, sizeof(err)) != 0) {
-            fprintf(stderr, "stock-xbl error: %s\n", err);
-            return 1;
-        }
-        printf("Imported stock xbl -> %s\n", dst);
-    }
-    if (stock_boot) {
-        char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/%s/boot.img", PABL_STOCK_DIR, sname);
-        if (copy_with_sha256(stock_boot, dst, err, sizeof(err)) != 0) {
-            fprintf(stderr, "stock-boot error: %s\n", err);
-            return 1;
-        }
-        printf("Imported stock boot -> %s\n", dst);
-    }
+
     if (pinned_abl) {
         char dst[PATH_MAX];
         snprintf(dst, sizeof(dst), "%s/abl.img", PABL_PINNED_DIR);
-        if (copy_with_sha256(pinned_abl, dst, err, sizeof(err)) != 0) {
+        if (atomic_backup_partition(pinned_abl, dst, err, sizeof(err)) != 0) {
             fprintf(stderr, "pinned-abl error: %s\n", err);
             return 1;
         }
@@ -1383,20 +1641,75 @@ static int cmd_init_baseline(int argc, char **argv)
     if (pinned_xbl) {
         char dst[PATH_MAX];
         snprintf(dst, sizeof(dst), "%s/xbl.img", PABL_PINNED_DIR);
-        if (copy_with_sha256(pinned_xbl, dst, err, sizeof(err)) != 0) {
+        if (atomic_backup_partition(pinned_xbl, dst, err, sizeof(err)) != 0) {
             fprintf(stderr, "pinned-xbl error: %s\n", err);
             return 1;
         }
         printf("Imported pinned xbl -> %s\n", dst);
     }
+    if (pinned_abl || pinned_xbl) {
+        write_pinned_meta("user_import", -1);
+    }
     if (pinned_pabl) {
         char dst[PATH_MAX];
         snprintf(dst, sizeof(dst), "%s/pabl_fb.img", PABL_PINNED_DIR);
-        if (copy_with_sha256(pinned_pabl, dst, err, sizeof(err)) != 0) {
+        if (atomic_backup_partition(pinned_pabl, dst, err, sizeof(err)) != 0) {
             fprintf(stderr, "pinned-pabl-fb error: %s\n", err);
             return 1;
         }
         printf("Imported pinned pabl_fb -> %s\n", dst);
+    }
+
+    int imported_stock = 0;
+    if (stock_abl) {
+        if (check_clean_stock_candidate(target_slot, active_slot, "abl",
+                                        stock_abl, native_noavb, err, sizeof(err)) != 0) {
+            fprintf(stderr, "stock-abl error: %s\n", err);
+            return 1;
+        }
+        char dst[PATH_MAX];
+        snprintf(dst, sizeof(dst), "%s/%s/abl.img", PABL_STOCK_DIR, sname);
+        if (atomic_backup_partition(stock_abl, dst, err, sizeof(err)) != 0) {
+            fprintf(stderr, "stock-abl error: %s\n", err);
+            return 1;
+        }
+        printf("Imported CLEAN stock abl -> %s\n", dst);
+        imported_stock = 1;
+    }
+    if (stock_xbl) {
+        if (check_clean_stock_candidate(target_slot, active_slot, "xbl",
+                                        stock_xbl, native_noavb, err, sizeof(err)) != 0) {
+            fprintf(stderr, "stock-xbl error: %s\n", err);
+            return 1;
+        }
+        char dst[PATH_MAX];
+        snprintf(dst, sizeof(dst), "%s/%s/xbl.img", PABL_STOCK_DIR, sname);
+        if (atomic_backup_partition(stock_xbl, dst, err, sizeof(err)) != 0) {
+            fprintf(stderr, "stock-xbl error: %s\n", err);
+            return 1;
+        }
+        printf("Imported CLEAN stock xbl -> %s\n", dst);
+        imported_stock = 1;
+    }
+    if (stock_boot) {
+        char dst[PATH_MAX];
+        snprintf(dst, sizeof(dst), "%s/%s/boot.img", PABL_STOCK_DIR, sname);
+        if (atomic_backup_partition(stock_boot, dst, err, sizeof(err)) != 0) {
+            fprintf(stderr, "stock-boot error: %s\n", err);
+            return 1;
+        }
+        printf("Imported stock boot -> %s\n", dst);
+    }
+
+    if (imported_stock) {
+        char clean_reason[128] = {0};
+        char fp[256] = {0};
+        get_build_fingerprint(fp, sizeof(fp));
+        write_baseline_meta(target_slot, "CLEAN",
+                            native_noavb ? "native_noavb_confirmed" : "user_clean_import", fp);
+        if (is_stock_baseline_clean(target_slot, clean_reason, sizeof(clean_reason))) {
+            printf("Baseline status (%s): %s\n", sname, clean_reason);
+        }
     }
     return 0;
 }
@@ -1405,26 +1718,91 @@ static int cmd_status(void)
 {
     load_config();
     int slot = detect_active_slot();
+    char fp[256] = {0};
+    get_build_fingerprint(fp, sizeof(fp));
     printf("Active Slot       : %s\n", (slot >= 0) ? slot_suffix(slot) : "unknown");
+    printf("Build Fingerprint : %s\n", fp);
     printf("Pinned Partitions :");
     for (size_t i = 0; i < g_cfg.pinned_count; i++) {
         printf(" %s", g_cfg.pinned[i].part_base);
     }
     printf("\n");
 
+    char p_src[64], p_slot[32];
+    read_pinned_meta(p_src, sizeof(p_src), p_slot, sizeof(p_slot));
+    printf("Pinned Source     : %s (slot=%s)\n", p_src, p_slot);
+
+    int all_pinned_ok = 1;
     for (size_t i = 0; i < g_cfg.pinned_count; i++) {
         char ppath[PATH_MAX];
         snprintf(ppath, sizeof(ppath), "%s/%s.img", PABL_PINNED_DIR, g_cfg.pinned[i].part_base);
-        printf("  pinned/%-8s : %s\n", g_cfg.pinned[i].part_base,
-               (access(ppath, R_OK) == 0) ? "OK" : "MISSING");
+        uint8_t sha[32];
+        char err[128];
+        if (access(ppath, R_OK) == 0 && verify_optional_sha256_sidecar(ppath, sha, err, sizeof(err)) == 0) {
+            char hex[65];
+            pabl_sha256_hex(sha, hex);
+            printf("  pinned/%-8s : OK (sha256=%.16s...)\n", g_cfg.pinned[i].part_base, hex);
+        } else {
+            printf("  pinned/%-8s : MISSING\n", g_cfg.pinned[i].part_base);
+            all_pinned_ok = 0;
+        }
         if (slot >= 0) {
             char spath[PATH_MAX];
             snprintf(spath, sizeof(spath), "%s/%s/%s.img",
                      PABL_STOCK_DIR, slot_name(slot), g_cfg.pinned[i].part_base);
-            printf("  stock/%s/%-3s : %s\n", slot_name(slot), g_cfg.pinned[i].part_base,
-                   (access(spath, R_OK) == 0) ? "OK" : "MISSING");
+            if (access(spath, R_OK) == 0 && hash_path_sha256(spath, sha, NULL, 0) == 0) {
+                char hex[65];
+                pabl_sha256_hex(sha, hex);
+                printf("  stock/%s/%-3s : PRESENT (sha256=%.16s...)\n",
+                       slot_name(slot), g_cfg.pinned[i].part_base, hex);
+            } else {
+                printf("  stock/%s/%-3s : MISSING\n", slot_name(slot), g_cfg.pinned[i].part_base);
+            }
         }
     }
+
+    int boot_ok = 0;
+    const char *boot_desc = "UNKNOWN";
+    if (slot >= 0) {
+        char bname[32], bdev[PATH_MAX];
+        snprintf(bname, sizeof(bname), "boot%s", slot_suffix(slot));
+        if (resolve_real_part_dev(bname, bdev, sizeof(bdev)) == 0) {
+            int bfd = open(bdev, O_RDONLY | O_CLOEXEC);
+            if (bfd >= 0) {
+                pabl_trailing_boot_meta_t meta;
+                char berr[128];
+                if (pabl_inspect_phys_boot_fd(bfd, &meta, NULL, NULL, NULL, berr, sizeof(berr)) == 0) {
+                    if (meta.flags & PABL_TB_FLAG_LOSSLESS_AVB) {
+                        boot_ok = 1;
+                        boot_desc = "LOSSLESS_V2 (self-reconstructs)";
+                    } else {
+                        char fb[PATH_MAX];
+                        snprintf(fb, sizeof(fb), "%s/%s/boot.img", PABL_STOCK_DIR, slot_name(slot));
+                        if (access(fb, R_OK) == 0) {
+                            boot_ok = 1;
+                            boot_desc = "LEGACY_V1 (using stock/boot.img fallback)";
+                        } else {
+                            boot_desc = "LEGACY_V1 (reflash PABL-FB+kernel_boot OR supply --stock-boot)";
+                        }
+                    }
+                } else {
+                    boot_desc = "NO PABL-FB TRAILING BOOT";
+                }
+                close(bfd);
+            }
+        }
+    }
+    printf("Active Boot State : %s\n", boot_desc);
+
+    char clean_reason[128] = "unknown";
+    int stock_clean = (slot >= 0) ? is_stock_baseline_clean(slot, clean_reason, sizeof(clean_reason)) : 0;
+    printf("Stock Baseline    : %s\n", clean_reason);
+    printf("Full OTA Ready    : %s\n",
+           all_pinned_ok ? "READY (self-heals target slot to CLEAN)" : "NOT READY (run capture-pinned)");
+    printf("Incr OTA Ready    : %s\n",
+           (all_pinned_ok && stock_clean && boot_ok)
+               ? "READY"
+               : "NOT READY (requires CLEAN stock abl/xbl + lossless boot; 1 Full OTA self-heals)");
 
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     int alive = 0;
@@ -1449,11 +1827,15 @@ static int cmd_status(void)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <daemon|status|verify-boot <path>|init-baseline ...>\n", argv[0]);
+        fprintf(stderr, "Usage: %s <daemon|status|capture-pinned [--force]|verify-boot <path>|init-baseline ...>\n", argv[0]);
         return 1;
     }
     if (strcmp(argv[1], "daemon") == 0) return run_daemon();
     if (strcmp(argv[1], "status") == 0) return cmd_status();
+    if (strcmp(argv[1], "capture-pinned") == 0) {
+        int force = (argc >= 3 && strcmp(argv[2], "--force") == 0);
+        return capture_pinned_from_active(force, 0);
+    }
     if (strcmp(argv[1], "verify-boot") == 0 && argc >= 3) return cmd_verify_boot(argv[2]);
     if (strcmp(argv[1], "init-baseline") == 0) return cmd_init_baseline(argc, argv);
     fprintf(stderr, "Unknown subcommand: %s\n", argv[1]);

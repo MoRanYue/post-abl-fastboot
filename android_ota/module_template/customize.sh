@@ -26,5 +26,14 @@ use_pinned_pabl_fb=0
 EOF
 fi
 
+ui_print "- Capturing working NO_AVB abl/xbl from active slot into pinned/..."
+if "$MODPATH/bin/pabl_otad" capture-pinned; then
+    ui_print "- Full OTA is ready immediately (target slot self-heals to CLEAN stock after 1st Full OTA)."
+else
+    ui_print "! Warning: capture-pinned could not run in installer; daemon will retry at boot."
+fi
+
 ui_print "- Data directory ready: /data/adb/pabl_ota"
-ui_print "- Remember to import stock & pinned abl/xbl baselines with pabl_otad init-baseline before OTA!"
+ui_print "- For immediate Incremental OTA on the current OS build, import genuine unmodified stock abl/xbl via:"
+ui_print "  pabl_otad init-baseline --stock-abl <clean_abl.img> --stock-xbl <clean_xbl.img>"
+ui_print "- Do NOT dump replaced live partitions into stock/ (pabl_otad refuses dirty baselines)."

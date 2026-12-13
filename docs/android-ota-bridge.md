@@ -61,21 +61,29 @@ bash android_ota/build_module.sh
 
 构建产物输出至 `android_ota/output/pabl_ota_bridge.zip`，可通过 KernelSU 管理器直接刷入并重启生效。
 
-### 2. 导入 Day-0 基线（OTA 前必做）
+### 2. Day-0 部署顺序与基线管理
 
-在首次执行系统更新前，需在设备 root shell 中导入当前活动槽位的原厂 `abl`/`xbl` 基线（供增量 OTA 做源镜像 diff）以及已知可用的 NO_AVB `abl`/`xbl` 镜像（供目标槽自动回填）。若当前槽位上的 PABL-FB 尚未升级为无损 `TrailingBoot`（`pabl_otad verify-boot` 显示 `LEGACY_V1`），可先通过 `fastboot flash pabl_fb` 更新最新固件并重刷一次 `kernel_boot`，或通过 `--stock-boot` 参数一并导入当前槽原厂 `boot.img` 作为回退源：
+按真实装机顺序，用户通常已经刷入 PABL-FB 与可用 NO_AVB `abl`/`xbl` 并开机进入 Android，随后安装 `pabl_ota_bridge.zip`：
+
+1. 安装模块时，`customize.sh` 会自动执行 `pabl_otad capture-pinned`（守护进程启动时亦会兜底执行），直接从当前已成功启动的活动槽位抓取可工作的 NO_AVB `abl`/`xbl` 存入 `/data/adb/pabl_ota/pinned/`（带 `.sha256` 与 `pinned.meta`）。此步骤不会触碰 `stock/` 目录，因此绝不会污染基线。
+2. 此时全量 OTA 已立即就绪；针对增量 OTA，请根据手头是否保留当前系统版本的纯净原厂镜像选择对应路径：
+
+路径 A：手头保留当前系统版本未修改的原厂 `abl`/`xbl`（可立即支持增量 OTA）
+
+通过 `init-baseline` 导入纯净原厂基线（`--slot` 省略时自动识别当前活动槽；`pinned/` 已有时无需重复传入 `--pinned-*`；若当前槽位仍为旧版 `LEGACY_V1` 尾随容器，可先刷入新版 PABL-FB 并重刷一次 `kernel_boot`，或附带 `--stock-boot`）：
 
 ```sh
 /data/adb/modules/pabl_ota_bridge/bin/pabl_otad init-baseline \
-  --slot b \
   --stock-abl /data/local/tmp/stock_abl_b.img \
   --stock-xbl /data/local/tmp/stock_xbl_b.img \
-  --stock-boot /data/local/tmp/stock_boot_b.img \
-  --pinned-abl /data/local/tmp/noavb_abl.img \
-  --pinned-xbl /data/local/tmp/noavb_xbl.img
+  --stock-boot /data/local/tmp/stock_boot_b.img
 ```
 
-导入后可通过以下命令核验基线状态、当前活动槽 `boot` 容器状态与守护进程在线状态：
+路径 B：当前版本已预先替换 `abl`/`xbl` 且未留存当前版本的纯净原厂备份（先全量自愈）
+
+无需执行 `init-baseline`，切勿将已替换的现役 `/dev/block/by-name/abl_<active>` 或 `xbl_<active>` 导入 `stock/`（`pabl_otad` 内置脏基线拦截会主动拒绝任何与 `pinned/` 或现役已替换分区哈希一致的输入以及 `/dev/block/` 设备路径；仅当确认旧版系统原厂 `abl`/`xbl` 原生支持 NO_AVB 时才可显式附加 `--stock-is-native-noavb`）。直接执行一次全量 OTA，`pabl_otad` 会在迁移期间自动归档新槽纯净原厂 `abl`/`xbl` 并写入 `baseline.meta`（`state=CLEAN`）及无损 `LOSSLESS_V2` 尾随 `boot`，自此后续全部增量 OTA 即可全自动正常进行。
+
+可通过以下命令随时检查基线纯净状态、当前活动槽 `boot` 容器状态以及全量/增量 OTA 就绪度：
 
 ```sh
 /data/adb/modules/pabl_ota_bridge/bin/pabl_otad status
