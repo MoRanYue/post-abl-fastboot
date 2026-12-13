@@ -1312,8 +1312,13 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         goto fail;
     }
     if (target_slot == g_active_slot) {
-        snprintf(err, err_sz, "target_slot %d equals active slot %d", target_slot, g_active_slot);
-        goto fail;
+        /* update_engine calls setActiveBootSlot(current_active_slot) inside ResetStatus()
+         * after a cancelled or failed OTA; pass through without touching baselines/partitions. */
+        log_msg("INFO", "setActiveBootSlot(%d) targets current active slot %s -> passthrough (reset/cancel)",
+                target_slot, slot_suffix(g_active_slot));
+        acquire_wakelock(0);
+        pthread_mutex_unlock(&g_mig_lock);
+        return 0;
     }
     if (!g_holes_ready) {
         snprintf(err, err_sz, "shadow GPT hole loop devices were not initialized");
