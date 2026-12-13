@@ -108,24 +108,30 @@ fastboot getvar log-display         # 返回 yes / no
 
 在 Fastboot 界面中执行 `oem toggle-log-display 0` 会立即清屏释放底部 1/3 日志区，并屏蔽后续 `LinuxLoader` 日志输出；执行 `oem toggle-log-display 1` 会立即恢复底部 1/3 区域日志输出。
 
-## `fastboot flash kernel_boot[_a|_b|_ab]` 与 `oem boot-android`（持久化尾随内核）
+## `fastboot flash kernel_boot[_a|_b|_ab]`、`pabl_fb[_a|_b|_ab]` 与 `oem boot-android`（持久化尾随内核与前段固件就地更新）
 
-用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入并持久化引导 Android / Linux `boot.img`，同时保留前段的 Post-ABL Fastboot。受 `IsDangerousCmdAllowed()` 门控（解锁态或开启 `oem allow-dangerous-commands 1` 时允许刷写）。
+用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入并持久化引导 Android / Linux `boot.img`，或仅更新前段 `[0x000000, 0x7FF000)` 的 Post-ABL Fastboot（`pabl_fb`）而完整保留尾随内核与 `0x7FF000` 元数据块。常规 `fastboot flash boot[_a|_b|_ab]` 仍整分区刷写（用于还原原厂整分区镜像）。均受 `IsDangerousCmdAllowed()` 门控（解锁态或开启 `oem allow-dangerous-commands 1` 时允许刷写）。
 
 ```powershell
-fastboot flash kernel_boot boot.img       # 刷写至当前活动槽位 boot_<slot> 尾随区
-fastboot flash kernel_boot_a boot.img     # 指定刷写至 boot_a 尾随区
-fastboot flash kernel_boot_b boot.img     # 指定刷写至 boot_b 尾随区
-fastboot flash kernel_boot_ab boot.img    # 同时校验并刷写至 boot_a 与 boot_b 尾随区
-fastboot oem boot-android                 # 立即从当前活动槽位尾随区加载并启动内核
-fastboot oem boot-recovery                # 立即从当前活动槽位尾随区引导进入 Recovery
-fastboot getvar trailing-boot             # 查询当前槽位尾随内核状态与有效字节数
-fastboot getvar primary-boot-os           # 查询持久化默认启动目标（fastboot / esp / android）
+fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img   # 仅更新当前槽位前段 PABL-FB，保留尾随内核
+fastboot flash pabl_fb_a output/uefi_tb522_nosb_v4.img # 指定更新 boot_a 前段 PABL-FB
+fastboot flash pabl_fb_b output/uefi_tb522_nosb_v4.img # 指定更新 boot_b 前段 PABL-FB
+fastboot flash pabl_fb_ab output/uefi_tb522_nosb_v4.img# 同时校验并更新 boot_a / boot_b 前段 PABL-FB
+fastboot getvar partition-size:pabl_fb                 # 返回前段可写容量上限 0x7ff000
+fastboot flash kernel_boot boot.img                    # 刷写至当前活动槽位 boot_<slot> 尾随区
+fastboot flash kernel_boot_a boot.img                  # 指定刷写至 boot_a 尾随区
+fastboot flash kernel_boot_b boot.img                  # 指定刷写至 boot_b 尾随区
+fastboot flash kernel_boot_ab boot.img                 # 同时校验并刷写至 boot_a 与 boot_b 尾随区
+fastboot oem boot-android                              # 立即从当前活动槽位尾随区加载并启动内核
+fastboot oem boot-recovery                             # 立即从当前活动槽位尾随区引导进入 Recovery
+fastboot getvar trailing-boot                          # 查询当前槽位尾随内核状态与有效字节数
+fastboot getvar primary-boot-os                        # 查询持久化默认启动目标（fastboot / esp / android）
 ```
 
 刷写时的前置校验与性能说明：
 
 - 仅接受未稀疏化的原始 Android Boot Image（v0–v4），拒绝 sparse / meta / UBI 格式镜像。
+- `pabl_fb` 前段严格限制：`ValidateAndPlanFrontPablImage()` 校验有效负载及扇区对齐后尺寸不得超过 `0x7FF000`（保留 `0x7FF000` 元数据块与 `0x800000..` 尾随区不写入），尾部若有多余字节必须全为 `0x00`；多槽位写完后会同步刷新对应槽位 `boot` GPT 启动属性与重试计数，并通过 `INFO Flashed PABL-FB to <slot> (<bytes> B)` 及 `INFO Trailing kernel preserved (<bytes> B)`（当检测到尾随内核保留完整时）回报结果。
 - 严格校验负载边界与尾部填充：若文件大小超出 `PurePayloadEnd`，会优先检测末尾 64 字节 `AVBf` footer 并以 64 字节展开扫描全零填充，确保单遍扫描；发现其他非零字节立即报错拒绝。
 - 紧凑型 AVB 元数据保留与硬件 CRC32：对带有 `AVB0` VBMeta 与 `AVBf` footer 的原厂或 Magisk 修补镜像，自动剥离中间数十 MiB 零填充并将约 2.4 KiB 的 `AVB0` VBMeta 与重写偏移后的 `AVBf` 紧凑拼接在 `PurePayloadEnd` 之后（利用 ARMv8 硬件 `crc32x` 指令加速计算有效负载 CRC32，刷写完毕后分条输出不超过 60 字节的 `INFO Flashed <slot> @ 0x... (<bytes> B)` 与 `INFO Kept compact AVB meta (<bytes> B) for KeyMint` 提示，避免 USB Fastboot 64 字节包截断），确保 `ProvisionKeyMintForNoAvb()` 能提供与 `/data` 加密一致的公钥与 VBH；同时清零物理 `boot` 分区末尾扇区以不干扰原厂启动布局。
 - 目标槽位偏移 `0` 必须已存放负载终点不超过 `0x7FF000` 的有效镜像（防止误覆盖尚未刷入 Post-ABL Fastboot 的原厂 `boot` 分区）。
@@ -138,6 +144,7 @@ fastboot getvar primary-boot-os           # 查询持久化默认启动目标（
 | 命令 | 说明 |
 | --- | --- |
 | `fastboot flash <part>_ab <img_file>` | 在 A/B 多槽设备上一次刷写 `<part>_a` 与 `<part>_b` 两个槽位；预先校验两个槽位均存在，每刷完一个槽位发送一条 `INFO` 消息 `Flash <part>_a success` / `Flash <part>_b success`（若 GPT 中实际存在同名 `*_ab` 分区则按原名直刷） |
+| `fastboot flash pabl_fb[_a\|_b\|_ab] <uefi.img>` | 仅更新对应 `boot` 槽位前段 `[0x000000, 0x7FF000)` 中的 Post-ABL Fastboot，完整保留 `0x7FF000` 元数据块与尾随 Android/Linux 内核 |
 | `fastboot flash kernel_boot[_a\|_b\|_ab] <boot.img>` | 严格校验负载与尾部填充（自动剥离零填充并保留紧凑 AVB 元数据供 KeyMint 对齐）后将内核镜像持久化写入对应 `boot` 槽位尾随区 |
 | `fastboot oem boot-android` | 校验并从当前活动槽位的尾随区加载引导 Android / Linux 内核 |
 | `fastboot oem boot-recovery` | 校验并从当前活动槽位的尾随区以 Recovery 模式加载引导内核与 `recovery` ramdisk |

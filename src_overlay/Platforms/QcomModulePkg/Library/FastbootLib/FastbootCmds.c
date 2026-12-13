@@ -287,6 +287,12 @@ ParseTrailingBootFlashTarget (
   OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
   OUT UINT32       *TargetCount
   );
+STATIC BOOLEAN
+ParseFrontPablFlashTarget (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
+  OUT UINT32       *TargetCount
+  );
 
 #define NAND_PAGES_PER_BLOCK 64
 
@@ -2179,6 +2185,91 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       FastbootOkay ("");
       goto out;
     }
+
+    if (ParseFrontPablFlashTarget (PartitionName, TrailingTargets,
+                                    &TrailingTargetCount)) {
+      sparse_header_t *SparseHdr = (sparse_header_t *)mFlashDataBuffer;
+      meta_header_t *MetaHdr = (meta_header_t *)mFlashDataBuffer;
+      UbiHeader_t *UbiHdr = (UbiHeader_t *)mFlashDataBuffer;
+      PABL_FRONT_BOOT_PLAN FrontPlan;
+      CHAR8 ErrMsg[128] = "";
+      BOOLEAN TrailingPreserved = FALSE;
+      UINT64 TrailingSize = 0;
+      UINT32 Idx;
+      BOOLEAN MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
+
+      if ((SparseHdr->magic == SPARSE_HEADER_MAGIC) ||
+          (MetaHdr->magic == META_HEADER_MAGIC) ||
+          (!AsciiStrnCmp (UbiHdr->HdrMagic, UBI_HEADER_MAGIC, 4))) {
+        FastbootFail ("pabl_fb requires raw Android boot image");
+        goto out;
+      }
+
+      Status = ValidateAndPlanFrontPablImage (mFlashDataBuffer,
+                                              mFlashNumDataBytes,
+                                              &FrontPlan,
+                                              ErrMsg,
+                                              sizeof (ErrMsg));
+      if (EFI_ERROR (Status)) {
+        FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
+                                          : "Invalid PABL-FB boot image");
+        goto out;
+      }
+
+      if (TrailingTargetCount == 2) {
+        for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+          ZeroMem (ErrMsg, sizeof (ErrMsg));
+          Status = CheckFrontPablTargetSlot (TrailingTargets[Idx], ErrMsg,
+                                             sizeof (ErrMsg));
+          if (EFI_ERROR (Status)) {
+            FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
+                                              : "Invalid PABL-FB target slot");
+            goto out;
+          }
+        }
+      }
+
+      for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+        ZeroMem (ErrMsg, sizeof (ErrMsg));
+        TrailingPreserved = FALSE;
+        TrailingSize = 0;
+        Status = FlashFrontPablImageValidated (TrailingTargets[Idx],
+                                               mFlashDataBuffer,
+                                               mFlashNumDataBytes,
+                                               &FrontPlan,
+                                               &TrailingPreserved,
+                                               &TrailingSize,
+                                               ErrMsg,
+                                               sizeof (ErrMsg));
+        if (EFI_ERROR (Status)) {
+          FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
+                                            : "Failed flashing PABL-FB");
+          goto out;
+        }
+
+        if (MultiSlotBoot && (StrLen (TrailingTargets[Idx]) > 4)) {
+          FastbootUpdateAttr (TrailingTargets[Idx] + 4);
+        }
+
+        AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
+                     "Flashed PABL-FB to %s (%lu B)",
+                     TrailingTargets[Idx],
+                     FrontPlan.PurePayloadEnd);
+        FastbootInfo (FlashResultStr);
+        WaitForTransferComplete ();
+        if (TrailingPreserved) {
+          AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
+                       "Trailing kernel preserved (%lu B)",
+                       TrailingSize);
+          FastbootInfo (FlashResultStr);
+          WaitForTransferComplete ();
+        }
+      }
+
+      RefreshTrailingBootVars ();
+      FastbootOkay ("");
+      goto out;
+    }
   }
 
   /* Find the lun number from input string */
@@ -2668,18 +2759,28 @@ RefreshTrailingBootVars (VOID)
 }
 
 STATIC BOOLEAN
-ParseTrailingBootFlashTarget (
+ParseBootVirtualFlashTarget (
   IN  CONST CHAR16 *PartName,
+  IN  CONST CHAR16 *BasePrefix,
   OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
   OUT UINT32       *TargetCount
   )
 {
-  if ((PartName == NULL) || (TargetCount == NULL)) {
+  UINTN        BaseLen;
+  CONST CHAR16 *Suffix;
+
+  if ((PartName == NULL) || (BasePrefix == NULL) || (TargetCount == NULL)) {
     return FALSE;
   }
 
   *TargetCount = 0;
-  if (StrCmp (PartName, L"kernel_boot") == 0) {
+  BaseLen = StrLen (BasePrefix);
+  if (StrnCmp (PartName, BasePrefix, BaseLen) != 0) {
+    return FALSE;
+  }
+
+  Suffix = PartName + BaseLen;
+  if (Suffix[0] == L'\0') {
     if (EFI_ERROR (ResolveBootPartitionForSlot (NULL, TargetParts[0],
                                                 MAX_GPT_NAME_SIZE))) {
       return FALSE;
@@ -2688,19 +2789,19 @@ ParseTrailingBootFlashTarget (
     return TRUE;
   }
 
-  if (StrCmp (PartName, L"kernel_boot_a") == 0) {
+  if (StrCmp (Suffix, L"_a") == 0) {
     StrCpyS (TargetParts[0], MAX_GPT_NAME_SIZE, L"boot_a");
     *TargetCount = 1;
     return TRUE;
   }
 
-  if (StrCmp (PartName, L"kernel_boot_b") == 0) {
+  if (StrCmp (Suffix, L"_b") == 0) {
     StrCpyS (TargetParts[0], MAX_GPT_NAME_SIZE, L"boot_b");
     *TargetCount = 1;
     return TRUE;
   }
 
-  if (StrCmp (PartName, L"kernel_boot_ab") == 0) {
+  if (StrCmp (Suffix, L"_ab") == 0) {
     if (!PartitionHasMultiSlot ((CONST CHAR16 *)L"boot")) {
       return FALSE;
     }
@@ -2711,6 +2812,28 @@ ParseTrailingBootFlashTarget (
   }
 
   return FALSE;
+}
+
+STATIC BOOLEAN
+ParseTrailingBootFlashTarget (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
+  OUT UINT32       *TargetCount
+  )
+{
+  return ParseBootVirtualFlashTarget (PartName, L"kernel_boot", TargetParts,
+                                      TargetCount);
+}
+
+STATIC BOOLEAN
+ParseFrontPablFlashTarget (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
+  OUT UINT32       *TargetCount
+  )
+{
+  return ParseBootVirtualFlashTarget (PartName, L"pabl_fb", TargetParts,
+                                      TargetCount);
 }
 
 STATIC VOID
@@ -3296,6 +3419,24 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   if (!AsciiStrnCmp (LookupArg, "partition-size:",
                      AsciiStrLen ("partition-size:"))) {
     CONST CHAR8 *PartToken = LookupArg + AsciiStrLen ("partition-size:");
+    if ((AsciiStrCmp (PartToken, "pabl_fb") == 0) ||
+        (AsciiStrCmp (PartToken, "pabl_fb_a") == 0) ||
+        (AsciiStrCmp (PartToken, "pabl_fb_b") == 0)) {
+      CONST CHAR16 *Suffix = NULL;
+      if (AsciiStrCmp (PartToken, "pabl_fb_a") == 0) {
+        Suffix = L"_a";
+      } else if (AsciiStrCmp (PartToken, "pabl_fb_b") == 0) {
+        Suffix = L"_b";
+      }
+      if (!EFI_ERROR (ResolveBootPartitionForSlot (Suffix, PartNameUniStr,
+                                                   ARRAY_SIZE (PartNameUniStr))) &&
+          !EFI_ERROR (CheckFrontPablTargetSlot (PartNameUniStr, NULL, 0))) {
+        AsciiSPrint (DynSizeResp, sizeof (DynSizeResp), "0x%llx",
+                     (UINT64)PABL_BOOT_META_OFFSET);
+        FastbootOkay (DynSizeResp);
+        return;
+      }
+    }
     if ((AsciiStrCmp (PartToken, "kernel_boot") == 0) ||
         (AsciiStrCmp (PartToken, "kernel_boot_a") == 0) ||
         (AsciiStrCmp (PartToken, "kernel_boot_b") == 0)) {
@@ -5214,9 +5355,14 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
     FastbootPublishVar ("has-slot:kernel_boot", "yes");
     FastbootPublishVar ("partition-type:kernel_boot_a", "raw");
     FastbootPublishVar ("partition-type:kernel_boot_b", "raw");
+    FastbootPublishVar ("has-slot:pabl_fb", "yes");
+    FastbootPublishVar ("partition-type:pabl_fb_a", "raw");
+    FastbootPublishVar ("partition-type:pabl_fb_b", "raw");
   } else {
     FastbootPublishVar ("has-slot:kernel_boot", "no");
     FastbootPublishVar ("partition-type:kernel_boot", "raw");
+    FastbootPublishVar ("has-slot:pabl_fb", "no");
+    FastbootPublishVar ("partition-type:pabl_fb", "raw");
   }
   FastbootPublishVar ("is-userspace", "no");
 

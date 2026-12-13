@@ -1262,3 +1262,259 @@ LoadTrailingBootImage (
   }
   return EFI_SUCCESS;
 }
+
+STATIC EFI_STATUS
+ValidateFrontSlotGeometry (
+  IN  EFI_BLOCK_IO_PROTOCOL *BlkIo,
+  IN  CONST CHAR16          *BootPartitionName,
+  OUT CHAR8                 *ErrMsg OPTIONAL,
+  IN  UINTN                 ErrMsgSize
+  )
+{
+  UINT32 BlockSize;
+  UINT64 PartitionSize;
+
+  if ((BlkIo == NULL) || (BlkIo->Media == NULL)) {
+    return EFI_VOLUME_CORRUPTED;
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  PartitionSize = GetPartitionSize (BlkIo);
+  if ((BlockSize == 0) ||
+      (PartitionSize <= PABL_BOOT_PAYLOAD_OFFSET) ||
+      ((PABL_BOOT_META_OFFSET % BlockSize) != 0) ||
+      ((PABL_BOOT_PAYLOAD_OFFSET % BlockSize) != 0) ||
+      (sizeof (PABL_TRAILING_BOOT_META) > BlockSize)) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "%s geometry incompatible with PABL-FB", BootPartitionName);
+    return EFI_UNSUPPORTED;
+  }
+
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+ValidateAndPlanFrontPablImage (
+  IN  CONST VOID           *ImageData,
+  IN  UINT64               ImageSize,
+  OUT PABL_FRONT_BOOT_PLAN *OutPlan,
+  OUT CHAR8                *ErrMsg OPTIONAL,
+  IN  UINTN                ErrMsgSize
+  )
+{
+  EFI_STATUS  Status;
+  CONST UINT8 *Data = (CONST UINT8 *)ImageData;
+  UINT64      PurePayloadEnd = 0;
+  UINT32      HeaderVersion = 0;
+  UINT32      Flags = 0;
+  UINT64      BadOffset = 0;
+
+  if ((ImageData == NULL) || (OutPlan == NULL)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  ZeroMem (OutPlan, sizeof (*OutPlan));
+
+  Status = ComputeAndroidBootPayloadEnd (Data, ImageSize, &PurePayloadEnd,
+                                         &HeaderVersion, ErrMsg, ErrMsgSize);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if (PurePayloadEnd > PABL_BOOT_META_OFFSET) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "PABL-FB payload 0x%lx exceeds front slot 0x%lx",
+               PurePayloadEnd, PABL_BOOT_META_OFFSET);
+    return EFI_VOLUME_FULL;
+  }
+
+  if (ImageSize > PurePayloadEnd) {
+    if (FindFirstNonZeroByte (Data + PurePayloadEnd, ImageSize - PurePayloadEnd,
+                              &BadOffset)) {
+      SetErrMsg (ErrMsg, ErrMsgSize,
+                 "Non-zero data at 0x%lx after PABL-FB payload (0x%lx)",
+                 PurePayloadEnd + BadOffset, PurePayloadEnd);
+      return EFI_COMPROMISED_DATA;
+    }
+    Flags = PABL_TB_FLAG_ZERO_TRIMMED;
+  }
+
+  OutPlan->PurePayloadEnd = PurePayloadEnd;
+  OutPlan->HeaderVersion = HeaderVersion;
+  OutPlan->Flags = Flags;
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+CheckFrontPablTargetSlot (
+  IN  CONST CHAR16 *BootPartitionName,
+  OUT CHAR8        *ErrMsg OPTIONAL,
+  IN  UINTN        ErrMsgSize
+  )
+{
+  EFI_STATUS            Status;
+  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+
+  if (BootPartitionName == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = LocateGptPartitionBlkIo (BootPartitionName, &BlkIo);
+  if (EFI_ERROR (Status)) {
+    SetErrMsg (ErrMsg, ErrMsgSize, "Partition %s not found (%r)",
+               BootPartitionName, Status);
+    return Status;
+  }
+
+  return ValidateFrontSlotGeometry (BlkIo, BootPartitionName, ErrMsg,
+                                    ErrMsgSize);
+}
+
+EFI_STATUS
+FlashFrontPablImageValidated (
+  IN  CONST CHAR16               *BootPartitionName,
+  IN  CONST VOID                 *ImageData,
+  IN  UINT64                     ImageSize,
+  IN  CONST PABL_FRONT_BOOT_PLAN *Plan,
+  OUT BOOLEAN                    *OutTrailingPreserved OPTIONAL,
+  OUT UINT64                     *OutTrailingSize OPTIONAL,
+  OUT CHAR8                      *ErrMsg OPTIONAL,
+  IN  UINTN                      ErrMsgSize
+  )
+{
+  EFI_STATUS              Status;
+  EFI_BLOCK_IO_PROTOCOL   *BlkIo = NULL;
+  UINT32                  BlockSize;
+  UINT64                  AlignedSize = 0;
+  UINT64                  FullBlockBytes;
+  UINT64                  TailBytes;
+  UINT8                   *ScratchBlock = NULL;
+  PABL_TRAILING_BOOT_META ExistingMeta;
+  PABL_TRAILING_BOOT_META AfterMeta;
+  BOOLEAN                 HadTrailing = FALSE;
+  UINT64                  T0;
+  UINT64                  TWriteEnd;
+  UINT64                  TFlushEnd;
+
+  if (OutTrailingPreserved != NULL) {
+    *OutTrailingPreserved = FALSE;
+  }
+  if (OutTrailingSize != NULL) {
+    *OutTrailingSize = 0;
+  }
+
+  if ((BootPartitionName == NULL) || (ImageData == NULL) ||
+      (ImageSize == 0) || (Plan == NULL) ||
+      (Plan->PurePayloadEnd == 0) ||
+      (Plan->PurePayloadEnd > PABL_BOOT_META_OFFSET) ||
+      (ImageSize < Plan->PurePayloadEnd)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = LocateGptPartitionBlkIo (BootPartitionName, &BlkIo);
+  if (EFI_ERROR (Status)) {
+    SetErrMsg (ErrMsg, ErrMsgSize, "Partition %s not found (%r)",
+               BootPartitionName, Status);
+    return Status;
+  }
+
+  Status = ValidateFrontSlotGeometry (BlkIo, BootPartitionName, ErrMsg,
+                                      ErrMsgSize);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  if (!SafeAlignUpU64 (Plan->PurePayloadEnd, BlockSize, &AlignedSize) ||
+      (AlignedSize > PABL_BOOT_META_OFFSET)) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "PABL-FB aligned size 0x%lx exceeds front slot 0x%lx on %s",
+               AlignedSize, PABL_BOOT_META_OFFSET, BootPartitionName);
+    return EFI_VOLUME_FULL;
+  }
+
+  HadTrailing = !EFI_ERROR (ReadTrailingBootMeta (BootPartitionName, &ExistingMeta));
+
+  ScratchBlock = AllocateZeroPool (BlockSize);
+  if (ScratchBlock == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  FullBlockBytes = (Plan->PurePayloadEnd / BlockSize) * BlockSize;
+  TailBytes = Plan->PurePayloadEnd - FullBlockBytes;
+  T0 = GetTimerCountms ();
+
+  if (FullBlockBytes > 0) {
+    Status = WriteBlocksInChunks (BlkIo, 0ULL, ImageData, FullBlockBytes);
+    if (EFI_ERROR (Status)) {
+      FreePool (ScratchBlock);
+      SetErrMsg (ErrMsg, ErrMsgSize, "Write PABL-FB failed on %s: %r",
+                 BootPartitionName, Status);
+      return Status;
+    }
+  }
+
+  if (TailBytes > 0) {
+    ZeroMem (ScratchBlock, BlockSize);
+    CopyMem (ScratchBlock, (CONST UINT8 *)ImageData + FullBlockBytes,
+             (UINTN)TailBytes);
+    Status = WriteBlocksInChunks (BlkIo, FullBlockBytes, ScratchBlock, BlockSize);
+    if (EFI_ERROR (Status)) {
+      FreePool (ScratchBlock);
+      SetErrMsg (ErrMsg, ErrMsgSize, "Write PABL-FB tail failed on %s: %r",
+                 BootPartitionName, Status);
+      return Status;
+    }
+  }
+
+  /* Clear one boundary block strictly inside the front region if space remains. */
+  if ((AlignedSize + BlockSize) <= PABL_BOOT_META_OFFSET) {
+    ZeroMem (ScratchBlock, BlockSize);
+    Status = WriteBlocksInChunks (BlkIo, AlignedSize, ScratchBlock, BlockSize);
+    if (EFI_ERROR (Status)) {
+      FreePool (ScratchBlock);
+      SetErrMsg (ErrMsg, ErrMsgSize, "Clear PABL-FB boundary failed: %r", Status);
+      return Status;
+    }
+  }
+
+  FreePool (ScratchBlock);
+  TWriteEnd = GetTimerCountms ();
+
+  if (BlkIo->FlushBlocks != NULL) {
+    Status = BlkIo->FlushBlocks (BlkIo);
+    if (EFI_ERROR (Status)) {
+      SetErrMsg (ErrMsg, ErrMsgSize, "FlushBlocks failed on %s: %r",
+                 BootPartitionName, Status);
+      return Status;
+    }
+  }
+  TFlushEnd = GetTimerCountms ();
+
+  DEBUG ((EFI_D_WARN,
+          "FrontPabl flash %s: bytes=%lu write=%llums flush=%llums\n",
+          BootPartitionName,
+          Plan->PurePayloadEnd,
+          (UINT64)(TWriteEnd - T0),
+          (UINT64)(TFlushEnd - TWriteEnd)));
+
+  if (HadTrailing) {
+    Status = ReadTrailingBootMeta (BootPartitionName, &AfterMeta);
+    if (!EFI_ERROR (Status) &&
+        (AfterMeta.PayloadSize == ExistingMeta.PayloadSize) &&
+        (AfterMeta.PayloadCrc32 == ExistingMeta.PayloadCrc32)) {
+      if (OutTrailingPreserved != NULL) {
+        *OutTrailingPreserved = TRUE;
+      }
+      if (OutTrailingSize != NULL) {
+        *OutTrailingSize = AfterMeta.PayloadSize;
+      }
+    } else {
+      DEBUG ((EFI_D_ERROR,
+              "FrontPabl flash %s: trailing boot meta verification failed (%r)\n",
+              BootPartitionName, Status));
+    }
+  }
+
+  return EFI_SUCCESS;
+}

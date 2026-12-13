@@ -770,10 +770,14 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"primary-boot-os\x00",
             b"has-slot:kernel_boot\x00",
             b"partition-type:kernel_boot_a\x00",
+            b"has-slot:pabl_fb\x00",
+            b"partition-type:pabl_fb_a\x00",
             b"Trailing non-zero data at 0x%lx after payload (0x%lx)\x00",
             b"TrailingBoot meta CRC mismatch",
             b"Flashed %s @ 0x%lx (%lu B)",
             b"Kept compact AVB meta (%lu B) for KeyMint",
+            b"Flashed PABL-FB to %s (%lu B)",
+            b"Trailing kernel preserved (%lu B)",
             b"oem boot-recovery",
             b"detected Recovery boot from StockABL handoff",
             b"boot-trailing-auth",
@@ -781,7 +785,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing trailing boot symbol {s!r}"
             )
-        for u16_s in ["kernel_boot", "kernel_boot_ab"]:
+        for u16_s in ["kernel_boot", "pabl_fb", "_ab"]:
             assert u16_s.encode("utf-16le") in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing UTF-16LE trailing target {u16_s!r}"
             )

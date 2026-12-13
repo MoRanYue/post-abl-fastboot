@@ -48,7 +48,7 @@
 >
 > 本设备原厂 Bootloader 不支持 `fastboot boot` 临时引导命令，且在常规 Fastboot 模式下屏蔽了 `fastboot flash` 写入。因此必须通过 `fastbootd` 或 EDL 刷入 `output/uefi_tb522_nosb_v4.img`。
 >
-> 如果你已经刷入过本软件，可以在本 Fastboot 内直接 `flash boot`。
+> 如果你已经刷入过本软件且希望保留尾随的 Android 内核，请在本 Fastboot 内使用 `fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img`；如需覆盖整分区或恢复原厂镜像，请使用 `fastboot flash boot`。
 
 方式一：通过 `fastbootd` 刷入
 

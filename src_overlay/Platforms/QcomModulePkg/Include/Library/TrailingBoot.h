@@ -34,6 +34,12 @@ typedef struct {
   UINT8   RewrittenFooter[AVB_FOOTER_SIZE_CONST];
 } PABL_TRAILING_BOOT_PLAN;
 
+typedef struct {
+  UINT64 PurePayloadEnd;
+  UINT32 HeaderVersion;
+  UINT32 Flags;
+} PABL_FRONT_BOOT_PLAN;
+
 #pragma pack(1)
 typedef struct {
   UINT32 Magic;
@@ -105,6 +111,34 @@ FlashTrailingBootImage (
   OUT PABL_TRAILING_BOOT_META *OutMeta OPTIONAL,
   OUT CHAR8                  *ErrMsg OPTIONAL,
   IN  UINTN                  ErrMsgSize
+  );
+
+EFI_STATUS
+ValidateAndPlanFrontPablImage (
+  IN  CONST VOID           *ImageData,
+  IN  UINT64               ImageSize,
+  OUT PABL_FRONT_BOOT_PLAN *OutPlan,
+  OUT CHAR8                *ErrMsg OPTIONAL,
+  IN  UINTN                ErrMsgSize
+  );
+
+EFI_STATUS
+CheckFrontPablTargetSlot (
+  IN  CONST CHAR16 *BootPartitionName,
+  OUT CHAR8        *ErrMsg OPTIONAL,
+  IN  UINTN        ErrMsgSize
+  );
+
+EFI_STATUS
+FlashFrontPablImageValidated (
+  IN  CONST CHAR16               *BootPartitionName,
+  IN  CONST VOID                 *ImageData,
+  IN  UINT64                     ImageSize,
+  IN  CONST PABL_FRONT_BOOT_PLAN *Plan,
+  OUT BOOLEAN                    *OutTrailingPreserved OPTIONAL,
+  OUT UINT64                     *OutTrailingSize OPTIONAL,
+  OUT CHAR8                      *ErrMsg OPTIONAL,
+  IN  UINTN                      ErrMsgSize
   );
 
 EFI_STATUS

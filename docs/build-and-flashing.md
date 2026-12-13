@@ -60,7 +60,7 @@ python scripts/verify_rebuilt_images.py
 >
 > 本设备原厂 Bootloader 不支持 `fastboot boot` 临时引导命令，且在常规 Fastboot 模式下屏蔽了 `fastboot flash` 写入。因此必须通过 `fastbootd` 或 EDL 刷入 `output/uefi_tb522_nosb_v4.img`。
 >
-> 也可以在本 Fastboot 内直接 `flash boot`。
+> 若已启用尾随内核共存布局并希望在不覆盖内核的情况下更新 Post-ABL Fastboot，请使用 `fastboot flash pabl_fb`；仅当需要整分区覆盖或恢复原厂镜像时才使用 `fastboot flash boot`。
 
 > [!CAUTION]
 > **在 EDL（9008）模式下操作时，务必确认只写入当前活动槽位的 `boot_a` 或 `boot_b` 分区；误刷或误擦除 XBL、ABL、GPT 等关键引导分区，或在未备份的情况下破坏设备唯一出厂分区，可能导致设备永久变砖或不可逆损坏。**
@@ -78,8 +78,14 @@ fastboot flash boot output/uefi_tb522_nosb_v4.img
 
 ### 方式三：在本 Fastboot 内直接更新
 
-若设备当前已经运行本项目的 Post-ABL Fastboot 界面，可直接执行以下命令更新镜像：
+若设备当前已经运行本项目的 Post-ABL Fastboot 界面，且槽位尾随区已刷入 Android/Linux 内核（`kernel_boot`），请使用 `pabl_fb` 仅就地更新前段固件并保留尾随内核：
 
 ```powershell
-fastboot flash boot output/uefi_tb522_nosb_v4.img
+fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img
+```
+
+如需覆盖整个 `boot` 分区（例如彻底还原原厂完整 `boot.img`）：
+
+```powershell
+fastboot flash boot <stock_boot.img>
 ```
