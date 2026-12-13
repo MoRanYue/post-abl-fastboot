@@ -55,7 +55,7 @@
 
    - 若本次交付的代码尚不能完全正常工作，须在 commit message 中如实标注（如 `wip` 或在提交说明中注明当前验证状态与未解决问题），以便后续追溯与回滚。
    - 提交前务必确认 `git status --short` 中**不包含** `TB522_Readback_+2/`、`ramdump_900e/`、`extracted_*`、`unpacked_*`、`output/` 或 `uefi_app.img`。
-   - **不要推送（`git push`）或发布 Release**，除非用户明确指令要求推送（仓库为私有状态且未明确授权前仅保留本地提交）。
+   - **不要推送（`git push`）或发布 Release**，除非用户明确指令要求推送（未明确授权前仅保留本地提交）。
 
 ## 3. 文档维护规范
 
