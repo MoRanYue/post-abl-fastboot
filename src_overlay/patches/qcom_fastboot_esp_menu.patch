@@ -2820,7 +2820,7 @@
    PartitionNameLen = AsciiStrLen (PartitionNameAscii);
    if (Info->MultiSlotBoot)
      PartitionNameLen -= (MAX_SLOT_SUFFIX_SZ - 1);
-@@ -1196,6 +1842,1052 @@
+@@ -1196,6 +1842,1065 @@
  }
  #endif
  
@@ -3009,7 +3009,20 @@
 +    return FALSE;
 +  }
 +
-+  return (BOOLEAN)(GetPartitionIndex (VbmetaName) == INVALID_PTN);
++  if (GetPartitionIndex (VbmetaName) == INVALID_PTN) {
++    return TRUE;
++  }
++
++  if (Info->MultiSlotBoot &&
++      GetPartitionIndex ((CHAR16 *)L"vbmeta_a") == INVALID_PTN &&
++      GetPartitionIndex ((CHAR16 *)L"vbmeta") == INVALID_PTN) {
++    DEBUG ((EFI_D_WARN,
++            "ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)\n",
++            VbmetaName));
++    return TRUE;
++  }
++
++  return FALSE;
 +}
 +
 +STATIC BOOLEAN
@@ -3873,7 +3886,7 @@
  STATIC EFI_STATUS
  LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
  {
-@@ -1285,6 +2977,174 @@
+@@ -1285,6 +2990,174 @@
  
    RamdiskLoadAddr +=BootParamlistPtr->RamdiskSize;
  
@@ -4048,7 +4061,7 @@
  #ifdef PVMFW_BCC
    PvmFwLoadAddr = BootParamlistPtr->PvmFwLoadAddr;
  
-@@ -1351,20 +3211,127 @@
+@@ -1351,20 +3224,127 @@
          VDtbSizePageAligned+
          VRamdiskTablesizePageAligned);
  
@@ -4189,7 +4202,7 @@
      }
  
      if (End == 0) {
-@@ -1374,15 +3341,24 @@
+@@ -1374,15 +3354,24 @@
        TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
      }
    }
@@ -4220,7 +4233,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -1552,6 +3528,54 @@
+@@ -1552,6 +3541,54 @@
    return EFI_SUCCESS;
  }
  
@@ -4275,7 +4288,7 @@
  EFI_STATUS
  BootLinux (BootInfo *Info)
  {
-@@ -1571,14 +3595,15 @@
+@@ -1571,14 +3608,15 @@
    /*Boot Image header information variables*/
    CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
    BOOLEAN IsModeSwitch = FALSE;
@@ -4293,7 +4306,7 @@
    VOID *StackBase = NULL;
    VOID **StackCurrent = NULL;
  #endif
-@@ -1782,6 +3807,15 @@
+@@ -1782,6 +3820,15 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
@@ -4309,7 +4322,7 @@
    SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
    Status = GZipPkgCheck (&BootParamlistPtr);
    if (Status != EFI_SUCCESS) {
-@@ -1835,6 +3869,16 @@
+@@ -1835,6 +3882,16 @@
        (EFI_D_VERBOSE, "Device Tree Load Address: 0x%x\n",
                               BootParamlistPtr.DeviceTreeLoadAddr));
  
@@ -4326,7 +4339,7 @@
    if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
      BootDevImage = TRUE;
    }
-@@ -1882,12 +3926,89 @@
+@@ -1882,12 +3939,89 @@
      return Status;
    }
  
@@ -4416,7 +4429,7 @@
  #ifdef VERFIEID_BOOT_LE
    FreeVerifiedBootResource (Info);
  #endif
-@@ -1908,24 +4029,35 @@
+@@ -1908,24 +4042,35 @@
  
    if ((Status != EFI_SUCCESS) ||
        (KernIntf == NULL)) {
@@ -4466,7 +4479,7 @@
    }
  #endif
  
-@@ -1933,58 +4065,136 @@
+@@ -1933,58 +4078,136 @@
      SetLinuxBootCpu (BootCpuId);
    }
  
@@ -4533,11 +4546,11 @@
 +      goto Exit;
 +    }
 +    BootServicesExited = TRUE;
-+
+ 
 +    //
 +    // Start the Linux Kernel
 +    //
- 
++
 +    if (BootParamlistPtr.BootingWith32BitKernel) {
  #ifdef DISABLE_KERNEL_PROTOCOL
 -  PreparePlatformHardware ();
@@ -5999,7 +6012,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "ef147d0 (2026-12-13)"
++#define PABL_FB_VERSION_STR "e1a3c45 (2026-12-13)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c

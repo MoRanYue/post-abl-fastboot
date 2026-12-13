@@ -2027,7 +2027,20 @@ ShouldStripFirstStageAvb (
     return FALSE;
   }
 
-  return (BOOLEAN)(GetPartitionIndex (VbmetaName) == INVALID_PTN);
+  if (GetPartitionIndex (VbmetaName) == INVALID_PTN) {
+    return TRUE;
+  }
+
+  if (Info->MultiSlotBoot &&
+      GetPartitionIndex ((CHAR16 *)L"vbmeta_a") == INVALID_PTN &&
+      GetPartitionIndex ((CHAR16 *)L"vbmeta") == INVALID_PTN) {
+    DEBUG ((EFI_D_WARN,
+            "ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)\n",
+            VbmetaName));
+    return TRUE;
+  }
+
+  return FALSE;
 }
 
 STATIC BOOLEAN

@@ -758,6 +758,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"init.pabl\x00",
             b"/data/s2\x00",
             b"pabl-init: bound /vendor/etc/fstab.qcom",
+            b"ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing Kernel/StockABL/NO_AVB symbol {s!r}"
@@ -785,7 +786,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing trailing boot symbol {s!r}"
             )
-        for u16_s in ["kernel_boot", "pabl_fb", "_ab"]:
+        for u16_s in ["kernel_boot", "pabl_fb", "_ab", "vbmeta_a"]:
             assert u16_s.encode("utf-16le") in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing UTF-16LE trailing target {u16_s!r}"
             )
