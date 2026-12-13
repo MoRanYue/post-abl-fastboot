@@ -61,6 +61,27 @@ fastboot flash boot output/uefi_tb522_nosb_v4.img
 
 进入高通 9008 下载模式后，使用联想官方支持的 EDL 刷机工具将 `output/uefi_tb522_nosb_v4.img` 写入当前活动槽位的 `boot_a` 或 `boot_b` 分区即可。
 
+方式三：在本 Fastboot（PABL-FB）内更新、刷入尾随内核或恢复原厂内核
+
+1. 更新 PABL-FB（保留已刷入的尾随 Android 内核；支持 `_a` / `_b` / `_ab` 后缀）：
+
+```powershell
+fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img
+```
+
+2. 刷入尾随 Android / Linux 内核（支持 `_a` / `_b` / `_ab` 后缀）：
+
+```powershell
+fastboot flash kernel_boot <boot.img>
+fastboot oem boot-android
+```
+
+3. 恢复原厂内核状态（覆盖整个 `boot` 分区并移除 PABL-FB；在还原完整原厂签名镜像前切勿回锁 Bootloader）：
+
+```powershell
+fastboot flash boot <stock_boot.img>
+```
+
 更多刷入方式与安全注意事项请查阅 [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)。
 
 ## 从源码构建
