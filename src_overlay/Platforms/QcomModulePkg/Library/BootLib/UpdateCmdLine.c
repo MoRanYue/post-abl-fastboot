@@ -65,6 +65,7 @@
 
 #include <Library/BaseLib.h>
 #include <Library/BootLinux.h>
+#include <Library/FastbootMenu.h>
 #include <Library/PartitionTableUpdate.h>
 #include <Library/PrintLib.h>
 #include <Library/FdtRw.h>
@@ -1039,7 +1040,8 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
     }
   }
 
-  if (!(Param->HaveCmdLine && AsciiStrStr (Param->CmdLine, "ramoops.mem_address=")) &&
+  if (IsRecordEarlyKlogEnabled () &&
+      !(Param->HaveCmdLine && AsciiStrStr (Param->CmdLine, "ramoops.mem_address=")) &&
       !(Param->VBCmdLine != NULL && AsciiStrStr (Param->VBCmdLine, "ramoops.mem_address=")) &&
       (AsciiStrLen (Dst) + AsciiStrLen (RamoopsCmdLine) < MaxCmdLineLen)) {
     AsciiStrCatS (Dst, MaxCmdLineLen, RamoopsCmdLine);
@@ -1831,7 +1833,8 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
                     (CHAR16 *)SWAP_PARTITION_NAME);
   }
 
-  if (!(HaveCmdLine && AsciiStrStr (CmdLine, "ramoops.mem_address=")) &&
+  if (IsRecordEarlyKlogEnabled () &&
+      !(HaveCmdLine && AsciiStrStr (CmdLine, "ramoops.mem_address=")) &&
       !(VBCmdLine != NULL && AsciiStrStr (VBCmdLine, "ramoops.mem_address="))) {
     CmdLineLen += AsciiStrLen (RamoopsCmdLine);
   }

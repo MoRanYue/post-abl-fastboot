@@ -6,14 +6,17 @@
 
 ## 1. 热重启保留内存窗口（`Kernel Log`: `0xF3000000..0xF3200000`, 2 MiB）
 
-该窗口定义于 `PlatformMemoryMapLib.c`，避开原厂 FDT `/reserved-memory`、DXE Heap 与显示保留区。`BootLinux.c` 会在内核 DTB `/reserved-memory/pakala_ramoops@f3000000` 注入 2 MiB `no-map` 节点保护整段内存，并自动注入对应的 `ramoops` 内核命令行参数：
+该窗口定义于 `PlatformMemoryMapLib.c`，避开原厂 FDT `/reserved-memory`、DXE Heap 与显示保留区。`BootLinux.c` 始终会在内核 DTB `/reserved-memory/pakala_ramoops@f3000000` 注入 2 MiB `no-map` 节点保护整段内存，确保热重启期间 UEFI 环形日志 `LIVE_RING` / `PREV_RING` 不被 Linux 覆盖；至于是否使用前 `1 MiB` 作为早期内核 `ramoops`，由 `misc` 中的 `oem record-early-klog <0|1>` 持久化开关控制：
+
+- 默认关闭（`record-early-klog 0`）：不向 `cmdline` 注入 `ramoops.*` 参数，直接保留原厂 `/soc/qcom_ramoops`（`0xC2000000`，由 `qcom_dynamic_ramoops.ko` 驱动并支持 ECC 与 `pmsg`），彻底避免与原厂节点的 `-EEXIST` 冲突及早期的同步控制台开销。
+- 按需开启（`record-early-klog 1`）：向 `cmdline` 注入下方 `0xF3000000` 的 `ramoops.*` 参数，并在 FDT 中将 `/soc/qcom_ramoops` 的 `status` 设为 `"disabled"` 消除冲突，即可记录内核 `t=0.000s` 起的完整早期控制台与 Oops/Panic 日志并由 UEFI 归档到 `\KERNEL\`。
 
 | 物理地址区间 | 大小 | 用途 |
 | --- | --- | --- |
-| `0xF3000000 .. 0xF30BFFFF` | `6 × 128 KiB` | Linux `ramoops` dmesg / Oops / Panic 记录槽位 |
-| `0xF30C0000 .. 0xF30FFFFF` | `256 KiB` | Linux `ramoops` 控制台环形日志区 |
+| `0xF3000000 .. 0xF30BFFFF` | `6 × 128 KiB` | Linux `ramoops` dmesg / Oops / Panic 记录槽位（`record-early-klog 1` 时启用） |
+| `0xF30C0000 .. 0xF30FFFFF` | `256 KiB` | Linux `ramoops` 控制台环形日志区（`record-early-klog 1` 时启用） |
 | `0xF3100000 .. 0xF310FFFF` | `64 KiB` | UEFI `MU_RING_LOG` 实时镜像（`LIVE_RING`, `'MULG'`） |
-| `0xF3110000 .. 0xF311FFFF` | `64 KiB` | 上一轮 UEFI 崩溃/未落盘日志冻结区（`PREV_RING`, `'PLOG'`） |
+| `0xF3110000 .. 0xF311FFFF` | `64 KiB` | 上一轮 UEFI 异常/未落盘日志冻结区（`PREV_RING`, `'PLOG'`） |
 
 ## 2. `logfs` FAT12 分区目录布局
 
@@ -23,18 +26,18 @@
 | --- | --- | --- |
 | `\UefiLog0..9.txt` | 原厂管理（只读不改） | 原厂 PBL / XBL / ABL 轮转日志 |
 | `\FASTBOOT\FBLOG0..7.TXT` | 8 槽位轮转（索引 `\FASTBOOT\INDEX.TXT`） | 当次启动 `MU_RING_LOG`（SEC → DXE → BDS → `LinuxLoader` / `fastboot boot`） |
-| `\FASTBOOT\PREVLOG.TXT` | 覆盖单文件 | 热重启后从 `PREV_RING` 抢救的上一轮 UEFI 日志与异常寄存器/栈回溯 |
-| `\KERNEL\KLOG0..3.TXT` | 4 槽位轮转（索引 `\KERNEL\INDEX.TXT`） | 从 `ramoops` 控制台环形区归档的内核早期启动日志 |
-| `\KERNEL\KPANIC.TXT` | 覆盖单文件 | 从 `ramoops` dmesg 槽位提取的最近一条内核 Oops / Panic 记录 |
+| `\FASTBOOT\PREVLOG.TXT` | 覆盖单文件 | 热重启后从 `PREV_RING` 抢救的上一轮未正常退出的 UEFI 日志与异常寄存器/栈回溯 |
+| `\KERNEL\KLOG0..3.TXT` | 4 槽位轮转（索引 `\KERNEL\INDEX.TXT`） | `record-early-klog 1` 时从 `0xF30C0000` 归档的内核早期启动日志 |
+| `\KERNEL\KPANIC.TXT` | 覆盖单文件 | `record-early-klog 1` 时提取的最近一条内核 Oops / Panic 记录 |
 
 ## 3. 刷盘时机与接力落盘流程
 
-- TPL 安全与去重：`FlushMuRingLogToLogFs` / `FlushPrevLogsToLogFs` 仅在 `CurrentTpl <= TPL_CALLBACK` 时执行（仅 `TPL_APPLICATION` 允许 `ConnectController`），并带有重入保护；同次启动内后续阶段仅在 `TotalWritten` 增长时覆盖同一 `FBLOGx.TXT` 槽位。
+- TPL 安全与增量 D-Cache 回写：`FlushMuRingLogToLogFs` / `FlushPrevLogsToLogFs` 仅在 `CurrentTpl <= TPL_CALLBACK` 时执行（仅 `TPL_APPLICATION` 允许 `ConnectController`），并带有重入保护；`FrameBufferSerialPortLib.c` 在 `MuRingLogWrite()` 中仅对头部 64 字节和本次写入偏移区间做增量 `WriteBackDataCacheRange()`，减少逐字符写入开销。
 - 屏幕输出与落盘解耦：PrePi 与 DXE 启动阶段默认不绘制屏幕文本日志（粒度 2，用于保留原厂开机 Logo），进入 `LinuxLoader` 后按 `misc` 中 `oem toggle-log-display <0|1>` 的持久化状态决定是否开启屏显；即使处于静默或关闭状态，`MuRingLogWrite` 仍全程正常写入 `UEFI RESV`、`LIVE_RING` 并归档至 `logfs`，致命 CPU 异常仍通过 `SerialPortWriteCritical` 在屏幕输出。
 - 接力落盘流程：
-  1. `FrameBufferSerialPortLib.c` 每次 `MuRingLogWrite` 同步写入 `UEFI RESV` 与 `LIVE_RING` 并回写 D-Cache；新启动检测到 `UEFI RESV` 被 XBL 清零时，先将上一轮 `LIVE_RING` 冻结至 `PREV_RING`。
-  2. `LinuxLoader.c` 在初始化完成后先调用 `FlushPrevLogsToLogFs()` 归档 `PREV_RING` 与内核 `ramoops`，再调用 `FlushMuRingLogToLogFs("fastboot-init")`。
-  3. 后续关键路径按需追加刷盘：`cmd-boot-start` / `cmd-boot-auth` / `cmd-boot-fail`（`FastbootCmds.c`）、`boot-linux-addr` / `boot-linux-dt` / `boot-linux-pre-ebs` / `boot-linux-exit`（`BootLinux.c`）、`boot-esp`（`LinuxLoader.c`）、`exit-bs` / `reboot` / `shutdown`（`ShutdownServices.c`）。
+  1. `InitializationUtils.c` 在 `PrePi` 最早期、初始化 `UEFI RESV` 之前检查热重启后残留的 `LIVE_RING`（`'MULG'` 且非空）：若上一轮未完成正常落盘退出（如发生同步异常触发热重启），先将 `LIVE_RING` 冻结复制到 `PREV_RING`（`'PLOG'`），再清零重建本轮的 `LIVE_RING` 与 `UEFI RESV`。
+  2. `LinuxLoader.c` 在初始化完成后先调用 `FlushPrevLogsToLogFs()` 归档 `PREV_RING` 与（若启用）`0xF3000000` 内核 `ramoops`；正常引导 Android 时不在中间阶段重复写 `logfs`，仅在最终退出路径统一落盘（进入 Fastboot UI 时 `fastboot-init`，引导 ESP 时 `boot-esp`，错误退出时 `boot-linux-exit`，正常跳转内核或复位的最后关头由 `ShutdownServices.c` 执行 `exit-bs` / `reboot` / `shutdown`；`FastbootCmds.c` 仍保留 `cmd-boot-start` / `cmd-boot-auth` / `cmd-boot-fail`）。
+  3. 当 `FlushMuRingLogToLogFs` 在 `exit-bs`、`reboot` 或 `shutdown` 阶段成功落盘后，会主动清除 `LIVE_RING` 魔数，使正常启动不会在下次开机重复生成冗余的 `PREVLOG.TXT`。
 
 ## 4. 导出日志与 900E 内存转储
 

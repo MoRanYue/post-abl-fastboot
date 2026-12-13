@@ -108,6 +108,22 @@ fastboot getvar log-display         # 返回 yes / no
 
 在 Fastboot 界面中执行 `oem toggle-log-display 0` 会立即清屏释放底部 1/3 日志区，并屏蔽后续 `LinuxLoader` 日志输出；执行 `oem toggle-log-display 1` 会立即恢复底部 1/3 区域日志输出。
 
+## `fastboot oem record-early-klog <0|1>`（持久化内核早期 `ramoops` 开关）
+
+控制引导 Linux 内核时是否注入自定义 `ramoops`（`0xF3000000`）命令行参数并在 DTB 中禁用原厂 `/soc/qcom_ramoops`（持久化保存在 `misc` `+0x1000` 的 `POST_ABL_MISC_CFG.RecordEarlyKlog` 字段中，默认为关闭 `0`）：
+
+- 关闭状态（默认 `0`）：不向 `cmdline` 注入 `ramoops.*`，直接保留原厂 `/soc/qcom_ramoops`（`0xC2000000`）与 `qcom_dynamic_ramoops` 模块，避免 `-EEXIST` 探测冲突与早期 `ramoops-1` 同步控制台开销；`0xF3000000..0xF3200000` 的 `no-map` 保留窗口仍保持注入，用于保护 UEFI 环形日志 `LIVE_RING` / `PREV_RING`。
+- 开启状态（`1`）：向 `cmdline` 注入 `0xF3000000` 的 `ramoops.*` 参数并在 FDT 中将 `/soc/qcom_ramoops` 的 `status` 设为 `"disabled"`，从而在保留不冲突的前提下采集 `t=0.000s` 起的完整早期内核控制台与 Panic 日志并归档至 `logfs` `\KERNEL\`。
+
+用法与状态查询：
+
+```powershell
+fastboot oem record-early-klog 0   # 恢复默认使用原厂 qcom_ramoops（返回 record-early-klog: 0 (persistent)）
+fastboot oem record-early-klog 1   # 开启内核 t=0 早期日志录制并禁用 /soc/qcom_ramoops（返回 record-early-klog: 1 (persistent)）
+fastboot oem record-early-klog     # 查询当前状态（返回 record-early-klog: 0 / 1）
+fastboot getvar record-early-klog  # 返回 no / yes
+```
+
 ## `fastboot flash kernel_boot[_a|_b|_ab]`、`pabl_fb[_a|_b|_ab]` 与 `oem boot-android`（持久化尾随内核与前段固件就地更新）
 
 用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入并持久化引导 Android / Linux `boot.img`，或仅更新前段 `[0x000000, 0x7FF000)` 的 Post-ABL Fastboot（`pabl_fb`）而完整保留尾随内核与 `0x7FF000` 元数据块。常规 `fastboot flash boot[_a|_b|_ab]` 仍整分区刷写（用于还原原厂整分区镜像）。均受 `IsDangerousCmdAllowed()` 门控（解锁态或开启 `oem allow-dangerous-commands 1` 时允许刷写）。
@@ -153,6 +169,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem toggle-region <PRC\|ROW>` | 重写 RPMB `DeviceInfo` 尾部联想区域锁结构（需先开启 `allow-rpmb-operations`） |
 | `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
 | `fastboot oem toggle-log-display <0\|1>` | 持久化切换 `LinuxLoader` 阶段屏幕文本日志输出开关（PrePi / DXE 默认静默以保留原厂开机 Logo，不带参数查询当前状态，不影响 `logfs` 归档） |
+| `fastboot oem record-early-klog <0\|1>` | 持久化切换是否录制 `t=0` 早期内核 `ramoops`（默认 `0` 使用原厂 `/soc/qcom_ramoops`；设 `1` 时注入 `0xF3000000` 参数并禁用 `/soc/qcom_ramoops` 以归档 `\KERNEL\KLOG*.TXT`） |
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot to EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
 | `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
@@ -167,6 +184,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot getvar devinfo-source` | 读取当前 `DeviceInfo` 的实际数据源：`rpmb`、`devinfo-part` 或 `defaults` |
 | `fastboot getvar allow-rpmb-operations` | 读取当次启动 RPMB 写操作开关状态：`yes` / `no` |
 | `fastboot getvar log-display` | 读取 `misc` 中持久化的 `LinuxLoader` 屏幕日志输出开关状态：`yes` / `no` |
+| `fastboot getvar record-early-klog` | 读取 `misc` 中持久化的 `t=0` 早期内核 `ramoops` 录制开关状态：`yes` / `no` |
 | `fastboot getvar trailing-boot` | 查询当前活动槽位尾随内核的存在性、有效大小、头版本与偏移 |
 | `fastboot getvar primary-boot-os` | 查询持久化默认启动目标：`fastboot`、`esp` 或 `android` |
 | `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |

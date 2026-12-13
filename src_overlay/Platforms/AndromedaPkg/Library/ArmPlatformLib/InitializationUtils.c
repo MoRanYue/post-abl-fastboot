@@ -38,6 +38,39 @@ VOID InitializeSharedUartBuffers(VOID)
 #endif
 
   {
+    ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
+    if (!EFI_ERROR(LocateMemoryMapAreaByName("Kernel Log", &KernelLogRegion)) &&
+        KernelLogRegion.Address != 0 &&
+        KernelLogRegion.Length >= 0x120000U) {
+      volatile UINT32 *LiveHdr = (volatile UINT32 *)(UINTN)(KernelLogRegion.Address + 0x100000U);
+      volatile UINT32 *PrevHdr = (volatile UINT32 *)(UINTN)(KernelLogRegion.Address + 0x110000U);
+
+      InvalidateDataCacheRange((VOID *)(UINTN)LiveHdr, 0x20000U);
+
+      /* Rotate surviving warm-reset live ring log into PREV before resetting live/RESV */
+      if (LiveHdr[0] == 0x474C554DU &&
+          LiveHdr[3] == 0xFFF0U &&
+          LiveHdr[1] < 0xFFF0U &&
+          LiveHdr[2] > 0U) {
+        CONST volatile UINT8 *Src = (CONST volatile UINT8 *)LiveHdr;
+        volatile UINT8 *Dst       = (volatile UINT8 *)PrevHdr;
+        for (UINTN i = 0; i < 0x10000U; i++) {
+          Dst[i] = Src[i];
+        }
+        PrevHdr[0] = 0x474F4C50U; /* 'PLOG' */
+        WriteBackInvalidateDataCacheRange((VOID *)(UINTN)PrevHdr, 0x10000U);
+      }
+
+      LiveHdr[0] = 0x474C554DU; /* 'MULG' */
+      LiveHdr[1] = 0U;
+      LiveHdr[2] = 0U;
+      LiveHdr[3] = 0xFFF0U;
+      *((volatile UINT8 *)LiveHdr + 16) = 0;
+      WriteBackInvalidateDataCacheRange((VOID *)(UINTN)LiveHdr, 64U);
+    }
+  }
+
+  {
     ARM_MEMORY_REGION_DESCRIPTOR_EX ResvRegion;
     if (!EFI_ERROR(LocateMemoryMapAreaByName("UEFI RESV", &ResvRegion)) &&
         ResvRegion.Length >= 0x10000) {

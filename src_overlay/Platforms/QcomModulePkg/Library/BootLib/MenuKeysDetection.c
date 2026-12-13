@@ -96,6 +96,7 @@ STATIC BOOLEAN mBootToRecoveryRequested = FALSE;
 STATIC BOOLEAN mPostAblCfgLoaded = FALSE;
 STATIC UINT8   mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
 STATIC BOOLEAN mScreenLogDisplayCached = TRUE;
+STATIC BOOLEAN mRecordEarlyKlogCached = FALSE;
 
 #define POST_ABL_MISC_OFFSET   0x1000U
 #define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
@@ -107,7 +108,8 @@ typedef struct {
   UINT8  PrimaryBootEsp;
   UINT8  OneShotAction;
   UINT8  DisableScreenLog;
-  UINT8  Reserved[19];
+  UINT8  RecordEarlyKlog;
+  UINT8  Reserved[18];
   UINT32 Crc32;
 } POST_ABL_MISC_CFG;
 
@@ -178,7 +180,8 @@ STATIC EFI_STATUS
 ReadPostAblMiscCfg (
   OUT UINT8   *OutPrimaryBootTarget,
   OUT UINT8   *OutOneShotAction,
-  OUT BOOLEAN *OutScreenLogDisplay
+  OUT BOOLEAN *OutScreenLogDisplay,
+  OUT BOOLEAN *OutRecordEarlyKlog
   )
 {
   EFI_STATUS            Status;
@@ -198,6 +201,9 @@ ReadPostAblMiscCfg (
   }
   if (OutScreenLogDisplay != NULL) {
     *OutScreenLogDisplay = TRUE;
+  }
+  if (OutRecordEarlyKlog != NULL) {
+    *OutRecordEarlyKlog = FALSE;
   }
 
   Status = LocateMiscPartitionBlkIo (&BlkIo);
@@ -252,6 +258,9 @@ ReadPostAblMiscCfg (
   if (OutScreenLogDisplay != NULL) {
     *OutScreenLogDisplay = (Cfg.DisableScreenLog == 0U);
   }
+  if (OutRecordEarlyKlog != NULL) {
+    *OutRecordEarlyKlog = (Cfg.RecordEarlyKlog != 0U);
+  }
   return EFI_SUCCESS;
 }
 
@@ -259,7 +268,8 @@ STATIC EFI_STATUS
 WritePostAblMiscCfg (
   IN UINT8   PrimaryBootTarget,
   IN UINT8   OneShotAction,
-  IN BOOLEAN ScreenLogDisplay
+  IN BOOLEAN ScreenLogDisplay,
+  IN BOOLEAN RecordEarlyKlog
   )
 {
   EFI_STATUS            Status;
@@ -305,6 +315,7 @@ WritePostAblMiscCfg (
   Cfg.PrimaryBootEsp = ClampedTarget;
   Cfg.OneShotAction = OneShotAction;
   Cfg.DisableScreenLog = ScreenLogDisplay ? 0U : 1U;
+  Cfg.RecordEarlyKlog = RecordEarlyKlog ? 1U : 0U;
   Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
   if (EFI_ERROR (Status)) {
     FreePool (Buf);
@@ -325,6 +336,7 @@ WritePostAblMiscCfg (
 
   mPrimaryBootTargetCached = ClampedTarget;
   mScreenLogDisplayCached = ScreenLogDisplay;
+  mRecordEarlyKlogCached = RecordEarlyKlog;
   mPostAblCfgLoaded = TRUE;
   return EFI_SUCCESS;
 }
@@ -383,11 +395,13 @@ ConsumePostAblOneShotAndInitCfg (
   UINT8      PrimaryBootTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
   UINT8      OneShotAction = POST_ABL_ONESHOT_NONE;
   BOOLEAN    ScreenLogDisplay = TRUE;
+  BOOLEAN    RecordEarlyKlog = FALSE;
 
-  Status = ReadPostAblMiscCfg (&PrimaryBootTarget, &OneShotAction, &ScreenLogDisplay);
+  Status = ReadPostAblMiscCfg (&PrimaryBootTarget, &OneShotAction, &ScreenLogDisplay, &RecordEarlyKlog);
   if (EFI_ERROR (Status)) {
     mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
     mScreenLogDisplayCached = TRUE;
+    mRecordEarlyKlogCached = FALSE;
     mPostAblCfgLoaded = TRUE;
     BackUpBootLogoBltBuffer ();
     ApplyScreenLogDisplaySetting (TRUE);
@@ -399,6 +413,7 @@ ConsumePostAblOneShotAndInitCfg (
 
   mPrimaryBootTargetCached = PrimaryBootTarget;
   mScreenLogDisplayCached = ScreenLogDisplay;
+  mRecordEarlyKlogCached = RecordEarlyKlog;
   mPostAblCfgLoaded = TRUE;
   if (ScreenLogDisplay) {
     BackUpBootLogoBltBuffer ();
@@ -406,7 +421,7 @@ ConsumePostAblOneShotAndInitCfg (
   ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 
   if (OneShotAction != POST_ABL_ONESHOT_NONE) {
-    Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
+    Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog);
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR,
               "Failed to clear Post-ABL one-shot flag (%u): %r\n",
@@ -426,12 +441,15 @@ EnsurePostAblMiscCfgLoaded (VOID)
   if (!mPostAblCfgLoaded) {
     UINT8   PrimaryBootTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
     BOOLEAN ScreenLogDisplay = TRUE;
-    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget, NULL, &ScreenLogDisplay))) {
+    BOOLEAN RecordEarlyKlog = FALSE;
+    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget, NULL, &ScreenLogDisplay, &RecordEarlyKlog))) {
       mPrimaryBootTargetCached = PrimaryBootTarget;
       mScreenLogDisplayCached = ScreenLogDisplay;
+      mRecordEarlyKlogCached = RecordEarlyKlog;
     } else {
       mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
       mScreenLogDisplayCached = TRUE;
+      mRecordEarlyKlogCached = FALSE;
     }
     mPostAblCfgLoaded = TRUE;
   }
@@ -467,6 +485,12 @@ BOOLEAN IsScreenLogDisplayEnabled (VOID)
   return mScreenLogDisplayCached;
 }
 
+BOOLEAN IsRecordEarlyKlogEnabled (VOID)
+{
+  EnsurePostAblMiscCfgLoaded ();
+  return mRecordEarlyKlogCached;
+}
+
 EFI_STATUS
 SetScreenLogDisplayEnabled (
   IN BOOLEAN Enabled
@@ -474,8 +498,9 @@ SetScreenLogDisplayEnabled (
 {
   EFI_STATUS Status;
   UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
+  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
 
-  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled);
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled, RecordEarlyKlog);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetScreenLogDisplayEnabled: persist to misc failed: %r\n",
@@ -487,6 +512,26 @@ SetScreenLogDisplayEnabled (
   return EFI_SUCCESS;
 }
 
+EFI_STATUS
+SetRecordEarlyKlogEnabled (
+  IN BOOLEAN Enabled
+  )
+{
+  EFI_STATUS Status;
+  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
+  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
+
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, Enabled);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "SetRecordEarlyKlogEnabled: persist to misc failed: %r\n",
+            Status));
+    return Status;
+  }
+
+  return EFI_SUCCESS;
+}
+
 STATIC VOID
 TogglePrimaryBootOs (VOID)
 {
@@ -494,8 +539,9 @@ TogglePrimaryBootOs (VOID)
   UINT8      CurrentTarget = GetPrimaryBootTarget ();
   UINT8      NewTarget = (UINT8)((CurrentTarget + 1U) % 3U);
   BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
+  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
 
-  Status = WritePostAblMiscCfg (NewTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay);
+  Status = WritePostAblMiscCfg (NewTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "TogglePrimaryBootOs: persist to misc failed: %r\n", Status));
     mPrimaryBootTargetCached = NewTarget;
@@ -508,7 +554,8 @@ RequestPostAblFastbootOneShot (VOID)
 {
   return WritePostAblMiscCfg (GetPrimaryBootTarget (),
                               POST_ABL_ONESHOT_FASTBOOT_MENU,
-                              IsScreenLogDisplayEnabled ());
+                              IsScreenLogDisplayEnabled (),
+                              IsRecordEarlyKlogEnabled ());
 }
 
 VOID

@@ -421,6 +421,59 @@ static void sha256_update_zeros(pabl_sha256_ctx_t *ctx, uint64_t count)
     }
 }
 
+int pabl_read_phys_boot_meta_fast(int phys_fd, pabl_trailing_boot_meta_t *out_meta,
+                                  uint8_t out_fp_sha256[32], char *err, size_t err_sz)
+{
+    pabl_trailing_boot_meta_t meta;
+    if (verify_meta_block(phys_fd, &meta, err, err_sz) != 0) {
+        return -1;
+    }
+    if ((meta.flags & (PABL_TB_FLAG_LOSSLESS_AVB | PABL_TB_FLAG_AVB_COMPACTED)) !=
+        (PABL_TB_FLAG_LOSSLESS_AVB | PABL_TB_FLAG_AVB_COMPACTED)) {
+        snprintf(err, err_sz, "trailing boot is legacy lossy v1 (flags=0x%x), cannot reconstruct lossless",
+                 meta.flags);
+        return -1;
+    }
+    if (meta.orig_image_size < PABL_BOOT_PAGE_SIZE ||
+        meta.orig_partition_size < meta.orig_vbmeta_offset + 256ULL + AVB_FOOTER_SIZE ||
+        meta.orig_vbmeta_offset < meta.orig_image_size ||
+        meta.payload_size <= meta.orig_image_size + AVB_FOOTER_SIZE) {
+        snprintf(err, err_sz, "invalid lossless metadata bounds");
+        return -1;
+    }
+    uint64_t vb_sz = meta.payload_size - meta.orig_image_size - AVB_FOOTER_SIZE;
+    if (vb_sz < 256ULL || vb_sz > PABL_TB_MAX_VBMETA_SIZE ||
+        meta.orig_vbmeta_offset + vb_sz > meta.orig_partition_size - AVB_FOOTER_SIZE) {
+        snprintf(err, err_sz, "invalid vbmeta size 0x%llx in lossless meta", (unsigned long long)vb_sz);
+        return -1;
+    }
+
+    uint8_t hdr[PABL_BOOT_PAGE_SIZE];
+    if (pread_full(phys_fd, hdr, sizeof(hdr), meta.payload_offset) != 0) {
+        snprintf(err, err_sz, "failed reading trailing boot header");
+        return -1;
+    }
+    uint8_t footer[AVB_FOOTER_SIZE];
+    if (pread_full(phys_fd, footer, sizeof(footer),
+                   meta.payload_offset + meta.orig_image_size + vb_sz) != 0) {
+        snprintf(err, err_sz, "failed reading trailing AVB footer");
+        return -1;
+    }
+
+    if (out_fp_sha256) {
+        pabl_sha256_ctx_t ctx;
+        pabl_sha256_init(&ctx);
+        pabl_sha256_update(&ctx, &meta, sizeof(meta));
+        pabl_sha256_update(&ctx, hdr, sizeof(hdr));
+        pabl_sha256_update(&ctx, footer, sizeof(footer));
+        pabl_sha256_final(&ctx, out_fp_sha256);
+    }
+    if (out_meta) {
+        *out_meta = meta;
+    }
+    return 0;
+}
+
 int pabl_reconstruct_stock_boot_fd(int phys_fd, int out_fd, uint8_t out_sha256[32],
                                    char *err, size_t err_sz)
 {

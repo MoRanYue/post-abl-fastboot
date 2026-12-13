@@ -555,6 +555,38 @@ void FbConClearLine(INTN Row, unsigned ScaleFactor)
 
 STATIC
 VOID
+FlushRingLogRange(
+  IN volatile MU_RING_LOG *Ring,
+  IN UINT32                StartIdx,
+  IN UINTN                 Count
+  )
+{
+  if (Ring == NULL) {
+    return;
+  }
+
+  /* Always flush 64-byte header (Magic/WriteIdx/TotalWritten/Capacity) */
+  WriteBackDataCacheRange((VOID *)(UINTN)Ring, 64U);
+
+  if (Count == 0) {
+    return;
+  }
+  if (Count >= MU_RING_LOG_CAPACITY) {
+    WriteBackDataCacheRange((VOID *)(UINTN)Ring->Data, MU_RING_LOG_CAPACITY);
+    return;
+  }
+
+  UINTN TailLen = MU_RING_LOG_CAPACITY - (UINTN)StartIdx;
+  if (Count <= TailLen) {
+    WriteBackDataCacheRange((VOID *)(UINTN)&Ring->Data[StartIdx], Count);
+  } else {
+    WriteBackDataCacheRange((VOID *)(UINTN)&Ring->Data[StartIdx], TailLen);
+    WriteBackDataCacheRange((VOID *)(UINTN)&Ring->Data[0], Count - TailLen);
+  }
+}
+
+STATIC
+VOID
 MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
 {
   if (Buffer == NULL || NumberOfBytes == 0) {
@@ -621,6 +653,9 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
     mLiveRingLog->Data[0]      = 0;
   }
 
+  UINT32 RingStartIdx = mRingLog->WriteIdx % MU_RING_LOG_CAPACITY;
+  UINT32 LiveStartIdx = (mLiveRingLog != NULL) ? (mLiveRingLog->WriteIdx % MU_RING_LOG_CAPACITY) : 0U;
+
   for (UINTN i = 0; i < NumberOfBytes; i++) {
     UINT32 Idx = mRingLog->WriteIdx % MU_RING_LOG_CAPACITY;
     mRingLog->Data[Idx]    = Buffer[i];
@@ -635,9 +670,9 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
     }
   }
 
-  WriteBackDataCacheRange((VOID *)(UINTN)mRingLog, 0x10000);
+  FlushRingLogRange(mRingLog, RingStartIdx, NumberOfBytes);
   if (mLiveRingLog != NULL) {
-    WriteBackDataCacheRange((VOID *)(UINTN)mLiveRingLog, 0x10000);
+    FlushRingLogRange(mLiveRingLog, LiveStartIdx, NumberOfBytes);
   }
 }
 

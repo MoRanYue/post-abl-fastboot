@@ -680,6 +680,13 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"log-display: 1 (persistent)\x00",
             b"log-display: 0 (persistent)\x00",
             b"Failed to persist log-display setting to misc\x00",
+            b"oem record-early-klog\x00",
+            b"record-early-klog\x00",
+            b"Usage: fastboot oem record-early-klog <0|1>\x00",
+            b"record-early-klog: 1 (persistent)\x00",
+            b"record-early-klog: 0 (persistent)\x00",
+            b"Failed to persist record-early-klog setting to misc\x00",
+            b"/soc/qcom_ramoops\x00",
             b"Flash %s success\x00",
             "_ab".encode("utf-16le"),
         ]:
@@ -781,11 +788,21 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"Trailing kernel preserved (%lu B)",
             b"oem boot-recovery",
             b"detected Recovery boot from StockABL handoff",
-            b"boot-trailing-auth",
+            b"boot-linux-exit",
+            b"fastboot-init",
             b"pending OTA verification (Successful=0",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing trailing boot symbol {s!r}"
+            )
+        for s in [
+            b"boot-trailing-auth",
+            b"boot-linux-addr",
+            b"boot-linux-dt",
+            b"boot-linux-pre-ebs",
+        ]:
+            assert s not in ll_pe, (
+                f"{img_path.name}: LinuxLoader unexpectedly contains deduplicated flush tag {s!r}"
             )
         for u16_s in ["kernel_boot", "pabl_fb", "_ab", "vbmeta_a"]:
             assert u16_s.encode("utf-16le") in ll_pe, (

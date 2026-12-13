@@ -75,6 +75,7 @@
 #include <Protocol/EFIMdtp.h>
 #include <Protocol/EFIScmModeSwitch.h>
 #include <Protocol/EFIRmVm.h>
+#include <Library/FastbootMenu.h>
 #include <libufdt_sysdeps.h>
 #include <FastbootLib/FastbootCmds.h>
 #include "AutoGen.h"
@@ -1932,6 +1933,35 @@ PackOut:
   fdt_pack (Fdt);
 }
 
+STATIC VOID
+DisableStockQcomRamoopsNode (IN VOID *Fdt)
+{
+  INT32 Ret;
+  INT32 NodeOff;
+
+  if (Fdt == NULL) {
+    return;
+  }
+
+  Ret = fdt_open_into (Fdt, Fdt, DT_SIZE_2MB);
+  if (Ret != 0) {
+    DEBUG ((EFI_D_ERROR, "BootLinux: fdt_open_into for /soc/qcom_ramoops failed: %d\n", Ret));
+    return;
+  }
+
+  NodeOff = fdt_path_offset (Fdt, "/soc/qcom_ramoops");
+  if (NodeOff >= 0) {
+    Ret = fdt_setprop_string (Fdt, NodeOff, "status", "disabled");
+    if (Ret != 0) {
+      DEBUG ((EFI_D_ERROR, "BootLinux: failed disabling /soc/qcom_ramoops: %d\n", Ret));
+    } else {
+      DEBUG ((EFI_D_WARN, "BootLinux: disabled /soc/qcom_ramoops for early-klog mode\n"));
+    }
+  }
+
+  fdt_pack (Fdt);
+}
+
 STATIC EFI_STATUS
 ApplyStockAblFdt (
   IN VOID        *TargetFdt,
@@ -3371,6 +3401,9 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
   }
 
   AddPakalaRamoopsReservedMemory ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
+  if (IsRecordEarlyKlogEnabled ()) {
+    DisableStockQcomRamoopsNode ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
+  }
 
   return EFI_SUCCESS;
 }
@@ -3827,7 +3860,6 @@ BootLinux (BootInfo *Info)
           (UINT64)BootParamlistPtr.KernelEndAddr,
           (UINT64)BootParamlistPtr.RamdiskLoadAddr,
           (UINT64)BootParamlistPtr.DeviceTreeLoadAddr));
-  FlushMuRingLogToLogFs ("boot-linux-addr");
 
   SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
   Status = GZipPkgCheck (&BootParamlistPtr);
@@ -3890,7 +3922,6 @@ BootLinux (BootInfo *Info)
           (UINT64)BootParamlistPtr.RamdiskLoadAddr,
           RamdiskSizeActual,
           (UINT64)BootParamlistPtr.DeviceTreeLoadAddr));
-  FlushMuRingLogToLogFs ("boot-linux-addr");
 
   if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
     BootDevImage = TRUE;
@@ -3999,8 +4030,13 @@ BootLinux (BootInfo *Info)
       }
     }
 
-    if (AsciiStrStr (MergedCmdLine, "ramoops.mem_address=") == NULL) {
-      AsciiStrCatS (MergedCmdLine, MergedMaxLen, mPakalaRamoopsArgs);
+    if (IsRecordEarlyKlogEnabled ()) {
+      if (AsciiStrStr (MergedCmdLine, "ramoops.mem_address=") == NULL) {
+        AsciiStrCatS (MergedCmdLine, MergedMaxLen, mPakalaRamoopsArgs);
+      }
+    } else {
+      DEBUG ((EFI_D_INFO,
+              "BootLinux: record-early-klog disabled, keeping stock qcom_ramoops\n"));
     }
 
     if (BootParamlistPtr.FinalCmdLine != NULL) {
@@ -4020,7 +4056,6 @@ BootLinux (BootInfo *Info)
   if (BootParamlistPtr.FinalCmdLine != NULL) {
     DebugPrintLongString ("BootLinux: Cmdline", BootParamlistPtr.FinalCmdLine);
   }
-  FlushMuRingLogToLogFs ("boot-linux-dt");
 
 #ifdef VERFIEID_BOOT_LE
   FreeVerifiedBootResource (Info);
@@ -4121,7 +4156,6 @@ BootLinux (BootInfo *Info)
     DEBUG ((EFI_D_INFO, "\nShutting Down UEFI Boot Services: %lu ms\n",
             GetTimerCountms ()));
     BootStatsSetTimeStamp (BS_BL_END);
-    FlushMuRingLogToLogFs ("boot-linux-pre-ebs");
     /*Shut down UEFI boot services*/
     Status = ShutdownUefiBootServices ();
     if (EFI_ERROR (Status)) {

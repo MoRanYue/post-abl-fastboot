@@ -1357,6 +1357,21 @@ FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
     }
     mLogFsBootSlot = (INT32)Slot;
     mLogFsLastTotalWritten = TotalWritten;
+
+    if (StageTag != NULL &&
+        (AsciiStrCmp (StageTag, "exit-bs") == 0 ||
+         AsciiStrCmp (StageTag, "reboot") == 0 ||
+         AsciiStrCmp (StageTag, "shutdown") == 0)) {
+      ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
+      if (!EFI_ERROR (LocateMemoryMapAreaByName ("Kernel Log", &KernelLogRegion)) &&
+          KernelLogRegion.Address != 0 &&
+          KernelLogRegion.Length >= LOGFS_KERNEL_LOG_MIN_SIZE) {
+        volatile LOGFS_MU_RING_LOG *LiveRing =
+            (volatile LOGFS_MU_RING_LOG *)(UINTN)(KernelLogRegion.Address + LOGFS_LIVE_RING_OFFSET);
+        LiveRing->Magic = 0;
+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)LiveRing, 64U);
+      }
+    }
   }
 
 Cleanup:

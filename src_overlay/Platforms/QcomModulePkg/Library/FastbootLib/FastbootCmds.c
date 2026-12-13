@@ -181,6 +181,7 @@ STATIC CHAR8 MaxFetchSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 AllowDangerousCmdsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 AllowRpmbOpsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
+STATIC CHAR8 RecordEarlyKlogStr[8] = "no";
 STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
 STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
 STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
@@ -4319,6 +4320,52 @@ CmdOemToggleLogDisplay (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
                          : "log-display: 0 (persistent)");
 }
 
+STATIC VOID
+CmdOemRecordEarlyKlog (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8 ArgBuf[32];
+  CONST CHAR8 *Ptr;
+  BOOLEAN NewState;
+  EFI_STATUS Status;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    FastbootOkay (IsRecordEarlyKlogEnabled () ? "record-early-klog: 1"
+                                              : "record-early-klog: 0");
+    return;
+  }
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if (*Ptr == '\0') {
+    FastbootOkay (IsRecordEarlyKlogEnabled () ? "record-early-klog: 1"
+                                              : "record-early-klog: 0");
+    return;
+  }
+
+  if (!AsciiStrCmp (Ptr, "1")) {
+    NewState = TRUE;
+  } else if (!AsciiStrCmp (Ptr, "0")) {
+    NewState = FALSE;
+  } else {
+    FastbootFail ("Usage: fastboot oem record-early-klog <0|1>");
+    return;
+  }
+
+  Status = SetRecordEarlyKlogEnabled (NewState);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to persist record-early-klog setting to misc");
+    return;
+  }
+
+  AsciiStrCpyS (RecordEarlyKlogStr, sizeof (RecordEarlyKlogStr), NewState ? "yes" : "no");
+  FastbootOkay (NewState ? "record-early-klog: 1 (persistent)"
+                         : "record-early-klog: 0 (persistent)");
+}
+
 #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
      defined(ENABLE_UPDATE_PARTITIONS_CMDS))
 STATIC UINT8
@@ -5312,6 +5359,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem boot-android", CmdOemBootAndroid},
       {"oem boot-recovery", CmdOemBootRecovery},
       {"oem toggle-log-display", CmdOemToggleLogDisplay},
+      {"oem record-early-klog", CmdOemRecordEarlyKlog},
       {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
       {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
       {"oem clearindex", CmdOemClearIndex},
@@ -5348,6 +5396,9 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
                 IsScreenLogDisplayEnabled () ? "yes" : "no");
   FastbootPublishVar ("log-display", LogDisplayStr);
+  AsciiStrCpyS (RecordEarlyKlogStr, sizeof (RecordEarlyKlogStr),
+                IsRecordEarlyKlogEnabled () ? "yes" : "no");
+  FastbootPublishVar ("record-early-klog", RecordEarlyKlogStr);
   RefreshTrailingBootVars ();
   FastbootPublishVar ("trailing-boot", TrailingBootVarStr);
   FastbootPublishVar ("primary-boot-os", PrimaryBootOsVarStr);

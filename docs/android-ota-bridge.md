@@ -21,12 +21,13 @@
 
 ### 1. 隔离挂载命名空间与非破坏性影子块设备
 
-1. 在 `post-fs-data.sh` 阶段（早于 MetaMount 挂载），脚本将系统原版 `/system/bin/update_engine` bind-mount 至 `/dev/pabl_ota/update_engine.real`，并启动 `pabl_otad daemon`。
+1. 在 `post-fs-data.sh` 阶段（早于 MetaMount 挂载），脚本将系统原版 `/system/bin/update_engine` bind-mount 至 `/dev/pabl_ota/update_engine.real`，并将 `pabl_otad` 复制到 `tmpfs` 目录 `/dev/pabl_ota/pabl_otad` 启动，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。
 2. `pabl_otad` 启动后准备两类基于 `/dev/loop-control`（4096 字节块大小、匹配原厂 SELinux 标签）的本地影子设备：
    - 3 个 GPT 洞可读写 loop 设备（`vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：从 `/dev/block/sde` 对应物理 LBA 预读内容做初始种子，并记录初始 SHA-256。
-   - 当前活动槽只读影子 loop 设备：`boot_<active>` 由物理分区内的无损 `TrailingBoot` 自动字节级重建为完整 96 MiB 原厂镜像（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；`abl_<active>`、`xbl_<active>`（通过配置 `pinned_partitions=abl,xbl` 控制）来自 `/data/adb/pabl_ota/stock/slot_<active>/` 归档的原厂基线；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，亦同步挂出 `init_boot_<active>` 只读影子，避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
-3. 当 `init` 拉起 `update_engine` 时，`pabl_ue_shim` 首先执行 `unshare(CLONE_NEWNS)` 与 `MS_SLAVE` 隔离，通知 `pabl_otad` 通过 `setns()` 仅在该私有命名空间内用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name`，将上述洞分区与活动槽源分区指向对应影子 loop，其余所有目标分区（含 `super`、`boot_<target>`、`abl_<target>`、`xbl_<target>` 等）全部直通真实物理分区。
-4. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
+   - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；`abl_<active>`、`xbl_<active>`（通过配置 `pinned_partitions=abl,xbl` 控制）来自 `/data/adb/pabl_ota/stock/slot_<active>/` 归档的原厂基线；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，亦同步挂出 `init_boot_<active>` 只读影子，避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
+3. 零冲突关机卸载：`pabl_otad` 内部通过独立线程调用 Bionic `__system_property_wait()` 阻塞监听 `sys.powerctl` 属性，在系统重启或关机初期（先于 `init` 卸载 `/data`）立即置位退出状态、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出，避免 `/data` 卸载触发 5 秒 `EBUSY` 超时与强制 `F2FS_IOC_SHUTDOWN`。
+4. 当 `init` 拉起 `update_engine` 时，`pabl_ue_shim` 首先执行 `unshare(CLONE_NEWNS)` 与 `MS_SLAVE` 隔离，通知 `pabl_otad` 通过 `setns()` 仅在该私有命名空间内用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name`，将上述洞分区与活动槽源分区指向对应影子 loop，其余所有目标分区（含 `super`、`boot_<target>`、`abl_<target>`、`xbl_<target>` 等）全部直通真实物理分区。
+5. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
 
 ### 2. Fail-Closed 切槽拦截与自动迁移流水线
 
@@ -98,6 +99,6 @@ bash android_ota/build_module.sh
 
 - 动态模块描述：`pabl_otad` 会在安装、启动、基线变更以及 OTA 迁移成功/失败时自动原子更新 `/data/adb/modules/pabl_ota_bridge/module.prop` 的 `description=` 行，在 KernelSU 管理器模块列表直接展示实时状态（如 `[Status: Baseline ✅ | Pinned ✅]`、`[Status: Baseline ❌ | Pinned ✅, apply full OTA or init-baseline first]` 或 `[Status: ERROR ❌, boot signature mismatch!]`）。
 - 手动刷新与错误清理：可执行 `pabl_otad update-prop` 立即重新计算描述状态；若需清除持久化错误提示（`/data/adb/pabl_ota/last_error.txt`），可执行 `pabl_otad clear-error`。
-- 启动与守护进程日志：`/data/adb/pabl_ota/logs/daemon_boot.log`、`/data/adb/pabl_ota/logs/otad.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`
+- 启动与守护进程日志：`/data/adb/pabl_ota/logs/otad.log`、`/data/adb/pabl_ota/logs/service.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`
 - 最近一次迁移与错误摘要：`/data/adb/pabl_ota/last_migration.txt`、`/data/adb/pabl_ota/last_error.txt`
 - 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_patch_ota`、`ksud_kmi`）

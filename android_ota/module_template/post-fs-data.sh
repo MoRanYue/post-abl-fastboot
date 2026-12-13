@@ -14,5 +14,7 @@ if [ ! -e "$RUN_DIR/update_engine.real" ] && [ -x /system/bin/update_engine ]; t
 fi
 
 if [ -x "$MODDIR/bin/pabl_otad" ]; then
-    "$MODDIR/bin/pabl_otad" daemon >>"$LOG_DIR/daemon_boot.log" 2>&1 &
+    cp -f "$MODDIR/bin/pabl_otad" "$RUN_DIR/pabl_otad"
+    chmod 0755 "$RUN_DIR/pabl_otad"
+    "$RUN_DIR/pabl_otad" daemon >/dev/null 2>&1 &
 fi

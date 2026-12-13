@@ -33,6 +33,7 @@ extern "C" {
 #define PABL_SOCK_PATH              "/dev/pabl_ota/otad.sock"
 #define PABL_REAL_UE_PATH           "/dev/pabl_ota/update_engine.real"
 #define PABL_LOOPS_STATE_PATH       "/dev/pabl_ota/loops.state"
+#define PABL_SRC_BOOT_META_PATH     "/data/adb/pabl_ota/work/src_boot.meta"
 #define PABL_HOOK_SO_PATH           "/system/lib64/libpabl_ue_hook.so"
 
 #define PABL_DATA_DIR               "/data/adb/pabl_ota"
@@ -126,6 +127,8 @@ int pabl_inspect_stock_boot_fd(int fd, pabl_boot_avb_info_t *info, char *err, si
 int pabl_inspect_phys_boot_fd(int fd, pabl_trailing_boot_meta_t *out_meta,
                               uint64_t *out_front_end, int *out_has_pk,
                               uint8_t out_pk_sha256[32], char *err, size_t err_sz);
+int pabl_read_phys_boot_meta_fast(int phys_fd, pabl_trailing_boot_meta_t *out_meta,
+                                  uint8_t out_fp_sha256[32], char *err, size_t err_sz);
 int pabl_reconstruct_stock_boot_fd(int phys_fd, int out_fd, uint8_t out_sha256[32],
                                    char *err, size_t err_sz);
 int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,

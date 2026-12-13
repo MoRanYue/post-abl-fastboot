@@ -20,6 +20,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/utsname.h>
@@ -69,6 +72,22 @@ static size_t g_loop_count = 0;
 static int g_holes_ready = 0;
 static pthread_mutex_t g_mig_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t g_running = 1;
+static volatile int g_listen_fd = -1;
+
+static void log_kmsg_only(const char *fmt, ...)
+{
+    char msg[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+
+    int kfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+    if (kfd >= 0) {
+        (void)write(kfd, msg, strlen(msg));
+        close(kfd);
+    }
+}
 
 static void log_msg(const char *level, const char *fmt, ...)
 {
@@ -477,20 +496,32 @@ static int verify_optional_sha256_sidecar(const char *file_path, uint8_t out_has
 
 static void detach_stale_loops(void)
 {
-    FILE *fp = fopen(PABL_LOOPS_STATE_PATH, "r");
-    if (!fp) return;
-    char line[128];
-    while (fgets(line, sizeof(line), fp)) {
-        char *dev = trim_ws(line);
-        if (strncmp(dev, "/dev/block/loop", 15) == 0) {
-            int lfd = open(dev, O_RDONLY | O_CLOEXEC);
+    for (size_t i = 0; i < g_loop_count && i < MAX_SHADOW_LOOPS; i++) {
+        if (strncmp(g_loops[i].loop_dev, "/dev/block/loop", 15) == 0) {
+            int lfd = open(g_loops[i].loop_dev, O_RDONLY | O_CLOEXEC);
             if (lfd >= 0) {
                 (void)ioctl(lfd, LOOP_CLR_FD, 0);
                 close(lfd);
             }
         }
     }
-    fclose(fp);
+    g_loop_count = 0;
+
+    FILE *fp = fopen(PABL_LOOPS_STATE_PATH, "r");
+    if (fp) {
+        char line[128];
+        while (fgets(line, sizeof(line), fp)) {
+            char *dev = trim_ws(line);
+            if (strncmp(dev, "/dev/block/loop", 15) == 0) {
+                int lfd = open(dev, O_RDONLY | O_CLOEXEC);
+                if (lfd >= 0) {
+                    (void)ioctl(lfd, LOOP_CLR_FD, 0);
+                    close(lfd);
+                }
+            }
+        }
+        fclose(fp);
+    }
     unlink(PABL_LOOPS_STATE_PATH);
 }
 
@@ -926,6 +957,98 @@ static int capture_pinned_from_active(int force, int quiet)
     return 0;
 }
 
+static int read_src_boot_meta(char *out_slot, size_t slot_sz,
+                              char *out_fp_hex, size_t fp_sz,
+                              uint64_t *out_orig_part_sz, uint32_t *out_payload_crc,
+                              uint64_t *out_cache_size, uint64_t *out_cache_ino,
+                              long long *out_mtime_sec, long long *out_mtime_nsec,
+                              char *out_stock_sha, size_t sha_sz)
+{
+    if (out_slot && slot_sz) out_slot[0] = '\0';
+    if (out_fp_hex && fp_sz) out_fp_hex[0] = '\0';
+    if (out_stock_sha && sha_sz) out_stock_sha[0] = '\0';
+    if (out_orig_part_sz) *out_orig_part_sz = 0;
+    if (out_payload_crc) *out_payload_crc = 0;
+    if (out_cache_size) *out_cache_size = 0;
+    if (out_cache_ino) *out_cache_ino = 0;
+    if (out_mtime_sec) *out_mtime_sec = 0;
+    if (out_mtime_nsec) *out_mtime_nsec = 0;
+
+    FILE *fp = fopen(PABL_SRC_BOOT_META_PATH, "r");
+    if (!fp) return -1;
+
+    char line[256];
+    while (fgets(line, sizeof(line), fp)) {
+        char *s = trim_ws(line);
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = trim_ws(s);
+        char *v = trim_ws(eq + 1);
+        if (strcmp(k, "slot") == 0 && out_slot) snprintf(out_slot, slot_sz, "%s", v);
+        else if (strcmp(k, "phys_fp") == 0 && out_fp_hex) snprintf(out_fp_hex, fp_sz, "%s", v);
+        else if (strcmp(k, "orig_partition_size") == 0 && out_orig_part_sz) *out_orig_part_sz = strtoull(v, NULL, 10);
+        else if (strcmp(k, "payload_crc32") == 0 && out_payload_crc) *out_payload_crc = (uint32_t)strtoul(v, NULL, 16);
+        else if (strcmp(k, "cache_size") == 0 && out_cache_size) *out_cache_size = strtoull(v, NULL, 10);
+        else if (strcmp(k, "cache_ino") == 0 && out_cache_ino) *out_cache_ino = strtoull(v, NULL, 10);
+        else if (strcmp(k, "cache_mtime_sec") == 0 && out_mtime_sec) *out_mtime_sec = strtoll(v, NULL, 10);
+        else if (strcmp(k, "cache_mtime_nsec") == 0 && out_mtime_nsec) *out_mtime_nsec = strtoll(v, NULL, 10);
+        else if (strcmp(k, "stock_sha256") == 0 && out_stock_sha) snprintf(out_stock_sha, sha_sz, "%s", v);
+    }
+    fclose(fp);
+    return (out_slot && out_slot[0] && out_fp_hex && out_fp_hex[0]) ? 0 : -1;
+}
+
+static int try_reuse_cached_src_boot(int phys_fd, const char *backing_path,
+                                     pabl_trailing_boot_meta_t *out_meta,
+                                     char out_fp_hex[65], int *out_have_fast)
+{
+    *out_have_fast = 0;
+    if (out_fp_hex) out_fp_hex[0] = '\0';
+    if (phys_fd < 0) return 0;
+
+    pabl_trailing_boot_meta_t meta;
+    uint8_t phys_fp[32];
+    char fast_err[256] = {0};
+    if (pabl_read_phys_boot_meta_fast(phys_fd, &meta, phys_fp, fast_err, sizeof(fast_err)) != 0) {
+        return 0;
+    }
+    if (out_meta) *out_meta = meta;
+    pabl_sha256_hex(phys_fp, out_fp_hex);
+    *out_have_fast = 1;
+
+    struct stat st;
+    if (stat(backing_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        return 0;
+    }
+
+    char m_slot[32], m_fp[65], m_stock_sha[65];
+    uint64_t m_orig_sz = 0, m_cache_sz = 0, m_ino = 0;
+    uint32_t m_crc = 0;
+    long long m_sec = 0, m_nsec = 0;
+    if (read_src_boot_meta(m_slot, sizeof(m_slot), m_fp, sizeof(m_fp),
+                           &m_orig_sz, &m_crc, &m_cache_sz, &m_ino,
+                           &m_sec, &m_nsec, m_stock_sha, sizeof(m_stock_sha)) != 0) {
+        return 0;
+    }
+
+    if (strcmp(m_slot, slot_suffix(g_active_slot)) != 0 ||
+        strcmp(m_fp, out_fp_hex) != 0 ||
+        m_orig_sz != meta.orig_partition_size ||
+        m_crc != meta.payload_crc32 ||
+        (uint64_t)st.st_size != meta.orig_partition_size ||
+        m_cache_sz != (uint64_t)st.st_size ||
+        m_ino != (uint64_t)st.st_ino ||
+        m_sec != (long long)st.st_mtim.tv_sec ||
+        m_nsec != (long long)st.st_mtim.tv_nsec) {
+        return 0;
+    }
+
+    log_msg("INFO", "Reusing cached lossless stock boot%s (sha256=%s)",
+            slot_suffix(g_active_slot), m_stock_sha[0] ? m_stock_sha : "cached");
+    return 1;
+}
+
 static int setup_shadow_devices(void)
 {
     detach_stale_loops();
@@ -991,22 +1114,63 @@ static int setup_shadow_devices(void)
             snprintf(sl->selinux_ctx, sizeof(sl->selinux_ctx), "%s", SELINUX_CTX_BOOT_BLK);
 
             int phys_fd = open(boot_dev, O_RDONLY | O_CLOEXEC);
-            int out_fd = open(sl->backing_path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-            int ok = 0;
-            char err[256] = {0};
-            if (phys_fd >= 0 && out_fd >= 0) {
-                uint8_t sha[32];
-                if (pabl_reconstruct_stock_boot_fd(phys_fd, out_fd, sha, err, sizeof(err)) == 0) {
-                    char hex[65];
-                    pabl_sha256_hex(sha, hex);
-                    log_msg("INFO", "Lossless stock %s reconstructed cleanly (sha256=%s)", boot_part, hex);
-                    ok = 1;
-                } else {
-                    log_msg("WARN", "Reconstruct %s failed (%s), checking stock fallback", boot_part, err);
+            pabl_trailing_boot_meta_t fast_meta;
+            char fast_fp_hex[65];
+            int have_fast = 0;
+            int ok = try_reuse_cached_src_boot(phys_fd, sl->backing_path,
+                                               &fast_meta, fast_fp_hex, &have_fast);
+            if (!ok) {
+                char tmp_path[PATH_MAX];
+                snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", sl->backing_path);
+                int out_fd = open(tmp_path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                char err[256] = {0};
+                if (phys_fd >= 0 && out_fd >= 0) {
+                    uint8_t sha[32];
+                    if (pabl_reconstruct_stock_boot_fd(phys_fd, out_fd, sha, err, sizeof(err)) == 0) {
+                        close(out_fd);
+                        out_fd = -1;
+                        if (rename(tmp_path, sl->backing_path) == 0) {
+                            char hex[65];
+                            pabl_sha256_hex(sha, hex);
+                            log_msg("INFO", "Lossless stock %s reconstructed cleanly (sha256=%s)", boot_part, hex);
+                            ok = 1;
+                            if (have_fast) {
+                                struct stat st;
+                                if (stat(sl->backing_path, &st) == 0) {
+                                    (void)write_kv_meta(
+                                        PABL_SRC_BOOT_META_PATH,
+                                        "slot=%s\nphys_fp=%s\norig_partition_size=%llu\n"
+                                        "payload_crc32=0x%08x\ncache_size=%llu\ncache_ino=%llu\n"
+                                        "cache_mtime_sec=%lld\ncache_mtime_nsec=%lld\nstock_sha256=%s\n",
+                                        slot_suffix(g_active_slot),
+                                        fast_fp_hex,
+                                        (unsigned long long)fast_meta.orig_partition_size,
+                                        fast_meta.payload_crc32,
+                                        (unsigned long long)st.st_size,
+                                        (unsigned long long)st.st_ino,
+                                        (long long)st.st_mtim.tv_sec,
+                                        (long long)st.st_mtim.tv_nsec,
+                                        hex);
+                                }
+                            } else {
+                                unlink(PABL_SRC_BOOT_META_PATH);
+                            }
+                        } else {
+                            log_msg("WARN", "Rename %s -> %s failed: %s",
+                                    tmp_path, sl->backing_path, strerror(errno));
+                            unlink(tmp_path);
+                        }
+                    } else {
+                        log_msg("WARN", "Reconstruct %s failed (%s), checking stock fallback", boot_part, err);
+                    }
+                }
+                if (out_fd >= 0) close(out_fd);
+                if (!ok) {
+                    unlink(tmp_path);
+                    unlink(PABL_SRC_BOOT_META_PATH);
                 }
             }
             if (phys_fd >= 0) close(phys_fd);
-            if (out_fd >= 0) close(out_fd);
 
             if (!ok) {
                 char fb[PATH_MAX];
@@ -1985,8 +2149,69 @@ static void on_sig(int sig)
     g_running = 0;
 }
 
+#ifdef __ANDROID__
+static void powerctl_read_cb(void *cookie, const char *name, const char *value, uint32_t serial)
+{
+    (void)name;
+    (void)serial;
+    char *out = (char *)cookie;
+    if (out && value) {
+        snprintf(out, PROP_VALUE_MAX, "%s", value);
+    }
+}
+
+static void *powerctl_watch_thread(void *arg)
+{
+    (void)arg;
+    const prop_info *pi = NULL;
+    uint32_t area_serial = 0;
+    uint32_t prop_serial = 0;
+
+    while (g_running) {
+        if (pi == NULL) {
+            pi = __system_property_find("sys.powerctl");
+            if (pi != NULL) {
+                char val[PROP_VALUE_MAX] = {0};
+                __system_property_read_callback(pi, powerctl_read_cb, val);
+                if (val[0] != '\0') {
+                    log_kmsg_only("pabl_otad: sys.powerctl='%s' detected, detaching loops and exiting\n", val);
+                    g_running = 0;
+                    int fd = g_listen_fd;
+                    if (fd >= 0) shutdown(fd, SHUT_RDWR);
+                    kill(getpid(), SIGTERM);
+                    break;
+                }
+                prop_serial = __system_property_serial(pi);
+                continue;
+            }
+            struct timespec ts = { 2, 0 };
+            __system_property_wait(NULL, area_serial, &area_serial, &ts);
+            continue;
+        }
+
+        struct timespec ts = { 2, 0 };
+        uint32_t next_serial = prop_serial;
+        if (__system_property_wait(pi, prop_serial, &next_serial, &ts)) {
+            prop_serial = next_serial;
+            char val[PROP_VALUE_MAX] = {0};
+            __system_property_read_callback(pi, powerctl_read_cb, val);
+            if (val[0] != '\0') {
+                log_kmsg_only("pabl_otad: sys.powerctl='%s' detected, detaching loops and exiting\n", val);
+                g_running = 0;
+                int fd = g_listen_fd;
+                if (fd >= 0) shutdown(fd, SHUT_RDWR);
+                kill(getpid(), SIGTERM);
+                break;
+            }
+        }
+    }
+    return NULL;
+}
+#endif
+
 static int run_daemon(void)
 {
+    (void)chdir("/");
     ensure_dirs();
     load_config();
     g_active_slot = detect_active_slot();
@@ -2038,6 +2263,20 @@ static int run_daemon(void)
     sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
+    g_listen_fd = sfd;
+#ifdef __ANDROID__
+    {
+        pthread_t pth;
+        pthread_attr_t pattr;
+        pthread_attr_init(&pattr);
+        pthread_attr_setdetachstate(&pattr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&pth, &pattr, powerctl_watch_thread, NULL) != 0) {
+            log_msg("WARN", "failed to start sys.powerctl watcher thread");
+        }
+        pthread_attr_destroy(&pattr);
+    }
+#endif
+
     log_msg("INFO", "listening on %s", PABL_SOCK_PATH);
 
     while (g_running) {
@@ -2059,9 +2298,13 @@ static int run_daemon(void)
         pthread_attr_destroy(&attr);
     }
 
+    g_listen_fd = -1;
     close(sfd);
     unlink(PABL_SOCK_PATH);
+    pthread_mutex_lock(&g_mig_lock);
     detach_stale_loops();
+    pthread_mutex_unlock(&g_mig_lock);
+    log_kmsg_only("pabl_otad: clean shutdown complete\n");
     return 0;
 }
 

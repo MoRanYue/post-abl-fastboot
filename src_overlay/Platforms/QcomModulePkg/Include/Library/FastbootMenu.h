@@ -55,6 +55,8 @@ CONST CHAR8 *GetPrimaryBootTargetName (IN UINT8 Target);
 BOOLEAN IsPrimaryBootEspEnabled (VOID);
 BOOLEAN IsScreenLogDisplayEnabled (VOID);
 EFI_STATUS SetScreenLogDisplayEnabled (IN BOOLEAN Enabled);
+BOOLEAN IsRecordEarlyKlogEnabled (VOID);
+EFI_STATUS SetRecordEarlyKlogEnabled (IN BOOLEAN Enabled);
 EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 VOID RebootToPostAblFastboot (VOID);
 #endif

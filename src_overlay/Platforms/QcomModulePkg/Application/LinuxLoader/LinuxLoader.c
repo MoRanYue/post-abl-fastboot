@@ -382,7 +382,6 @@ BootFromTrailingKernel (
     goto out;
   }
 
-  FlushMuRingLogToLogFs ("boot-trailing-auth");
   RestoreBootLogoBitBuffer ();
   Status = BootLinux (&Info);
   DEBUG ((EFI_D_ERROR,
@@ -585,7 +584,6 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
           BootIntoFastboot, BootIntoRecovery));
 
   FlushPrevLogsToLogFs ();
-  FlushMuRingLogToLogFs ("fastboot-init");
 
   if (!BootIntoFastboot) {
     if (BootIntoRecovery) {
@@ -607,13 +605,19 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   }
 
 fastboot:
-  while (TRUE) {
-    ClearBootToEspRequest ();
-    ClearBootToAndroidRequest ();
-    ClearBootToRecoveryRequest ();
+  {
+    BOOLEAN FastbootLogFlushed = FALSE;
+    while (TRUE) {
+      ClearBootToEspRequest ();
+      ClearBootToAndroidRequest ();
+      ClearBootToRecoveryRequest ();
 
-    DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
-    Status = FastbootInitialize ();
+      DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
+      if (!FastbootLogFlushed) {
+        FlushMuRingLogToLogFs ("fastboot-init");
+        FastbootLogFlushed = TRUE;
+      }
+      Status = FastbootInitialize ();
     if (IsBootToEspRequested ()) {
       ClearBootToEspRequest ();
       Status = BootFromEsp (ImageHandle);
@@ -640,8 +644,9 @@ fastboot:
       continue;
     }
 
-    DEBUG ((EFI_D_ERROR, "FastbootInitialize returned: %r, restarting Fastboot...\n", Status));
-    gBS->Stall (1000000);
+      DEBUG ((EFI_D_ERROR, "FastbootInitialize returned: %r, restarting Fastboot...\n", Status));
+      gBS->Stall (1000000);
+    }
   }
 
   /* Unreachable */
