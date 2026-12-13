@@ -1,20 +1,6 @@
 name: Build TB522 UEFI (V4)
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "src_overlay/**"
-      - "scripts/**"
-      - ".github/workflows/build.yml"
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "src_overlay/**"
-      - "scripts/**"
-      - ".github/workflows/build.yml"
   workflow_dispatch:
     inputs:
       create_draft_release:
@@ -33,7 +19,7 @@ permissions:
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   WORK_DIR: /home/runner/edkii_tb522_work
@@ -82,6 +68,8 @@ jobs:
             llvm-14 \
             gcc-aarch64-linux-gnu \
             binutils-aarch64-linux-gnu \
+            libc6-dev-arm64-cross \
+            linux-libc-dev-arm64-cross \
             mono-devel \
             ca-certificates-mono \
             build-essential \
@@ -96,6 +84,9 @@ jobs:
           /usr/lib/llvm-14/bin/lld-link --version
           /usr/lib/llvm-14/bin/llvm-objcopy --version
           aarch64-linux-gnu-gcc --version | head -n 1
+          test -f /usr/aarch64-linux-gnu/include/fcntl.h
+          test -f /usr/aarch64-linux-gnu/include/bits/wordsize.h
+          test -f /usr/aarch64-linux-gnu/include/linux/loop.h
           python3.11 --version
 
       - name: Cache CLO ABL EDK2 baseline
@@ -164,10 +155,7 @@ jobs:
   draft-release:
     name: Tag & Publish Draft Release
     needs: build
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' ||
-       (github.event_name == 'workflow_dispatch' && inputs.create_draft_release == true))
+    if: inputs.create_draft_release == true
     runs-on: ubuntu-24.04
     permissions:
       contents: write
