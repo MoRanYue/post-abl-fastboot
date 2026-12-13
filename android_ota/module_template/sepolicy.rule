@@ -1,7 +1,7 @@
 # Allow update_engine shim + preload hook to talk to pabl_otad, switch mount ns, and access shadow loop/block nodes
 allow update_engine su unix_stream_socket connectto
 allow update_engine device dir { read open search getattr }
-allow update_engine device sock_file { write getattr }
+allow update_engine device sock_file { read write getattr }
 allow update_engine self capability sys_admin
 allow update_engine tmpfs dir { read open search getattr }
 allow update_engine tmpfs lnk_file { read getattr }

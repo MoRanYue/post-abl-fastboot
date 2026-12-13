@@ -19,6 +19,7 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -62,6 +63,7 @@ static otad_config_t g_cfg;
 static int g_active_slot = -1; /* 0 = _a, 1 = _b */
 static shadow_loop_t g_loops[MAX_SHADOW_LOOPS];
 static size_t g_loop_count = 0;
+static int g_holes_ready = 0;
 static pthread_mutex_t g_mig_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t g_running = 1;
 
@@ -491,6 +493,38 @@ static void save_loops_state(void)
     close(fd);
 }
 
+static int ensure_loop_node(int nr, const char *loop_dev)
+{
+    for (int i = 0; i < 100; i++) {
+        if (access(loop_dev, F_OK) == 0) {
+            return 0;
+        }
+        usleep(20000); /* wait up to 2s for ueventd */
+    }
+
+    char sys_dev[128];
+    snprintf(sys_dev, sizeof(sys_dev), "/sys/class/block/loop%d/dev", nr);
+    FILE *fp = fopen(sys_dev, "r");
+    if (!fp) {
+        log_msg("ERROR", "loop node %s missing and %s unreadable: %s",
+                loop_dev, sys_dev, strerror(errno));
+        return -1;
+    }
+    unsigned int maj = 0, min = 0;
+    int scanned = fscanf(fp, "%u:%u", &maj, &min);
+    fclose(fp);
+    if (scanned != 2) {
+        log_msg("ERROR", "failed parsing %s", sys_dev);
+        return -1;
+    }
+    if (mknod(loop_dev, S_IFBLK | 0600, makedev(maj, min)) != 0 && errno != EEXIST) {
+        log_msg("ERROR", "mknod %s (%u:%u) failed: %s", loop_dev, maj, min, strerror(errno));
+        return -1;
+    }
+    log_msg("INFO", "Created missing loop node %s (%u:%u) via sysfs", loop_dev, maj, min);
+    return 0;
+}
+
 static int attach_loop_device(const char *backing_path, int readonly, const char *selinux_ctx,
                               int *out_loop_nr, char *out_loop_dev, size_t out_sz)
 {
@@ -508,7 +542,11 @@ static int attach_loop_device(const char *backing_path, int readonly, const char
     }
 
     snprintf(out_loop_dev, out_sz, "/dev/block/loop%d", nr);
-    int bfd = open(backing_path, readonly ? O_RDONLY : O_RDWR | O_CLOEXEC);
+    if (ensure_loop_node(nr, out_loop_dev) != 0) {
+        return -1;
+    }
+
+    int bfd = open(backing_path, (readonly ? O_RDONLY : O_RDWR) | O_CLOEXEC);
     if (bfd < 0) {
         log_msg("ERROR", "open backing %s failed: %s", backing_path, strerror(errno));
         return -1;
@@ -1079,8 +1117,16 @@ static int handle_prepare_ns(pid_t target_pid)
             _exit(2);
         }
         close(ns_fd);
+        if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) != 0) {
+            _exit(6);
+        }
         if (inject_ns_mount(PABL_BYNAME_DIR_A, ents_a, cnt_a) != 0) _exit(3);
         if (inject_ns_mount(PABL_BYNAME_DIR_B, ents_b, cnt_b) != 0) _exit(4);
+        if (access(PABL_REAL_UE_PATH, X_OK) == 0) {
+            if (mount(PABL_REAL_UE_PATH, "/system/bin/update_engine", NULL, MS_BIND, NULL) != 0) {
+                _exit(5);
+            }
+        }
         _exit(0);
     }
 
@@ -1267,6 +1313,10 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
     }
     if (target_slot == g_active_slot) {
         snprintf(err, err_sz, "target_slot %d equals active slot %d", target_slot, g_active_slot);
+        goto fail;
+    }
+    if (!g_holes_ready) {
+        snprintf(err, err_sz, "shadow GPT hole loop devices were not initialized");
         goto fail;
     }
 
@@ -1607,12 +1657,15 @@ static int run_daemon(void)
 
     (void)capture_pinned_from_active(0, 1);
 
+    g_holes_ready = 0;
     if (setup_shadow_devices() != 0) {
-        log_msg("ERROR", "setup_shadow_devices failed");
+        log_msg("ERROR", "setup_shadow_devices failed; continuing socket listener for update_engine bind-mount (MIGRATE fail-closed)");
+        record_last_error("shadow loop setup failed");
         update_module_prop_description(NULL);
-        return 1;
+    } else {
+        g_holes_ready = 1;
+        update_module_prop_description(NULL);
     }
-    update_module_prop_description(NULL);
 
     unlink(PABL_SOCK_PATH);
     int sfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -1633,8 +1686,13 @@ static int run_daemon(void)
     chmod(PABL_SOCK_PATH, 0600);
     (void)lsetxattr(PABL_SOCK_PATH, "security.selinux", "u:object_r:device:s0", sizeof("u:object_r:device:s0"), 0);
 
-    signal(SIGTERM, on_sig);
-    signal(SIGINT, on_sig);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_sig;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0; /* no SA_RESTART so SIGTERM interrupts accept4() immediately */
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
     log_msg("INFO", "listening on %s", PABL_SOCK_PATH);
@@ -1642,7 +1700,10 @@ static int run_daemon(void)
     while (g_running) {
         int cfd = accept4(sfd, NULL, NULL, SOCK_CLOEXEC);
         if (cfd < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR) {
+                if (!g_running) break;
+                continue;
+            }
             break;
         }
         pthread_t th;

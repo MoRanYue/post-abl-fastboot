@@ -7,8 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mount.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -63,13 +63,27 @@ int main(int argc, char **argv)
     (void)argc;
     if (unshare(CLONE_NEWNS) != 0) {
         kmsg_log("pabl_ue_shim: unshare(CLONE_NEWNS) failed\n");
-    } else if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) != 0) {
-        kmsg_log("pabl_ue_shim: mount MS_SLAVE failed\n");
-    } else if (request_prepare_ns(getpid()) == 0) {
-        kmsg_log("pabl_ue_shim: private block namespace prepared\n");
-    } else {
-        kmsg_log("pabl_ue_shim: pabl_otad PREPARE_NS failed or timed out (failing open)\n");
+        sleep(2);
+        return 1;
     }
+
+    if (request_prepare_ns(getpid()) != 0) {
+        kmsg_log("pabl_ue_shim: pabl_otad PREPARE_NS failed or timed out\n");
+        sleep(2);
+        return 1;
+    }
+
+    struct stat st_sys, st_real;
+    if (stat("/system/bin/update_engine", &st_sys) != 0 ||
+        stat(PABL_REAL_UE_PATH, &st_real) != 0 ||
+        st_sys.st_dev != st_real.st_dev ||
+        st_sys.st_ino != st_real.st_ino) {
+        kmsg_log("pabl_ue_shim: real update_engine bind-mount missing, refusing self-exec\n");
+        sleep(2);
+        return 1;
+    }
+
+    kmsg_log("pabl_ue_shim: private namespace & real binary bind-mount ready\n");
 
     const char *prev_preload = getenv("LD_PRELOAD");
     if (prev_preload && prev_preload[0] != '\0') {
@@ -86,11 +100,8 @@ int main(int argc, char **argv)
         setenv("LD_PRELOAD", PABL_HOOK_SO_PATH, 1);
     }
 
-    const char *real_bin = (access(PABL_REAL_UE_PATH, X_OK) == 0)
-                               ? PABL_REAL_UE_PATH
-                               : "/system/bin/update_engine";
-    execv(real_bin, argv);
+    execv("/system/bin/update_engine", argv);
 
-    kmsg_log("pabl_ue_shim: execv real update_engine failed\n");
+    kmsg_log("pabl_ue_shim: execv /system/bin/update_engine failed\n");
     return 127;
 }
