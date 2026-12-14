@@ -2033,6 +2033,7 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   UINT32 Ret;
   UINT32 SlotIdx;
   VirtualAbMergeStatus SnapshotMergeStatus;
+  BOOLEAN EraseLun = FALSE;
 
   ExchangeFlashAndUsbDataBuf ();
   if (mFlashDataBuffer == NULL) {
@@ -2322,8 +2323,18 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
                         mFlashDataBuffer, mFlashNumDataBytes);
     }
     else {
+      /* Xiaomi ABL behavior: plain `partition:<LUN>` updates the GPT without
+       * erasing LUN data; `partition-erase:<LUN>` keeps the legacy destructive
+       * path that erases the whole LUN first. */
+      EraseLun = !StrnCmp (PartitionName, L"partition-erase",
+                           StrLen (L"partition-erase"));
+      if (EraseLun) {
+        DEBUG ((EFI_D_INFO, "update partition table (erase LUN data)\n"));
+      } else {
+        DEBUG ((EFI_D_INFO, "update partition GPT (don't erase LUN data)\n"));
+      }
       Status = UpdatePartitionTable (mFlashDataBuffer, mFlashNumDataBytes,
-                        Lun, Ptable);
+                        Lun, Ptable, EraseLun);
     }
     /* Signal the Block IO to update and reenumerate the parition table */
     if (Status == EFI_SUCCESS)  {

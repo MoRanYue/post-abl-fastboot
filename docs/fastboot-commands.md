@@ -20,6 +20,20 @@ fastboot fetch logfs logfs.img
 fastboot fetch boot_a boot_a.img
 ```
 
+## `fastboot flash partition:<LUN>`（UFS 分区表刷入）
+
+实现与小米 ABL 一致的两档 GPT 更新目标，用于把一份完整的分区表镜像写回指定 UFS LUN：
+
+- `fastboot flash partition:<LUN> <GPT_TABLE_FILE>`：只重写保护性 MBR、主 GPT 头、主/备分区项数组与备份 GPT 头；按目标 LUN 的实际容量重新计算备用 GPT 位置与 CRC，不擦除 LUN 上已有的任何分区数据。
+- `fastboot flash partition-erase:<LUN> <GPT_TABLE_FILE>`：在写入上述 GPT 结构前先擦除整个 LUN（上游原厂行为），会清空该 LUN 上的全部分区数据，仅在需要彻底重建该 LUN 时使用。
+
+```powershell
+fastboot flash partition:4 gpt_lun4.bin          # 安全更新 LUN4 GPT，保留分区数据
+fastboot flash partition-erase:4 gpt_lun4.bin   # 先擦除整个 LUN4 再写入 GPT
+```
+
+输入 `GPT_TABLE_FILE` 必须是与目标 LUN 对应的完整 GPT 表镜像（保护性 MBR + 主 GPT 头 + 主分区项数组 + 备分区项数组 + 备份 GPT 头，分区项数组按 `0x4000` 字节对齐），仅包含单个主 GPT 头的精简文件不会被接受。命令通过 `flash:` 下发，受解锁状态 / `oem allow-dangerous-commands 1` 与关键分区门控约束；`partition:<LUN>` 默认不再擦除 LUN，但改写 GPT 本身仍可能使现有分区不可访问。
+
 ## `fastboot oem allow-dangerous-commands <0|1>`（当次启动易失绕过开关）
 
 用于临时允许锁定状态下被禁止的命令，如果 `VBRwStateApp` / VerifiedBoot 读到的解锁状态有误，则这一功能将变得很有效。该开关仅保存在易失内存中，重启后自动失效。
@@ -160,6 +174,8 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | 命令 | 说明 |
 | --- | --- |
 | `fastboot flash <part>_ab <img_file>` | 在 A/B 多槽设备上一次刷写 `<part>_a` 与 `<part>_b` 两个槽位；预先校验两个槽位均存在，每刷完一个槽位发送一条 `INFO` 消息 `Flash <part>_a success` / `Flash <part>_b success`（若 GPT 中实际存在同名 `*_ab` 分区则按原名直刷） |
+| `fastboot flash partition:<LUN> <gpt>` | 仅更新指定 UFS LUN 的主/备 GPT，保留该 LUN 现有分区数据 |
+| `fastboot flash partition-erase:<LUN> <gpt>` | 先擦除整个指定 UFS LUN 再写入主/备 GPT（会清空该 LUN 全部分区数据） |
 | `fastboot flash pabl_fb[_a\|_b\|_ab] <uefi.img>` | 仅更新对应 `boot` 槽位前段 `[0x000000, 0x7FF000)` 中的 Post-ABL Fastboot，完整保留 `0x7FF000` 元数据块与尾随 Android/Linux 内核 |
 | `fastboot flash kernel_boot[_a\|_b\|_ab] <boot.img>` | 严格校验负载与尾部填充（自动剥离零填充并保留紧凑 AVB 元数据供 KeyMint 对齐）后将内核镜像持久化写入对应 `boot` 槽位尾随区 |
 | `fastboot oem boot-android` | 校验并从当前活动槽位的尾随区加载引导 Android / Linux 内核 |

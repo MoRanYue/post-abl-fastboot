@@ -1144,7 +1144,7 @@ PatchGpt (UINT8 *Gpt,
 }
 
 STATIC UINT32
-WriteGpt (INT32 Lun, UINT32 Sz, UINT8 *Gpt)
+WriteGpt (INT32 Lun, UINT32 Sz, UINT8 *Gpt, BOOLEAN EraseLun)
 {
   UINT32 Ret = 1;
   struct GptHeaderData GptHeader;
@@ -1217,11 +1217,17 @@ WriteGpt (INT32 Lun, UINT32 Sz, UINT8 *Gpt)
     DEBUG ((EFI_D_ERROR, "Failed to patch GPT\n"));
     return Ret;
   }
-  /* Erase the entire card */
-  Status = ErasePartition (BlockIo, BlockIoHandle[0].Handle);
-  if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Error erasing the storage device: %r\n", Status));
-    return FAILURE;
+  /* Optionally erase the entire card before writing the GPT. Xiaomi-style
+   * `flash partition:<LUN>` keeps LUN data intact; only the explicit
+   * `partition-erase:<LUN>` target erases the whole LUN. */
+  if (EraseLun) {
+    Status = ErasePartition (BlockIo, BlockIoHandle[0].Handle);
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_ERROR, "Error erasing the storage device: %r\n", Status));
+      return FAILURE;
+    }
+  } else {
+    DEBUG ((EFI_D_INFO, "Skipping LUN erase before GPT update\n"));
   }
 
   /* write the protective MBR */
@@ -1296,7 +1302,8 @@ EFI_STATUS
 UpdatePartitionTable (UINT8 *GptImage,
                       UINT32 Sz,
                       INT32 Lun,
-                      struct StoragePartInfo *Ptable)
+                      struct StoragePartInfo *Ptable,
+                      BOOLEAN EraseLun)
 {
   EFI_STATUS Status = EFI_SUCCESS;
   UINT32 Ptype;
@@ -1314,7 +1321,7 @@ UpdatePartitionTable (UINT8 *GptImage,
   case PARTITION_TYPE_GPT:
     DEBUG ((EFI_D_INFO, "Updating GPT partition\n"));
     FlashingGpt = TRUE;
-    Ret = WriteGpt (Lun, Sz, GptImage);
+    Ret = WriteGpt (Lun, Sz, GptImage, EraseLun);
     if (Ret != 0) {
       DEBUG ((EFI_D_ERROR, "Failed to write Gpt partition: %x\n", Ret));
       return EFI_VOLUME_CORRUPTED;

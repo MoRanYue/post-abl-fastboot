@@ -1121,7 +1121,17 @@
                  UINT64 Address,
 --- a/QcomModulePkg/Include/Library/PartitionTableUpdate.h
 +++ b/QcomModulePkg/Include/Library/PartitionTableUpdate.h
-@@ -258,6 +258,7 @@
+@@ -237,7 +237,8 @@
+ UpdatePartitionTable (UINT8 *GptImage,
+                       UINT32 Sz,
+                       INT32 Lun,
+-                      struct StoragePartInfo *Ptable);
++                      struct StoragePartInfo *Ptable,
++                      BOOLEAN EraseLun);
+ UINT32 GetPartitionLunFromIndex (UINT32);
+ INT32
+ GetPartitionIdxInLun (CHAR16 *Pname, UINT32 Lun);
+@@ -258,6 +259,7 @@
  BOOLEAN IsCurrentSlotBootable (VOID);
  EFI_STATUS HandleActiveSlotUnbootable (BOOLEAN ForceBootAlternateSlot);
  EFI_STATUS ClearUnbootable (VOID);
@@ -6062,7 +6072,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "efd5e9e (2026-12-14)"
++#define PABL_FB_VERSION_STR "d24fd10 (2026-12-14)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -8154,7 +8164,58 @@
        Status = gBS->CalculateCrc32 (Ptn_Entries, ((MaxPtnCount) * (PtnEntrySz)),
                                      &CrcVal);
        if (Status != EFI_SUCCESS) {
-@@ -1778,6 +1827,58 @@
+@@ -1095,7 +1144,7 @@
+ }
+ 
+ STATIC UINT32
+-WriteGpt (INT32 Lun, UINT32 Sz, UINT8 *Gpt)
++WriteGpt (INT32 Lun, UINT32 Sz, UINT8 *Gpt, BOOLEAN EraseLun)
+ {
+   UINT32 Ret = 1;
+   struct GptHeaderData GptHeader;
+@@ -1168,11 +1217,17 @@
+     DEBUG ((EFI_D_ERROR, "Failed to patch GPT\n"));
+     return Ret;
+   }
+-  /* Erase the entire card */
+-  Status = ErasePartition (BlockIo, BlockIoHandle[0].Handle);
+-  if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "Error erasing the storage device: %r\n", Status));
+-    return FAILURE;
++  /* Optionally erase the entire card before writing the GPT. Xiaomi-style
++   * `flash partition:<LUN>` keeps LUN data intact; only the explicit
++   * `partition-erase:<LUN>` target erases the whole LUN. */
++  if (EraseLun) {
++    Status = ErasePartition (BlockIo, BlockIoHandle[0].Handle);
++    if (Status != EFI_SUCCESS) {
++      DEBUG ((EFI_D_ERROR, "Error erasing the storage device: %r\n", Status));
++      return FAILURE;
++    }
++  } else {
++    DEBUG ((EFI_D_INFO, "Skipping LUN erase before GPT update\n"));
+   }
+ 
+   /* write the protective MBR */
+@@ -1247,7 +1302,8 @@
+ UpdatePartitionTable (UINT8 *GptImage,
+                       UINT32 Sz,
+                       INT32 Lun,
+-                      struct StoragePartInfo *Ptable)
++                      struct StoragePartInfo *Ptable,
++                      BOOLEAN EraseLun)
+ {
+   EFI_STATUS Status = EFI_SUCCESS;
+   UINT32 Ptype;
+@@ -1265,7 +1321,7 @@
+   case PARTITION_TYPE_GPT:
+     DEBUG ((EFI_D_INFO, "Updating GPT partition\n"));
+     FlashingGpt = TRUE;
+-    Ret = WriteGpt (Lun, Sz, GptImage);
++    Ret = WriteGpt (Lun, Sz, GptImage, EraseLun);
+     if (Ret != 0) {
+       DEBUG ((EFI_D_ERROR, "Failed to write Gpt partition: %x\n", Ret));
+       return EFI_VOLUME_CORRUPTED;
+@@ -1778,6 +1834,58 @@
    return EFI_SUCCESS;
  }
  
@@ -10416,7 +10477,7 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1779,28 +1825,213 @@
+@@ -1779,29 +1825,215 @@
  }
  
  
@@ -10634,9 +10695,11 @@
    UINT32 Ret;
 +  UINT32 SlotIdx;
    VirtualAbMergeStatus SnapshotMergeStatus;
++  BOOLEAN EraseLun = FALSE;
  
    ExchangeFlashAndUsbDataBuf ();
-@@ -1814,17 +2045,17 @@
+   if (mFlashDataBuffer == NULL) {
+@@ -1814,17 +2046,17 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -10657,7 +10720,7 @@
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return;
      }
-@@ -1870,6 +2101,178 @@
+@@ -1870,6 +2102,178 @@
      return;
    }
  
@@ -10836,7 +10899,27 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1934,126 +2337,35 @@
+@@ -1919,8 +2323,18 @@
+                         mFlashDataBuffer, mFlashNumDataBytes);
+     }
+     else {
++      /* Xiaomi ABL behavior: plain `partition:<LUN>` updates the GPT without
++       * erasing LUN data; `partition-erase:<LUN>` keeps the legacy destructive
++       * path that erases the whole LUN first. */
++      EraseLun = !StrnCmp (PartitionName, L"partition-erase",
++                           StrLen (L"partition-erase"));
++      if (EraseLun) {
++        DEBUG ((EFI_D_INFO, "update partition table (erase LUN data)\n"));
++      } else {
++        DEBUG ((EFI_D_INFO, "update partition GPT (don't erase LUN data)\n"));
++      }
+       Status = UpdatePartitionTable (mFlashDataBuffer, mFlashNumDataBytes,
+-                        Lun, Ptable);
++                        Lun, Ptable, EraseLun);
+     }
+     /* Signal the Block IO to update and reenumerate the parition table */
+     if (Status == EFI_SUCCESS)  {
+@@ -1934,126 +2348,35 @@
      goto out;
    }
  
@@ -10986,7 +11069,7 @@
    }
  
  out:
-@@ -2089,18 +2401,18 @@
+@@ -2089,18 +2412,18 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -11008,7 +11091,7 @@
        FastbootFail ("Erase is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2193,7 +2505,7 @@
+@@ -2193,7 +2516,7 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -11017,7 +11100,7 @@
      FastbootFail ("Slot Change is not allowed in Lock State\n");
      return;
    }
-@@ -2224,12 +2536,12 @@
+@@ -2224,12 +2547,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -11032,7 +11115,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2571,7 @@
+@@ -2259,7 +2582,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -11041,7 +11124,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2335,7 +2647,7 @@
+@@ -2335,7 +2658,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -11050,7 +11133,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2666,10 @@
+@@ -2354,10 +2677,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -11064,7 +11147,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2684,7 @@
+@@ -2372,7 +2695,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -11073,7 +11156,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2712,142 @@
+@@ -2400,10 +2723,142 @@
    Finished = TRUE;
  }
  
@@ -11217,7 +11300,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +2857,22 @@
+@@ -2413,17 +2868,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -11243,7 +11326,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3050,13 @@
+@@ -2601,6 +3061,13 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -11257,7 +11340,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,7 +3215,7 @@
+@@ -2759,7 +3226,7 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -11266,7 +11349,7 @@
          FastbootFail ("Snapshot Cancel is not allowed in Lock State");
          return;
        }
-@@ -2785,31 +3241,38 @@
+@@ -2785,31 +3252,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -11325,7 +11408,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3289,71 @@
+@@ -2826,37 +3300,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -11405,7 +11488,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3369,10 @@
+@@ -2872,8 +3380,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -11417,7 +11500,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3381,16 @@
+@@ -2882,8 +3392,16 @@
      return;
    }
  
@@ -11435,7 +11518,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3398,73 @@
+@@ -2891,26 +3409,73 @@
          return;
        }
  
@@ -11516,7 +11599,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,7 +3496,7 @@
+@@ -2942,7 +3507,7 @@
        return;
      }
    }
@@ -11525,7 +11608,7 @@
      FastbootFail (
            "Fastboot boot command is not available in locked device");
        return;
-@@ -2958,6 +3512,10 @@
+@@ -2958,6 +3523,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -11536,7 +11619,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3557,624 @@
+@@ -2999,20 +3568,624 @@
      goto out;
    }
  
@@ -12162,7 +12245,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4186,186 @@
+@@ -3024,6 +4197,186 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -12349,7 +12432,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +4800,16 @@
+@@ -3458,6 +4811,16 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -12366,7 +12449,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +4880,10 @@
+@@ -3528,6 +4891,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -12377,7 +12460,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5098,7 @@
+@@ -3742,7 +5109,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -12386,7 +12469,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3826,15 +5182,25 @@
+@@ -3826,15 +5193,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -12417,7 +12500,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5215,12 @@
+@@ -3849,10 +5226,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -12433,7 +12516,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +5354,17 @@
+@@ -3986,6 +5365,17 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -12451,7 +12534,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +5373,7 @@
+@@ -3994,6 +5384,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -12459,7 +12542,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +5388,100 @@
+@@ -4008,14 +5399,100 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -12563,7 +12646,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +5592,9 @@
+@@ -4126,3 +5603,9 @@
  {
    return mState;
  }

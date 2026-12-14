@@ -744,6 +744,16 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             f"{img_path.name}: LinuxLoader still contains legacy unparametrized GPT GUID mismatch error"
         )
 
+        for s in [
+            b"update partition table (erase LUN data)\n",
+            b"update partition GPT (don't erase LUN data)\n",
+            b"Skipping LUN erase before GPT update\n",
+            "partition-erase".encode("utf-16le"),
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing safe GPT flash symbol {s!r}"
+            )
+
         abl_hob_guid_bytes = uuid.UUID("6f8e2c41-9b3a-4d7e-a51c-824f913b70e4").bytes_le
         assert b"PrePi: ABL FDT handoff" in pei_pe, (
             f"{img_path.name}: PeiUniCore missing ABL FDT handoff log string"

@@ -28,6 +28,7 @@
   - 可查阅联想设备 GSN / PSN 序列号、构建版本号、主板类型等专有设备信息
   - 低电压禁止刷机并提供醒目警告
   - 小米风格的 `partition_ab` 刷入目标，使用一条命令刷写两个插槽
+  - 支持按 UFS LUN 刷入分区表（`fastboot flash partition:<LUN>`，默认不擦除 LUN 数据）
   - 支持 `fastboot fetch`
   - 支持 `fastboot boot`
 - 分区导出与排障命令：支持通过 `fastboot fetch` 导出设备上的物理分区
@@ -108,6 +109,6 @@ python3 scripts/verify_rebuilt_images.py
 - [重启方式矩阵](docs/reboot-matrix.md)：按默认启动目标（PABL-FB / Android / UEFI ESP）拆分的各模式间切换与重启速查表。
 - [NO_AVB 场景下的 Android 引导实现与限制](docs/android-no-avb-boot.md)：无 `vbmeta` 槽位下通过 `fastboot boot` 拉起 Android、对齐 `green` / `locked` 状态的实现链路与已知限制说明。
 - [Android 层 OTA 兼容与自动迁移方案](docs/android-ota-bridge.md)：基于统一三洞分区表、无损尾随内核格式与 KernelSU MetaMount 的系统更新桥接及自动迁移指引。
-- [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：`fastboot fetch` 分区导出、`oem allow-dangerous-commands` / `oem allow-rpmb-operations` 易失性开关、`oem clearindex` 回滚索引清零、`oem toggle-region` 区域切换、`oem toggle-log-display` 屏幕日志开关、`oem reboot-edl` 以及只读电池电量、RPMB 区域锁与回滚索引查询速查。
+- [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：`fastboot fetch` 分区导出、`fastboot flash partition:<LUN>` 分区表刷入、`oem allow-dangerous-commands` / `oem allow-rpmb-operations` 易失性开关、`oem clearindex` 回滚索引清零、`oem toggle-region` 区域切换、`oem toggle-log-display` 屏幕日志开关、`oem reboot-edl` 以及只读电池电量、RPMB 区域锁与回滚索引查询速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程与多种刷入方式详解。

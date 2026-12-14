@@ -237,7 +237,8 @@ EFI_STATUS
 UpdatePartitionTable (UINT8 *GptImage,
                       UINT32 Sz,
                       INT32 Lun,
-                      struct StoragePartInfo *Ptable);
+                      struct StoragePartInfo *Ptable,
+                      BOOLEAN EraseLun);
 UINT32 GetPartitionLunFromIndex (UINT32);
 INT32
 GetPartitionIdxInLun (CHAR16 *Pname, UINT32 Lun);
