@@ -749,6 +749,9 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"update partition GPT (don't erase LUN data)\n",
             b"Skipping LUN erase before GPT update\n",
             "partition-erase".encode("utf-16le"),
+            b"PatchGpt: backup=0x%lx entries=0x%lx last=0x%lx trail=%u extend=%u\n",
+            b"PatchGpt: entry %u [%lu..%lu] overlaps entry %u [%lu..%lu]\n",
+            b"GPT: Primary and backup header geometry mismatch\n",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing safe GPT flash symbol {s!r}"

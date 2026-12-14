@@ -34,6 +34,13 @@ fastboot flash partition-erase:4 gpt_lun4.bin   # 先擦除整个 LUN4 再写入
 
 输入 `GPT_TABLE_FILE` 必须是与目标 LUN 对应的完整 GPT 表镜像（保护性 MBR + 主 GPT 头 + 主分区项数组 + 备分区项数组 + 备份 GPT 头，分区项数组按 `0x4000` 字节对齐），仅包含单个主 GPT 头的精简文件不会被接受。命令通过 `flash:` 下发，受解锁状态 / `oem allow-dangerous-commands 1` 与关键分区门控约束；`partition:<LUN>` 默认不再擦除 LUN，但改写 GPT 本身仍可能使现有分区不可访问。
 
+PABL-FB 同时修复了高通上游 ABL 中 `PatchGpt` 与 `WriteGpt` 的多处边界缺陷：
+
+- 全表扫描且容忍中间全零空洞：遍历主分区项数组的全部槽位并按最高起始 LBA 识别尾部有效分区，避免中间存在已删除/全零表项时在首个全零条目处提前截断并误将前一个分区拉伸覆盖后续表项。
+- 仅在末分区属于可扩容表项时更新末尾 LBA：当尾部有效分区原本延伸至原头部 `LastUsableLBA`、`LastUsableLBA` 为 `0` 或 `EndingLBA < StartingLBA` 时才扩容至目标 `LastUsableLBA`，固定大小分区保留原始结束 LBA。
+- 按实际表项数组大小计算备份 GPT 位置并校验一致：根据 `PartEntryArrSz` 计算备份表项数组 LBA 与末可用 LBA，将主分区项数组镜像至备份数组，分别写入正确的备份头 `MyLBA`（备份头所在 LBA）与 `AlternateLBA`（`1`），同时校验主/备头几何字段一致。
+- 落盘前预检越界与 LBA 重叠：写入 UFS 前检查所有非空分区的 LBA 范围与两两重叠关系，若校验失败直接返回错误，避免把损坏或重叠的 GPT 写入存储。
+
 ## `fastboot oem allow-dangerous-commands <0|1>`（当次启动易失绕过开关）
 
 用于临时允许锁定状态下被禁止的命令，如果 `VBRwStateApp` / VerifiedBoot 读到的解锁状态有误，则这一功能将变得很有效。该开关仅保存在易失内存中，重启后自动失效。

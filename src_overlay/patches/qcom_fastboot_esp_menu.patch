@@ -1127,7 +1127,15 @@
                  UINT64 Address,
 --- a/QcomModulePkg/Include/Library/PartitionTableUpdate.h
 +++ b/QcomModulePkg/Include/Library/PartitionTableUpdate.h
-@@ -237,7 +237,8 @@
+@@ -122,6 +122,7 @@
+ #define PARTITION_COUNT_OFFSET 80
+ #define PENTRY_SIZE_OFFSET 84
+ #define PARTITION_CRC_OFFSET 88
++#define PARTITION_ENTRY_FIRST_LBA 32
+ #define PARTITION_ENTRY_LAST_LBA 40
+ #define PARTITION_TYPE_GUID_SIZE 4
+ #define UNIQUE_PARTITION_GUID_SIZE 16
+@@ -237,7 +238,8 @@
  UpdatePartitionTable (UINT8 *GptImage,
                        UINT32 Sz,
                        INT32 Lun,
@@ -1137,7 +1145,7 @@
  UINT32 GetPartitionLunFromIndex (UINT32);
  INT32
  GetPartitionIdxInLun (CHAR16 *Pname, UINT32 Lun);
-@@ -258,6 +259,7 @@
+@@ -258,6 +260,7 @@
  BOOLEAN IsCurrentSlotBootable (VOID);
  EFI_STATUS HandleActiveSlotUnbootable (BOOLEAN ForceBootAlternateSlot);
  EFI_STATUS ClearUnbootable (VOID);
@@ -6078,7 +6086,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "ca78b79 (2026-12-15)"
++#define PABL_FB_VERSION_STR "7ffccc3 (2026-12-15)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -8185,7 +8193,262 @@
        Status = gBS->CalculateCrc32 (Ptn_Entries, ((MaxPtnCount) * (PtnEntrySz)),
                                      &CrcVal);
        if (Status != EFI_SUCCESS) {
-@@ -1095,7 +1144,7 @@
+@@ -994,6 +1043,13 @@
+   return SUCCESS;
+ }
+ 
++STATIC BOOLEAN
++IsGptEntryUnused (CONST UINT8 *Entry)
++{
++  return (GET_LLWORD_FROM_BYTE (Entry) == 0) &&
++         (GET_LLWORD_FROM_BYTE (Entry + 8) == 0);
++}
++
+ STATIC UINT32
+ PatchGpt (UINT8 *Gpt,
+           UINT64 DeviceDensity,
+@@ -1003,59 +1059,161 @@
+ {
+   UINT8 *PrimaryGptHeader;
+   UINT8 *SecondaryGptHeader;
+-  //define as 64 bit unsigned int
+-  UINT64 *LastPartitionEntry;
++  UINT8 *PrimaryEntries;
++  UINT8 *SecondaryEntries;
+   UINT64 NumSectors;
+-  UINT32 Offset;
+-  UINT32 TotalPart = 0;
+-  UINT32 LastPartOffset;
+-  UINT8 *PartitionEntryArrStart;
++  UINT32 EntryBlks;
++  UINT64 BackupHeaderLba;
++  UINT64 BackupEntryLba;
++  UINT64 LastUsableLba;
++  UINT64 PrimaryEntryLba;
++  UINT64 OrigLastUsableLba;
++  UINT32 i;
++  UINT32 j;
++  BOOLEAN HasValidPart = FALSE;
++  BOOLEAN ShouldExtendLast = FALSE;
++  UINT32 LastIdx = 0;
++  UINT64 LastStartLba = 0;
++  UINT64 LastEndLba = 0;
+   UINT32 CrcVal;
+   EFI_STATUS Status;
+-  UINT32 PtnEntryBlks = (MAX_PARTITION_ENTRIES_SZ / BlkSz) + GPT_HDR_BLOCKS;
++
++  if ((Gpt == NULL) || (GptHeader == NULL) || (BlkSz == 0) ||
++      (PartEntryArrSz == 0) ||
++      (GptHeader->PartEntrySz != PARTITION_ENTRY_SIZE) ||
++      (GptHeader->HeaderSz < GPT_HEADER_SIZE) ||
++      (GptHeader->HeaderSz > BlkSz) ||
++      (((UINT64)GptHeader->MaxPtCnt * GptHeader->PartEntrySz) >
++       PartEntryArrSz)) {
++    DEBUG ((EFI_D_ERROR, "PatchGpt: invalid GPT geometry\n"));
++    return FAILURE;
++  }
++
+   NumSectors = DeviceDensity / BlkSz;
++  EntryBlks = (PartEntryArrSz + BlkSz - 1) / BlkSz;
++  if (NumSectors <= (UINT64)EntryBlks + GPT_HDR_BLOCKS + 1) {
++    DEBUG ((EFI_D_ERROR, "PatchGpt: LUN too small (%lu sectors)\n", NumSectors));
++    return FAILURE;
++  }
++
++  BackupHeaderLba = NumSectors - 1;
++  BackupEntryLba = NumSectors - GPT_HDR_BLOCKS - EntryBlks;
++  LastUsableLba = BackupEntryLba - 1;
+ 
+-  /* Update the primary and backup GPT header offset with the sector location */
+   PrimaryGptHeader = (Gpt + BlkSz);
+-  /* Patch primary GPT */
+-  PUT_LONG_LONG (PrimaryGptHeader + BACKUP_HEADER_OFFSET,
+-                 (UINT64) (NumSectors - 1));
+-  PUT_LONG_LONG (PrimaryGptHeader + LAST_USABLE_LBA_OFFSET,
+-                 (UINT64) (NumSectors - (PtnEntryBlks + 1)));
++  PrimaryEntries = PrimaryGptHeader + BlkSz;
++  SecondaryEntries = PrimaryEntries + PartEntryArrSz;
++  SecondaryGptHeader = PrimaryEntries + (2 * PartEntryArrSz);
++
++  PrimaryEntryLba =
++      GET_LLWORD_FROM_BYTE (PrimaryGptHeader + PARTITION_ENTRIES_OFFSET);
++  if ((PrimaryEntryLba < (GPT_LBA + GPT_HDR_BLOCKS)) ||
++      (PrimaryEntryLba + EntryBlks > GptHeader->FirstUsableLba) ||
++      (LastUsableLba < GptHeader->FirstUsableLba)) {
++    DEBUG ((EFI_D_ERROR,
++            "PatchGpt: invalid usable/entry geometry (pe=%lu first=%lu last=%lu)\n",
++            PrimaryEntryLba, GptHeader->FirstUsableLba, LastUsableLba));
++    return FAILURE;
++  }
+ 
+-  /* Patch Backup GPT */
+-  Offset = (2 * PartEntryArrSz);
+-  SecondaryGptHeader = Offset + BlkSz + PrimaryGptHeader;
+-  PUT_LONG_LONG (SecondaryGptHeader + PRIMARY_HEADER_OFFSET, (UINT64)1);
+-  PUT_LONG_LONG (SecondaryGptHeader + LAST_USABLE_LBA_OFFSET,
+-                 (UINT64) (NumSectors - (PtnEntryBlks + 1)));
+-  PUT_LONG_LONG (SecondaryGptHeader + PARTITION_ENTRIES_OFFSET,
+-                 (UINT64) (NumSectors - (PtnEntryBlks)));
+-
+-  /* Patch the last partition */
+-  LastPartitionEntry = (UINT64 *)
+-    (PrimaryGptHeader + BlkSz + TotalPart * PARTITION_ENTRY_SIZE);
+-
+-  //need check 128 bit for GUID
+-  while ((TotalPart < GptHeader->MaxPtCnt) &&
+-    ((*LastPartitionEntry != 0) ||
+-    (*(LastPartitionEntry + 1) != 0))) {
+-    TotalPart++;
+-    LastPartitionEntry = (UINT64 *)
+-      (PrimaryGptHeader + BlkSz + TotalPart * PARTITION_ENTRY_SIZE);
+-  }
+-
+-  LastPartOffset =
+-      (TotalPart - 1) * PARTITION_ENTRY_SIZE + PARTITION_ENTRY_LAST_LBA;
+-
+-  PUT_LONG_LONG (PrimaryGptHeader + BlkSz + LastPartOffset,
+-                 (UINT64) (NumSectors - (PtnEntryBlks + 1)));
+-  PUT_LONG_LONG (PrimaryGptHeader + BlkSz + LastPartOffset + PartEntryArrSz,
+-                 (UINT64) (NumSectors - (PtnEntryBlks + 1)));
++  OrigLastUsableLba =
++      GET_LLWORD_FROM_BYTE (PrimaryGptHeader + LAST_USABLE_LBA_OFFSET);
++
++  /* Scan all entries so internal zeroed holes never truncate the search, and
++   * identify the trailing partition by highest StartingLBA. */
++  for (i = 0; i < GptHeader->MaxPtCnt; i++) {
++    CONST UINT8 *Entry = PrimaryEntries + (i * GptHeader->PartEntrySz);
++    UINT64 StartLba;
++    UINT64 EndLba;
++
++    if (IsGptEntryUnused (Entry)) {
++      continue;
++    }
++
++    StartLba = GET_LLWORD_FROM_BYTE (Entry + PARTITION_ENTRY_FIRST_LBA);
++    EndLba = GET_LLWORD_FROM_BYTE (Entry + PARTITION_ENTRY_LAST_LBA);
++    if (!HasValidPart || (StartLba > LastStartLba) ||
++        ((StartLba == LastStartLba) && (EndLba >= LastEndLba))) {
++      HasValidPart = TRUE;
++      LastIdx = i;
++      LastStartLba = StartLba;
++      LastEndLba = EndLba;
++    }
++  }
++
++  if (HasValidPart) {
++    ShouldExtendLast = (LastEndLba < LastStartLba) ||
++                       (OrigLastUsableLba == 0) ||
++                       (LastEndLba >= OrigLastUsableLba);
++    if (ShouldExtendLast) {
++      if (LastStartLba > LastUsableLba) {
++        DEBUG ((EFI_D_ERROR,
++                "PatchGpt: trailing entry %u start (%lu) exceeds last usable (%lu)\n",
++                LastIdx, LastStartLba, LastUsableLba));
++        return FAILURE;
++      }
++      PUT_LONG_LONG (PrimaryEntries + (LastIdx * GptHeader->PartEntrySz) +
++                         PARTITION_ENTRY_LAST_LBA,
++                     LastUsableLba);
++    }
++  }
++
++  /* Validate LBA bounds and pairwise non-overlap before touching storage. */
++  for (i = 0; i < GptHeader->MaxPtCnt; i++) {
++    CONST UINT8 *EntryI = PrimaryEntries + (i * GptHeader->PartEntrySz);
++    UINT64 StartI;
++    UINT64 EndI;
++
++    if (IsGptEntryUnused (EntryI)) {
++      continue;
++    }
++
++    StartI = GET_LLWORD_FROM_BYTE (EntryI + PARTITION_ENTRY_FIRST_LBA);
++    EndI = GET_LLWORD_FROM_BYTE (EntryI + PARTITION_ENTRY_LAST_LBA);
++    if ((EndI < StartI) ||
++        (StartI < GptHeader->FirstUsableLba) ||
++        (EndI > LastUsableLba)) {
++      DEBUG ((EFI_D_ERROR,
++              "PatchGpt: entry %u out of range [%lu..%lu] vs usable [%lu..%lu]\n",
++              i, StartI, EndI, GptHeader->FirstUsableLba, LastUsableLba));
++      return FAILURE;
++    }
++
++    for (j = i + 1; j < GptHeader->MaxPtCnt; j++) {
++      CONST UINT8 *EntryJ = PrimaryEntries + (j * GptHeader->PartEntrySz);
++      UINT64 StartJ;
++      UINT64 EndJ;
++
++      if (IsGptEntryUnused (EntryJ)) {
++        continue;
++      }
++
++      StartJ = GET_LLWORD_FROM_BYTE (EntryJ + PARTITION_ENTRY_FIRST_LBA);
++      EndJ = GET_LLWORD_FROM_BYTE (EntryJ + PARTITION_ENTRY_LAST_LBA);
++      if ((EndJ >= StartI) && (StartJ <= EndI)) {
++        DEBUG ((EFI_D_ERROR,
++                "PatchGpt: entry %u [%lu..%lu] overlaps entry %u [%lu..%lu]\n",
++                i, StartI, EndI, j, StartJ, EndJ));
++        return FAILURE;
++      }
++    }
++  }
++
++  gBS->CopyMem (SecondaryEntries, PrimaryEntries, PartEntryArrSz);
++
++  /* Update primary GPT header locations for target LUN geometry. */
++  PUT_LONG_LONG (PrimaryGptHeader + PRIMARY_HEADER_OFFSET, (UINT64)GPT_LBA);
++  PUT_LONG_LONG (PrimaryGptHeader + BACKUP_HEADER_OFFSET, BackupHeaderLba);
++  PUT_LONG_LONG (PrimaryGptHeader + LAST_USABLE_LBA_OFFSET, LastUsableLba);
++
++  /* Update backup GPT header locations (MyLBA != 1). */
++  PUT_LONG_LONG (SecondaryGptHeader + PRIMARY_HEADER_OFFSET, BackupHeaderLba);
++  PUT_LONG_LONG (SecondaryGptHeader + BACKUP_HEADER_OFFSET, (UINT64)GPT_LBA);
++  PUT_LONG_LONG (SecondaryGptHeader + LAST_USABLE_LBA_OFFSET, LastUsableLba);
++  PUT_LONG_LONG (SecondaryGptHeader + PARTITION_ENTRIES_OFFSET, BackupEntryLba);
+ 
+   /* Update CRC of the partition entry array for both headers */
+-  PartitionEntryArrStart = PrimaryGptHeader + BlkSz;
+-  Status = gBS->CalculateCrc32 (PartitionEntryArrStart,
++  Status = gBS->CalculateCrc32 (PrimaryEntries,
+                                 (GptHeader->MaxPtCnt * GptHeader->PartEntrySz),
+                                 &CrcVal);
+   if (EFI_ERROR (Status)) {
+@@ -1065,7 +1223,7 @@
+   }
+   PUT_LONG (PrimaryGptHeader + PARTITION_CRC_OFFSET, CrcVal);
+ 
+-  Status = gBS->CalculateCrc32 (PartitionEntryArrStart + PartEntryArrSz,
++  Status = gBS->CalculateCrc32 (SecondaryEntries,
+                                 (GptHeader->MaxPtCnt * GptHeader->PartEntrySz),
+                                 &CrcVal);
+   if (EFI_ERROR (Status)) {
+@@ -1077,28 +1235,35 @@
+ 
+   /* Clear Header CRC field values & recalculate */
+   PUT_LONG (PrimaryGptHeader + HEADER_CRC_OFFSET, 0);
+-  Status = gBS->CalculateCrc32 (PrimaryGptHeader, GPT_HEADER_SIZE, &CrcVal);
++  Status = gBS->CalculateCrc32 (PrimaryGptHeader, GptHeader->HeaderSz, &CrcVal);
+   if (EFI_ERROR (Status)) {
+     DEBUG ((EFI_D_ERROR, "Error calculating CRC for primary gpt header\n"));
+     return FAILURE;
+   }
+   PUT_LONG (PrimaryGptHeader + HEADER_CRC_OFFSET, CrcVal);
++
+   PUT_LONG (SecondaryGptHeader + HEADER_CRC_OFFSET, 0);
+-  Status = gBS->CalculateCrc32 (SecondaryGptHeader, GPT_HEADER_SIZE, &CrcVal);
++  Status = gBS->CalculateCrc32 (SecondaryGptHeader, GptHeader->HeaderSz, &CrcVal);
+   if (EFI_ERROR (Status)) {
+     DEBUG ((EFI_D_ERROR, "Error calculating CRC for secondary gpt header\n"));
+     return FAILURE;
+   }
+   PUT_LONG (SecondaryGptHeader + HEADER_CRC_OFFSET, CrcVal);
+ 
++  DEBUG ((EFI_D_INFO,
++          "PatchGpt: backup=0x%lx entries=0x%lx last=0x%lx trail=%u extend=%u\n",
++          BackupHeaderLba, BackupEntryLba, LastUsableLba,
++          HasValidPart ? LastIdx : 0, ShouldExtendLast ? 1 : 0));
++
+   return SUCCESS;
  }
  
  STATIC UINT32
@@ -8193,8 +8456,53 @@
 +WriteGpt (INT32 Lun, UINT32 Sz, UINT8 *Gpt, BOOLEAN EraseLun)
  {
    UINT32 Ret = 1;
-   struct GptHeaderData GptHeader;
-@@ -1168,11 +1217,17 @@
+-  struct GptHeaderData GptHeader;
++  struct GptHeaderData PrimaryHeaderData;
++  struct GptHeaderData SecondaryHeaderData;
+   UINT8 *PartEntryArrSt;
+   UINT32 Offset;
+   UINT32 PartEntryArrSz;
+@@ -1136,14 +1301,15 @@
+     return FAILURE;
+   }
+   PrimaryGptHdr = (Gpt + BlkSz);
+-  Ret = ParseGptHeader (&GptHeader, PrimaryGptHdr, DeviceDensity, BlkSz);
++  ParseSecondaryGpt = FALSE;
++  Ret = ParseGptHeader (&PrimaryHeaderData, PrimaryGptHdr, DeviceDensity, BlkSz);
+   if (Ret) {
+     DEBUG ((EFI_D_ERROR, "GPT: Error processing primary GPT header\n"));
+     return Ret;
+   }
+ 
+   /* Check if a valid back up GPT is present */
+-  PartEntryArrSz = GptHeader.PartEntrySz * GptHeader.MaxPtCnt;
++  PartEntryArrSz = PrimaryHeaderData.PartEntrySz * PrimaryHeaderData.MaxPtCnt;
+   if (PartEntryArrSz < MIN_PARTITION_ARRAY_SIZE)
+     PartEntryArrSz = MIN_PARTITION_ARRAY_SIZE;
+ 
+@@ -1156,23 +1322,36 @@
+   }
+   SecondaryGptHdr = Offset + BlkSz + PrimaryGptHdr;
+   ParseSecondaryGpt = TRUE;
+-
+-  Ret = ParseGptHeader (&GptHeader, SecondaryGptHdr, DeviceDensity, BlkSz);
++  Ret = ParseGptHeader (&SecondaryHeaderData, SecondaryGptHdr, DeviceDensity, BlkSz);
++  ParseSecondaryGpt = FALSE;
+   if (Ret) {
+     DEBUG ((EFI_D_ERROR, "GPT: Error processing backup GPT header\n"));
+     return Ret;
+   }
+ 
+-  Ret = PatchGpt (Gpt, DeviceDensity, PartEntryArrSz, &GptHeader, BlkSz);
++  if ((PrimaryHeaderData.MaxPtCnt != SecondaryHeaderData.MaxPtCnt) ||
++      (PrimaryHeaderData.PartEntrySz != SecondaryHeaderData.PartEntrySz) ||
++      (PrimaryHeaderData.HeaderSz != SecondaryHeaderData.HeaderSz)) {
++    DEBUG ((EFI_D_ERROR, "GPT: Primary and backup header geometry mismatch\n"));
++    return FAILURE;
++  }
++
++  Ret = PatchGpt (Gpt, DeviceDensity, PartEntryArrSz, &PrimaryHeaderData, BlkSz);
+   if (Ret) {
      DEBUG ((EFI_D_ERROR, "Failed to patch GPT\n"));
      return Ret;
    }
@@ -8217,7 +8525,7 @@
    }
  
    /* write the protective MBR */
-@@ -1247,7 +1302,8 @@
+@@ -1247,7 +1426,8 @@
  UpdatePartitionTable (UINT8 *GptImage,
                        UINT32 Sz,
                        INT32 Lun,
@@ -8227,16 +8535,17 @@
  {
    EFI_STATUS Status = EFI_SUCCESS;
    UINT32 Ptype;
-@@ -1265,7 +1321,7 @@
+@@ -1265,7 +1445,8 @@
    case PARTITION_TYPE_GPT:
      DEBUG ((EFI_D_INFO, "Updating GPT partition\n"));
      FlashingGpt = TRUE;
 -    Ret = WriteGpt (Lun, Sz, GptImage);
 +    Ret = WriteGpt (Lun, Sz, GptImage, EraseLun);
++    FlashingGpt = FALSE;
      if (Ret != 0) {
        DEBUG ((EFI_D_ERROR, "Failed to write Gpt partition: %x\n", Ret));
        return EFI_VOLUME_CORRUPTED;
-@@ -1778,6 +1834,58 @@
+@@ -1778,6 +1959,58 @@
    return EFI_SUCCESS;
  }
  
