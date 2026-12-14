@@ -21,8 +21,10 @@
 | `Global SYNC` | `0x82600000` | 全局同步保留区 |
 | `FD Reserved I` | `0xA7000000` | 固件描述符保留区 |
 | `DBI Dump` | `0xB81C0000` | DBI 异常转储保留区 |
-| `DXE Heap` | `0xBD930000` | DXE 阶段堆内存 |
-| `Kernel Log` | `0xF3000000`（`2 MiB`） | 热重启 UEFI 环形日志与 Linux `ramoops` 共享保留窗口 |
+| `DXE Heap Low` | `0xBD930000`（`0x046D0000`） | 低于原厂 `ramoops` 窗口的 DXE 堆扩展区 |
+| `Qcom Ramoops` | `0xC2000000`（`768 KiB`） | 原厂 `/soc/qcom_ramoops` 非缓存保留区（避免 DXE 堆/缓存写入破坏 ECC） |
+| `DXE Heap` | `0xC20C0000`（`0x15F40000`） | DXE 阶段主堆与栈所在内存 |
+| `Kernel Log` | `0xF3000000`（`2 MiB`） | 热重启 UEFI 环形日志与按需 Linux `ramoops` 共享保留窗口 |
 | `Display Reserved` | `0xFC800000` | 显示帧缓冲保留区 |
 | `UEFI FD` | `0xFF300000` | UEFI 固件镜像加载区 |
 

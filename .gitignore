@@ -7,6 +7,7 @@
 /uefi_app.img
 *.img
 /logfs_out
+/reference_from_other_vendors/
 # Generated build artifacts
 /output/
 /android_ota/build/

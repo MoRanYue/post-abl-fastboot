@@ -1099,7 +1099,7 @@
  VOID FdtUpdateNodeOffsetInList (INT32 NodeOffset, INT32 DiffLen);
 --- a/QcomModulePkg/Include/Library/LinuxLoaderLib.h
 +++ b/QcomModulePkg/Include/Library/LinuxLoaderLib.h
-@@ -262,4 +262,9 @@
+@@ -262,4 +262,15 @@
  }
  #endif
  
@@ -1108,6 +1108,12 @@
 +
 +EFI_STATUS
 +FlushPrevLogsToLogFs (VOID);
++
++EFI_PHYSICAL_ADDRESS
++GetLiveMuRingLogAddress (VOID);
++
++VOID
++SealLiveMuRingLogAt (IN EFI_PHYSICAL_ADDRESS LiveRingAddr);
  #endif
 --- a/QcomModulePkg/Include/Library/LocateDeviceTree.h
 +++ b/QcomModulePkg/Include/Library/LocateDeviceTree.h
@@ -6072,7 +6078,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "d24fd10 (2026-12-14)"
++#define PABL_FB_VERSION_STR "ca78b79 (2026-12-15)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -6089,13 +6095,14 @@
  #include <FastbootLib/FastbootCmds.h>
  
  /* Volume Label size 11 chars, round off to 16 */
-@@ -910,3 +914,758 @@
+@@ -910,3 +914,773 @@
  
    return Status;
  }
 +
 +#define LOGFS_MU_RING_LOG_MAGIC     0x474C554DU /* 'MULG' */
 +#define LOGFS_PREV_RING_LOG_MAGIC   0x474F4C50U /* 'PLOG' */
++#define LOGFS_MU_RING_LOG_SEALED_MAGIC 0x444C534DU /* 'MSLD' */
 +#define LOGFS_MU_RING_LOG_CAPACITY  0xFFF0U
 +#define LOGFS_FASTBOOT_DIR          L"FASTBOOT"
 +#define LOGFS_INDEX_FILE            L"INDEX.TXT"
@@ -6381,6 +6388,29 @@
 +  }
 +}
 +
++EFI_PHYSICAL_ADDRESS
++GetLiveMuRingLogAddress (VOID)
++{
++  ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
++  if (!EFI_ERROR (LocateMemoryMapAreaByName ("Kernel Log", &KernelLogRegion)) &&
++      KernelLogRegion.Address != 0 &&
++      KernelLogRegion.Length >= LOGFS_KERNEL_LOG_MIN_SIZE) {
++    return KernelLogRegion.Address + LOGFS_LIVE_RING_OFFSET;
++  }
++  return 0;
++}
++
++VOID
++SealLiveMuRingLogAt (IN EFI_PHYSICAL_ADDRESS LiveRingAddr)
++{
++  if (LiveRingAddr != 0) {
++    volatile LOGFS_MU_RING_LOG *LiveRing =
++        (volatile LOGFS_MU_RING_LOG *)(UINTN)LiveRingAddr;
++    LiveRing->Magic = LOGFS_MU_RING_LOG_SEALED_MAGIC;
++    WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)LiveRing, 64U);
++  }
++}
++
 +EFI_STATUS
 +FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
 +{
@@ -6538,18 +6568,9 @@
 +    mLogFsLastTotalWritten = TotalWritten;
 +
 +    if (StageTag != NULL &&
-+        (AsciiStrCmp (StageTag, "exit-bs") == 0 ||
-+         AsciiStrCmp (StageTag, "reboot") == 0 ||
++        (AsciiStrCmp (StageTag, "reboot") == 0 ||
 +         AsciiStrCmp (StageTag, "shutdown") == 0)) {
-+      ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
-+      if (!EFI_ERROR (LocateMemoryMapAreaByName ("Kernel Log", &KernelLogRegion)) &&
-+          KernelLogRegion.Address != 0 &&
-+          KernelLogRegion.Length >= LOGFS_KERNEL_LOG_MIN_SIZE) {
-+        volatile LOGFS_MU_RING_LOG *LiveRing =
-+            (volatile LOGFS_MU_RING_LOG *)(UINTN)(KernelLogRegion.Address + LOGFS_LIVE_RING_OFFSET);
-+        LiveRing->Magic = 0;
-+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)LiveRing, 64U);
-+      }
++      SealLiveMuRingLogAt (GetLiveMuRingLogAddress ());
 +    }
 +  }
 +
@@ -8276,7 +8297,7 @@
  {
 --- a/QcomModulePkg/Library/BootLib/ShutdownServices.c
 +++ b/QcomModulePkg/Library/BootLib/ShutdownServices.c
-@@ -65,6 +65,113 @@
+@@ -65,9 +65,117 @@
  #include <Library/TimerLib.h>
  #include <Library/UefiRuntimeServicesTableLib.h>
  
@@ -8390,15 +8411,28 @@
  EFI_STATUS ShutdownUefiBootServices (VOID)
  {
    EFI_STATUS Status;
-@@ -76,6 +183,7 @@
++  EFI_PHYSICAL_ADDRESS LiveRingAddr = 0;
+   UINTN MemoryMapSize;
+   EFI_MEMORY_DESCRIPTOR *MemoryMap;
+   UINTN MapKey;
+@@ -76,6 +184,8 @@
    UINTN Pages;
  
    WaitForFlashFinished ();
 +  FlushMuRingLogToLogFs ("exit-bs");
++  LiveRingAddr = GetLiveMuRingLogAddress ();
  
    MemoryMap = NULL;
    MemoryMapSize = 0;
-@@ -117,20 +225,27 @@
+@@ -111,26 +221,35 @@
+     }
+   } while (EFI_ERROR (Status));
+ 
++  SealLiveMuRingLogAt (LiveRingAddr);
++
+   return Status;
+ }
+ 
  #ifdef DISABLE_KERNEL_PROTOCOL
  EFI_STATUS PreparePlatformHardware (VOID)
  {
@@ -8428,7 +8462,7 @@
    return EFI_SUCCESS;
  }
  #else
-@@ -139,14 +254,22 @@
+@@ -139,14 +258,22 @@
      UINTN RamdiskSizeActual, VOID *DeviceTreeLoadAddr,
      UINTN DeviceTreeSizeActual, VOID *CallerStackCurrent, UINTN CallerStackBase)
  {
@@ -8458,7 +8492,7 @@
    }
  
    ArmDisableBranchPrediction ();
-@@ -156,23 +279,42 @@
+@@ -156,23 +283,42 @@
    ArmDisableAsynchronousAbort ();
  
    // Clean, invalidate, disable data cache
@@ -8508,7 +8542,7 @@
    return EFI_SUCCESS;
  }
  #endif
-@@ -185,6 +327,11 @@
+@@ -185,6 +331,11 @@
  
    WaitForFlashFinished ();
  
@@ -8520,7 +8554,7 @@
    StrnCpyS (ResetData.DataBuffer, ARRAY_SIZE (ResetData.DataBuffer),
              (CONST CHAR16 *)STR_RESET_PARAM, ARRAY_SIZE (STR_RESET_PARAM) - 1);
    ResetData.Bdata = RebootReason;
-@@ -205,6 +352,7 @@
+@@ -205,6 +356,7 @@
    EFI_STATUS Status = EFI_INVALID_PARAMETER;
  
    WaitForFlashFinished ();

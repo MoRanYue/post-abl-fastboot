@@ -35,9 +35,9 @@
 - TPL 安全与增量 D-Cache 回写：`FlushMuRingLogToLogFs` / `FlushPrevLogsToLogFs` 仅在 `CurrentTpl <= TPL_CALLBACK` 时执行（仅 `TPL_APPLICATION` 允许 `ConnectController`），并带有重入保护；`FrameBufferSerialPortLib.c` 在 `MuRingLogWrite()` 中仅对头部 64 字节和本次写入偏移区间做增量 `WriteBackDataCacheRange()`，减少逐字符写入开销。
 - 屏幕输出与落盘解耦：PrePi 与 DXE 启动阶段默认不绘制屏幕文本日志（粒度 2，用于保留原厂开机 Logo），进入 `LinuxLoader` 后按 `misc` 中 `oem toggle-log-display <0|1>` 的持久化状态决定是否开启屏显；即使处于静默或关闭状态，`MuRingLogWrite` 仍全程正常写入 `UEFI RESV`、`LIVE_RING` 并归档至 `logfs`，致命 CPU 异常仍通过 `SerialPortWriteCritical` 在屏幕输出。
 - 接力落盘流程：
-  1. `InitializationUtils.c` 在 `PrePi` 最早期、初始化 `UEFI RESV` 之前检查热重启后残留的 `LIVE_RING`（`'MULG'` 且非空）：若上一轮未完成正常落盘退出（如发生同步异常触发热重启），先将 `LIVE_RING` 冻结复制到 `PREV_RING`（`'PLOG'`），再清零重建本轮的 `LIVE_RING` 与 `UEFI RESV`。
+  1. `InitializationUtils.c` 在 `PrePi` 最早期、初始化 `UEFI RESV` 之前检查热重启后残留的 `LIVE_RING`（`'MULG'` 且非空）：若上一轮未完成正常落盘退出（如发生同步异常或 `ExitBootServices()` 内部卡死触发热重启），先将 `LIVE_RING` 冻结复制到 `PREV_RING`（`'PLOG'`），再清零重建本轮的 `LIVE_RING` 与 `UEFI RESV`。
   2. `LinuxLoader.c` 在初始化完成后先调用 `FlushPrevLogsToLogFs()` 归档 `PREV_RING` 与（若启用）`0xF3000000` 内核 `ramoops`；正常引导 Android 时不在中间阶段重复写 `logfs`，仅在最终退出路径统一落盘（进入 Fastboot UI 时 `fastboot-init`，引导 ESP 时 `boot-esp`，错误退出时 `boot-linux-exit`，正常跳转内核或复位的最后关头由 `ShutdownServices.c` 执行 `exit-bs` / `reboot` / `shutdown`；`FastbootCmds.c` 仍保留 `cmd-boot-start` / `cmd-boot-auth` / `cmd-boot-fail`）。
-  3. 当 `FlushMuRingLogToLogFs` 在 `exit-bs`、`reboot` 或 `shutdown` 阶段成功落盘后，会主动清除 `LIVE_RING` 魔数，使正常启动不会在下次开机重复生成冗余的 `PREVLOG.TXT`。
+  3. 正常启动跳转内核路径会在 `FlushMuRingLogToLogFs("exit-bs")` 之后先获取 `LIVE_RING` 物理地址，待 `gBS->ExitBootServices()` 成功返回后再通过 `SealLiveMuRingLogAt()` 将其魔数密封为 `'MSLD'`（`reboot` / `shutdown` 路径则在 `FlushMuRingLogToLogFs()` 成功写盘后直接密封）；`FrameBufferSerialPortLib.c` 在识别到 `'MSLD'` 后不再重建或追加 `LIVE_RING`，从而既保留 `ExitBootServices()` 自身异常时的现场抓取能力，又防止回调期间的串口收尾日志在下次开机误触发覆盖 `PREVLOG.TXT`。
 
 ## 4. 导出日志与 900E 内存转储
 

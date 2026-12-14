@@ -2160,49 +2160,60 @@ static void powerctl_read_cb(void *cookie, const char *name, const char *value, 
     }
 }
 
+static int check_prop_nonempty(const prop_info **ppi, const char *prop_name,
+                               char *out, size_t out_sz)
+{
+    if (*ppi == NULL) {
+        *ppi = __system_property_find(prop_name);
+    }
+    if (*ppi == NULL) {
+        return 0;
+    }
+    out[0] = '\0';
+    __system_property_read_callback(*ppi, powerctl_read_cb, out);
+    (void)out_sz;
+    return out[0] != '\0';
+}
+
 static void *powerctl_watch_thread(void *arg)
 {
     (void)arg;
-    const prop_info *pi = NULL;
+    const prop_info *pi_powerctl = NULL;
+    const prop_info *pi_shutdown = NULL;
+    const prop_info *pi_vold = NULL;
     uint32_t area_serial = 0;
-    uint32_t prop_serial = 0;
+    int saw_vold_running = 0;
 
     while (g_running) {
-        if (pi == NULL) {
-            pi = __system_property_find("sys.powerctl");
-            if (pi != NULL) {
-                char val[PROP_VALUE_MAX] = {0};
-                __system_property_read_callback(pi, powerctl_read_cb, val);
-                if (val[0] != '\0') {
-                    log_kmsg_only("pabl_otad: sys.powerctl='%s' detected, detaching loops and exiting\n", val);
-                    g_running = 0;
-                    int fd = g_listen_fd;
-                    if (fd >= 0) shutdown(fd, SHUT_RDWR);
-                    kill(getpid(), SIGTERM);
-                    break;
-                }
-                prop_serial = __system_property_serial(pi);
-                continue;
+        char val[PROP_VALUE_MAX] = {0};
+        const char *trigger_name = NULL;
+
+        if (check_prop_nonempty(&pi_powerctl, "sys.powerctl", val, sizeof(val))) {
+            trigger_name = "sys.powerctl";
+        } else if (check_prop_nonempty(&pi_shutdown, "sys.shutdown.requested", val, sizeof(val))) {
+            trigger_name = "sys.shutdown.requested";
+        } else if (check_prop_nonempty(&pi_vold, "init.svc.vold", val, sizeof(val))) {
+            if (strcmp(val, "running") == 0) {
+                saw_vold_running = 1;
+            } else if (saw_vold_running) {
+                trigger_name = "init.svc.vold";
             }
-            struct timespec ts = { 2, 0 };
-            __system_property_wait(NULL, area_serial, &area_serial, &ts);
-            continue;
         }
 
-        struct timespec ts = { 2, 0 };
-        uint32_t next_serial = prop_serial;
-        if (__system_property_wait(pi, prop_serial, &next_serial, &ts)) {
-            prop_serial = next_serial;
-            char val[PROP_VALUE_MAX] = {0};
-            __system_property_read_callback(pi, powerctl_read_cb, val);
-            if (val[0] != '\0') {
-                log_kmsg_only("pabl_otad: sys.powerctl='%s' detected, detaching loops and exiting\n", val);
-                g_running = 0;
-                int fd = g_listen_fd;
-                if (fd >= 0) shutdown(fd, SHUT_RDWR);
-                kill(getpid(), SIGTERM);
-                break;
-            }
+        if (trigger_name != NULL) {
+            log_kmsg_only("pabl_otad: shutdown trigger (%s='%s') detected, detaching loops and exiting\n",
+                          trigger_name, val);
+            g_running = 0;
+            int fd = g_listen_fd;
+            if (fd >= 0) shutdown(fd, SHUT_RDWR);
+            kill(getpid(), SIGTERM);
+            break;
+        }
+
+        struct timespec ts = { 1, 0 };
+        uint32_t next_serial = area_serial;
+        if (__system_property_wait(NULL, area_serial, &next_serial, &ts)) {
+            area_serial = next_serial;
         }
     }
     return NULL;

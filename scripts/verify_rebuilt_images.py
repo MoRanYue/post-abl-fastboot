@@ -805,6 +805,12 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing trailing boot symbol {s!r}"
             )
+        assert has_le_u32(ll_pe, 0x444C534D) or has_arm64_movz_imm16(ll_pe, 0x534D), (
+            f"{img_path.name}: LinuxLoader missing LIVE_RING seal magic 'MSLD'"
+        )
+        assert has_le_u32(pei_pe, 0x444C534D) or has_arm64_movz_imm16(pei_pe, 0x534D), (
+            f"{img_path.name}: PeiUniCore missing LIVE_RING seal magic 'MSLD'"
+        )
         for s in [
             b"boot-trailing-auth",
             b"boot-linux-addr",
@@ -844,7 +850,9 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             "Global SYNC": check_mem_pair(pei_pe, 0x82600000, 0x00100000) and b"Global SYNC" in pei_pe,
             "FD Reserved I": check_mem_pair(pei_pe, 0xA7000000, 0x00400000) and b"FD Reserved I" in pei_pe,
             "DBI Dump": check_mem_pair(pei_pe, 0xB81C0000, 0x05770000) and b"DBI Dump" in pei_pe,
-            "DXE Heap": check_mem_pair(pei_pe, 0xBD930000, 0x1A6D0000) and b"DXE Heap" in pei_pe,
+            "DXE Heap Low": check_mem_pair(pei_pe, 0xBD930000, 0x046D0000) and b"DXE Heap Low" in pei_pe,
+            "Qcom Ramoops": check_mem_pair(pei_pe, 0xC2000000, 0x000C0000) and b"Qcom Ramoops" in pei_pe,
+            "DXE Heap": check_mem_pair(pei_pe, 0xC20C0000, 0x15F40000) and b"DXE Heap" in pei_pe,
             "Kernel Log": check_mem_pair(pei_pe, 0xF3000000, 0x00200000) and b"Kernel Log" in pei_pe,
             "Display Reserved": check_mem_pair(pei_pe, 0xFC800000, 0x02B00000) and b"Display Reserved" in pei_pe,
             "UEFI FD": check_mem_pair(pei_pe, 0xFF300000, 0x00400000) and b"UEFI FD" in pei_pe,

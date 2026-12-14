@@ -25,7 +25,7 @@
 2. `pabl_otad` 启动后准备两类基于 `/dev/loop-control`（4096 字节块大小、匹配原厂 SELinux 标签）的本地影子设备：
    - 3 个 GPT 洞可读写 loop 设备（`vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：从 `/dev/block/sde` 对应物理 LBA 预读内容做初始种子，并记录初始 SHA-256。
    - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；`abl_<active>`、`xbl_<active>`（通过配置 `pinned_partitions=abl,xbl` 控制）来自 `/data/adb/pabl_ota/stock/slot_<active>/` 归档的原厂基线；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，亦同步挂出 `init_boot_<active>` 只读影子，避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
-3. 零冲突关机卸载：`pabl_otad` 内部通过独立线程调用 Bionic `__system_property_wait()` 阻塞监听 `sys.powerctl` 属性，在系统重启或关机初期（先于 `init` 卸载 `/data`）立即置位退出状态、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出，避免 `/data` 卸载触发 5 秒 `EBUSY` 超时与强制 `F2FS_IOC_SHUTDOWN`。
+3. 零冲突关机卸载：`pabl_otad` 内部通过独立线程调用 Bionic `__system_property_wait()` 持续监听 `sys.powerctl`、`sys.shutdown.requested` 与 `init.svc.vold`（由 `running` 离开至 `stopping`/`stopped`），在系统重启或关机初期（先于 `sysrq: Terminate All Tasks` 与 `init` 首次尝试卸载 `/data`）立即置位退出状态、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出。
 4. 当 `init` 拉起 `update_engine` 时，`pabl_ue_shim` 首先执行 `unshare(CLONE_NEWNS)` 与 `MS_SLAVE` 隔离，通知 `pabl_otad` 通过 `setns()` 仅在该私有命名空间内用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name`，将上述洞分区与活动槽源分区指向对应影子 loop，其余所有目标分区（含 `super`、`boot_<target>`、`abl_<target>`、`xbl_<target>` 等）全部直通真实物理分区。
 5. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
 

@@ -20,6 +20,7 @@
 
 #define MU_RING_LOG_MAGIC      0x474C554DU
 #define MU_PREV_RING_LOG_MAGIC 0x474F4C50U /* 'PLOG' */
+#define MU_RING_LOG_SEALED_MAGIC 0x444C534DU /* 'MSLD' */
 #define MU_RING_LOG_CAPACITY   0xFFF0U
 #define MU_LIVE_RING_OFFSET    0x00100000U
 #define MU_PREV_RING_OFFSET    0x00110000U
@@ -613,9 +614,12 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
     return;
   }
 
+  BOOLEAN LiveActive = (mLiveRingLog != NULL &&
+                        mLiveRingLog->Magic != MU_RING_LOG_SEALED_MAGIC);
+
   if (mRingLog->Magic != MU_RING_LOG_MAGIC ||
       mRingLog->Capacity != MU_RING_LOG_CAPACITY) {
-    if (mLiveRingLog != NULL && mPrevRingLog != NULL &&
+    if (LiveActive && mPrevRingLog != NULL &&
         mLiveRingLog->Magic == MU_RING_LOG_MAGIC &&
         mLiveRingLog->Capacity == MU_RING_LOG_CAPACITY &&
         mLiveRingLog->WriteIdx < MU_RING_LOG_CAPACITY &&
@@ -635,14 +639,14 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
     mRingLog->Capacity     = MU_RING_LOG_CAPACITY;
     mRingLog->Data[0]      = 0;
 
-    if (mLiveRingLog != NULL) {
+    if (LiveActive) {
       mLiveRingLog->Magic        = MU_RING_LOG_MAGIC;
       mLiveRingLog->WriteIdx     = 0;
       mLiveRingLog->TotalWritten = 0;
       mLiveRingLog->Capacity     = MU_RING_LOG_CAPACITY;
       mLiveRingLog->Data[0]      = 0;
     }
-  } else if (mLiveRingLog != NULL &&
+  } else if (LiveActive &&
              (mLiveRingLog->Magic != MU_RING_LOG_MAGIC ||
               mLiveRingLog->Capacity != MU_RING_LOG_CAPACITY ||
               mLiveRingLog->WriteIdx >= MU_RING_LOG_CAPACITY)) {
@@ -654,7 +658,7 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
   }
 
   UINT32 RingStartIdx = mRingLog->WriteIdx % MU_RING_LOG_CAPACITY;
-  UINT32 LiveStartIdx = (mLiveRingLog != NULL) ? (mLiveRingLog->WriteIdx % MU_RING_LOG_CAPACITY) : 0U;
+  UINT32 LiveStartIdx = LiveActive ? (mLiveRingLog->WriteIdx % MU_RING_LOG_CAPACITY) : 0U;
 
   for (UINTN i = 0; i < NumberOfBytes; i++) {
     UINT32 Idx = mRingLog->WriteIdx % MU_RING_LOG_CAPACITY;
@@ -662,7 +666,7 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
     mRingLog->WriteIdx     = (Idx + 1U) % MU_RING_LOG_CAPACITY;
     mRingLog->TotalWritten = mRingLog->TotalWritten + 1U;
 
-    if (mLiveRingLog != NULL) {
+    if (LiveActive) {
       UINT32 LiveIdx = mLiveRingLog->WriteIdx % MU_RING_LOG_CAPACITY;
       mLiveRingLog->Data[LiveIdx] = Buffer[i];
       mLiveRingLog->WriteIdx      = (LiveIdx + 1U) % MU_RING_LOG_CAPACITY;
@@ -671,7 +675,7 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
   }
 
   FlushRingLogRange(mRingLog, RingStartIdx, NumberOfBytes);
-  if (mLiveRingLog != NULL) {
+  if (LiveActive) {
     FlushRingLogRange(mLiveRingLog, LiveStartIdx, NumberOfBytes);
   }
 }

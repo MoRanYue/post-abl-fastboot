@@ -175,6 +175,7 @@ SyncPmicSoftSpareRebootReason (
 EFI_STATUS ShutdownUefiBootServices (VOID)
 {
   EFI_STATUS Status;
+  EFI_PHYSICAL_ADDRESS LiveRingAddr = 0;
   UINTN MemoryMapSize;
   EFI_MEMORY_DESCRIPTOR *MemoryMap;
   UINTN MapKey;
@@ -184,6 +185,7 @@ EFI_STATUS ShutdownUefiBootServices (VOID)
 
   WaitForFlashFinished ();
   FlushMuRingLogToLogFs ("exit-bs");
+  LiveRingAddr = GetLiveMuRingLogAddress ();
 
   MemoryMap = NULL;
   MemoryMapSize = 0;
@@ -218,6 +220,8 @@ EFI_STATUS ShutdownUefiBootServices (VOID)
       }
     }
   } while (EFI_ERROR (Status));
+
+  SealLiveMuRingLogAt (LiveRingAddr);
 
   return Status;
 }

@@ -917,6 +917,7 @@ IsMdtpActive (BOOLEAN *MdtpActive)
 
 #define LOGFS_MU_RING_LOG_MAGIC     0x474C554DU /* 'MULG' */
 #define LOGFS_PREV_RING_LOG_MAGIC   0x474F4C50U /* 'PLOG' */
+#define LOGFS_MU_RING_LOG_SEALED_MAGIC 0x444C534DU /* 'MSLD' */
 #define LOGFS_MU_RING_LOG_CAPACITY  0xFFF0U
 #define LOGFS_FASTBOOT_DIR          L"FASTBOOT"
 #define LOGFS_INDEX_FILE            L"INDEX.TXT"
@@ -1202,6 +1203,29 @@ ReconstructRamoopsBuffer (IN CONST RAMOOPS_PERSISTENT_BUFFER *Buf,
   }
 }
 
+EFI_PHYSICAL_ADDRESS
+GetLiveMuRingLogAddress (VOID)
+{
+  ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
+  if (!EFI_ERROR (LocateMemoryMapAreaByName ("Kernel Log", &KernelLogRegion)) &&
+      KernelLogRegion.Address != 0 &&
+      KernelLogRegion.Length >= LOGFS_KERNEL_LOG_MIN_SIZE) {
+    return KernelLogRegion.Address + LOGFS_LIVE_RING_OFFSET;
+  }
+  return 0;
+}
+
+VOID
+SealLiveMuRingLogAt (IN EFI_PHYSICAL_ADDRESS LiveRingAddr)
+{
+  if (LiveRingAddr != 0) {
+    volatile LOGFS_MU_RING_LOG *LiveRing =
+        (volatile LOGFS_MU_RING_LOG *)(UINTN)LiveRingAddr;
+    LiveRing->Magic = LOGFS_MU_RING_LOG_SEALED_MAGIC;
+    WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)LiveRing, 64U);
+  }
+}
+
 EFI_STATUS
 FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
 {
@@ -1359,18 +1383,9 @@ FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
     mLogFsLastTotalWritten = TotalWritten;
 
     if (StageTag != NULL &&
-        (AsciiStrCmp (StageTag, "exit-bs") == 0 ||
-         AsciiStrCmp (StageTag, "reboot") == 0 ||
+        (AsciiStrCmp (StageTag, "reboot") == 0 ||
          AsciiStrCmp (StageTag, "shutdown") == 0)) {
-      ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
-      if (!EFI_ERROR (LocateMemoryMapAreaByName ("Kernel Log", &KernelLogRegion)) &&
-          KernelLogRegion.Address != 0 &&
-          KernelLogRegion.Length >= LOGFS_KERNEL_LOG_MIN_SIZE) {
-        volatile LOGFS_MU_RING_LOG *LiveRing =
-            (volatile LOGFS_MU_RING_LOG *)(UINTN)(KernelLogRegion.Address + LOGFS_LIVE_RING_OFFSET);
-        LiveRing->Magic = 0;
-        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)LiveRing, 64U);
-      }
+      SealLiveMuRingLogAt (GetLiveMuRingLogAddress ());
     }
   }
 
