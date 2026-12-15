@@ -208,7 +208,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem record-early-klog <0\|1>` | 持久化切换是否录制 `t=0` 早期内核 `ramoops`（默认 `0` 使用原厂 `/soc/qcom_ramoops`；设 `1` 时注入 `0xF3000000` 参数并禁用 `/soc/qcom_ramoops` 以归档 `\KERNEL\KLOG*.TXT`） |
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot to EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
-| `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL` 与尾随内核公钥覆写状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
+| `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态与尾随内核公钥覆写状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
 | `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
 | `fastboot continue` | 退出当前 Fastboot 菜单并继续引导默认启动目标 |
 | `fastboot getvar gserialno` | 读取从 `oemowninfo` 解析的设备 GSN |
@@ -230,6 +230,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot getvar oem-rot-pk-sha256` | 查询 `PublicKey` 的 64 位小写 SHA-256 十六进制摘要 |
 | `fastboot getvar oem-rot-digest-sha256` | 查询按 `GREEN/Locked` 计算的 `RotDigest`（`SHA256(PublicKey \|\| 0x00)`）64 位小写十六进制摘要 |
 | `fastboot getvar oem-rot-os-ver` / `oem-rot-spl` | 查询 `NO_AVB` 路径拟送入 KeyMint BootState 的 `SystemVersion` 与 `SystemSecurityLevel` 十六进制值 |
+| `fastboot getvar oem-rot-frs` | 只读查询 `DeviceInfo` 中 FRS（Factory Reset Secret）种子状态：`ready`、`pending-fdr`、`absent` 或 `unknown`（不输出种子明文） |
 | `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |
 | `fastboot getvar oemowninfo-region` | 只读读取 `oemowninfo` 分区 `+0x00E4` 的 `countrycode` 字段（例如 `CNXX`） |
 | `fastboot getvar rollback-index:0` ~ `31` | 只读输出 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable` |

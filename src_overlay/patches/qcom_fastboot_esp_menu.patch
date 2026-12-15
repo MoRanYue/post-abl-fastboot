@@ -831,7 +831,7 @@
    UINT32 FinalBootConfigLen;
  
    CHAR8 *FinalCmdLine;
-@@ -327,4 +328,44 @@
+@@ -327,4 +328,47 @@
  BOOLEAN IsLVBootslotEnabled (VOID);
  BOOLEAN BootCpuSelectionEnabled (VOID);
  BOOLEAN IsDDRSupportsSCTConfig (VOID);
@@ -850,6 +850,8 @@
 +  BOOLEAN IsUnlocked;
 +  BOOLEAN HasTrailingBootAvb;
 +  BOOLEAN TrailingBootPkMatchesOem;
++  BOOLEAN FrsSeedPresent;
++  UINT8   FdrFlag;
 +  CHAR8   SourceName[NO_AVB_ROT_SRC_MAX_LEN];
 +  UINT32  PublicKeyLen;
 +  UINT8   PublicKeySha256[32];
@@ -858,6 +860,7 @@
 +  UINT32  TrailingBootPkLen;
 +  UINT32  SystemVersion;
 +  UINT32  SystemSecurityLevel;
++  UINT32  FrsSecLen;
 +} NO_AVB_OEM_ROT_INFO;
 +
 +EFI_STATUS
@@ -6121,7 +6124,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "fda661d (2026-12-15)"
++#define PABL_FB_VERSION_STR "314d9ca (2026-12-15)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -10843,7 +10846,7 @@
  STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
  STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
  STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
-@@ -162,6 +177,20 @@
+@@ -162,6 +177,21 @@
  STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
@@ -10861,10 +10864,11 @@
 +STATIC CHAR8 OemRotDigestSha256Str[65] = "";
 +STATIC CHAR8 OemRotOsVerStr[16] = "0x0";
 +STATIC CHAR8 OemRotSplStr[16] = "0x0";
++STATIC CHAR8 OemRotFrsStr[64] = "unknown";
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -229,13 +258,49 @@
+@@ -229,13 +259,49 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -10914,7 +10918,7 @@
  
  #define NAND_PAGES_PER_BLOCK 64
  
-@@ -351,8 +416,8 @@
+@@ -351,8 +417,8 @@
    if (Reason == NULL)
      Reason = "";
  
@@ -10925,7 +10929,7 @@
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
        ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
        GetFastbootDeviceData ()->gTxBuffer);
-@@ -465,8 +530,8 @@
+@@ -465,8 +531,8 @@
    GetPartitionCount (&PartitionCount);
    /*Scan through partition entries, populate the attributes*/
    for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
@@ -10936,7 +10940,7 @@
  
      if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
        Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
-@@ -514,7 +579,7 @@
+@@ -514,7 +580,7 @@
      }
    }
    FastbootPublishVar ("has-slot:boot", "yes");
@@ -10945,7 +10949,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -546,8 +611,8 @@
+@@ -546,8 +612,8 @@
    if (!InitialPopulate) {
      /*Traverse through partition entries,count matching slots with boot */
      for (i = 0; i < PartitionCount; i++) {
@@ -10956,7 +10960,7 @@
        if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
          SlotCount++;
          Suffix = PartitionNameAscii + AsciiStrLen ("boot");
-@@ -701,7 +766,11 @@
+@@ -701,7 +767,11 @@
    UINT32 *FillBuf = NULL;
    UINT32 FillVal;
    EFI_STATUS Status = EFI_SUCCESS;
@@ -10969,7 +10973,7 @@
  
    if (sparse_header == NULL ||
        chunk_header == NULL ||
-@@ -717,40 +786,54 @@
+@@ -717,40 +787,54 @@
      return EFI_INVALID_PARAMETER;
    }
  
@@ -11040,7 +11044,7 @@
           SparseImgData->PartitionSize) {
        DEBUG ((EFI_D_ERROR, "Chunk data size for fill type "
                              "exceeds partition size\n"));
-@@ -764,23 +847,23 @@
+@@ -764,23 +848,23 @@
      Status = WriteToDisk (SparseImgData->BlockIo,
                            SparseImgData->Handle,
                            (VOID *)FillBuf,
@@ -11072,7 +11076,7 @@
  }
  
  STATIC EFI_STATUS
-@@ -1037,7 +1120,7 @@
+@@ -1037,7 +1121,7 @@
    INT32 Index;
    CHAR16 PartName[MAX_GPT_NAME_SIZE];
    CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -11081,7 +11085,7 @@
  
    StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
              (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
-@@ -1096,7 +1179,7 @@
+@@ -1096,7 +1180,7 @@
      return Status;
    }
  
@@ -11090,7 +11094,7 @@
    Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1251,7 +1334,7 @@
+@@ -1251,7 +1335,7 @@
      return Status;
    }
  
@@ -11099,7 +11103,7 @@
    Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1360,9 +1443,9 @@
+@@ -1360,9 +1444,9 @@
        DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
        return EFI_INVALID_PARAMETER;
      }
@@ -11111,7 +11115,7 @@
          IsCriticalPartition (PartitionNameFromMeta)) {
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return EFI_INVALID_PARAMETER;
-@@ -1411,10 +1494,16 @@
+@@ -1411,10 +1495,16 @@
      return Status;
    }
  
@@ -11131,7 +11135,7 @@
  }
  
  INT32 __attribute__ ( (no_sanitize ("safe-stack")))
-@@ -1475,10 +1564,7 @@
+@@ -1475,10 +1565,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -11143,7 +11147,7 @@
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1509,17 +1595,9 @@
+@@ -1509,17 +1596,9 @@
      return;
    }
  
@@ -11163,7 +11167,7 @@
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1528,9 +1606,8 @@
+@@ -1528,9 +1607,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -11175,7 +11179,7 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1540,6 +1617,7 @@
+@@ -1540,6 +1618,7 @@
  {
  }
  
@@ -11183,7 +11187,7 @@
  STATIC VOID
  UsbTimerHandler (IN EFI_EVENT Event, IN VOID *Context)
  {
-@@ -1565,6 +1643,7 @@
+@@ -1565,6 +1644,7 @@
  
    return Status;
  }
@@ -11191,7 +11195,7 @@
  
  STATIC VOID StopUsbTimer (VOID)
  {
-@@ -1779,29 +1858,203 @@
+@@ -1779,29 +1859,203 @@
  }
  
  
@@ -11401,7 +11405,7 @@
  
    ExchangeFlashAndUsbDataBuf ();
    if (mFlashDataBuffer == NULL) {
-@@ -1814,17 +2067,17 @@
+@@ -1814,17 +2068,17 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -11422,7 +11426,7 @@
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return;
      }
-@@ -1870,6 +2123,178 @@
+@@ -1870,6 +2124,178 @@
      return;
    }
  
@@ -11601,7 +11605,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1919,8 +2344,18 @@
+@@ -1919,8 +2345,18 @@
                          mFlashDataBuffer, mFlashNumDataBytes);
      }
      else {
@@ -11621,7 +11625,7 @@
      }
      /* Signal the Block IO to update and reenumerate the parition table */
      if (Status == EFI_SUCCESS)  {
-@@ -1934,126 +2369,35 @@
+@@ -1934,126 +2370,35 @@
      goto out;
    }
  
@@ -11771,7 +11775,7 @@
    }
  
  out:
-@@ -2089,18 +2433,18 @@
+@@ -2089,18 +2434,18 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -11793,7 +11797,7 @@
        FastbootFail ("Erase is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2193,7 +2537,7 @@
+@@ -2193,7 +2538,7 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -11802,7 +11806,7 @@
      FastbootFail ("Slot Change is not allowed in Lock State\n");
      return;
    }
-@@ -2224,12 +2568,12 @@
+@@ -2224,12 +2569,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -11817,7 +11821,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2603,7 @@
+@@ -2259,7 +2604,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -11826,7 +11830,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2335,7 +2679,7 @@
+@@ -2335,7 +2680,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -11835,7 +11839,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2698,10 @@
+@@ -2354,10 +2699,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -11849,7 +11853,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2716,7 @@
+@@ -2372,7 +2717,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -11858,7 +11862,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2744,211 @@
+@@ -2400,10 +2745,225 @@
    Finished = TRUE;
  }
  
@@ -11905,6 +11909,7 @@
 +    OemRotDigestSha256Str[0] = '\0';
 +    AsciiStrCpyS (OemRotOsVerStr, sizeof (OemRotOsVerStr), "0x0");
 +    AsciiStrCpyS (OemRotSplStr, sizeof (OemRotSplStr), "0x0");
++    AsciiStrCpyS (OemRotFrsStr, sizeof (OemRotFrsStr), "unknown");
 +    return;
 +  }
 +
@@ -11927,6 +11932,19 @@
 +               RotInfo.SystemVersion);
 +  AsciiSPrint (OemRotSplStr, sizeof (OemRotSplStr), "0x%x",
 +               RotInfo.SystemSecurityLevel);
++  if (RotInfo.FdrFlag != 0) {
++    AsciiSPrint (OemRotFrsStr, sizeof (OemRotFrsStr),
++                 "pending-fdr (fdr=%u, seed_len=%u)",
++                 RotInfo.FdrFlag, RotInfo.FrsSecLen);
++  } else if (RotInfo.FrsSeedPresent) {
++    AsciiSPrint (OemRotFrsStr, sizeof (OemRotFrsStr),
++                 "ready (fdr=%u, seed_len=%u)",
++                 RotInfo.FdrFlag, RotInfo.FrsSecLen);
++  } else {
++    AsciiSPrint (OemRotFrsStr, sizeof (OemRotFrsStr),
++                 "absent (fdr=%u, seed_len=%u)",
++                 RotInfo.FdrFlag, RotInfo.FrsSecLen);
++  }
 +}
 +
 +STATIC VOID
@@ -12071,7 +12089,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +2958,22 @@
+@@ -2413,17 +2973,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -12097,7 +12115,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3151,13 @@
+@@ -2601,6 +3166,13 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -12111,7 +12129,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,7 +3316,7 @@
+@@ -2759,7 +3331,7 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -12120,7 +12138,7 @@
          FastbootFail ("Snapshot Cancel is not allowed in Lock State");
          return;
        }
-@@ -2785,31 +3342,38 @@
+@@ -2785,31 +3357,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -12179,7 +12197,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3390,71 @@
+@@ -2826,37 +3405,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -12259,7 +12277,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3470,10 @@
+@@ -2872,8 +3485,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -12271,7 +12289,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3482,16 @@
+@@ -2882,8 +3497,16 @@
      return;
    }
  
@@ -12289,7 +12307,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3499,73 @@
+@@ -2891,26 +3514,73 @@
          return;
        }
  
@@ -12370,7 +12388,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,7 +3597,7 @@
+@@ -2942,7 +3612,7 @@
        return;
      }
    }
@@ -12379,7 +12397,7 @@
      FastbootFail (
            "Fastboot boot command is not available in locked device");
        return;
-@@ -2958,6 +3613,10 @@
+@@ -2958,6 +3628,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -12390,7 +12408,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3658,727 @@
+@@ -2999,20 +3673,730 @@
      goto out;
    }
  
@@ -13084,6 +13102,9 @@
 +               RotInfo.SystemVersion, RotInfo.SystemSecurityLevel);
 +  SendFastbootInfoLine (Line);
 +
++  AsciiSPrint (Line, sizeof (Line), "frs_devinfo: %a", OemRotFrsStr);
++  SendFastbootInfoLine (Line);
++
 +  if (!RotInfo.HasTrailingBootAvb || (RotInfo.TrailingBootPkLen == 0)) {
 +    SendFastbootInfoLine ("trailing_boot_pk: absent");
 +  } else if (RotInfo.TrailingBootPkMatchesOem) {
@@ -13119,7 +13140,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4390,186 @@
+@@ -3024,6 +4408,186 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -13306,7 +13327,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +5004,16 @@
+@@ -3458,6 +5022,16 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -13323,7 +13344,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5084,10 @@
+@@ -3528,6 +5102,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -13334,7 +13355,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5302,7 @@
+@@ -3742,7 +5320,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -13343,7 +13364,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +5355,7 @@
+@@ -3795,7 +5373,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -13352,7 +13373,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +5386,25 @@
+@@ -3826,15 +5404,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -13383,7 +13404,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5419,12 @@
+@@ -3849,10 +5437,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -13399,7 +13420,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +5558,18 @@
+@@ -3986,6 +5576,18 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -13418,7 +13439,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +5578,7 @@
+@@ -3994,6 +5596,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -13426,7 +13447,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +5593,107 @@
+@@ -4008,14 +5611,108 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -13451,6 +13472,7 @@
 +  FastbootPublishVar ("oem-rot-digest-sha256", OemRotDigestSha256Str);
 +  FastbootPublishVar ("oem-rot-os-ver", OemRotOsVerStr);
 +  FastbootPublishVar ("oem-rot-spl", OemRotSplStr);
++  FastbootPublishVar ("oem-rot-frs", OemRotFrsStr);
 +  if (MultiSlotBoot) {
 +    FastbootPublishVar ("has-slot:kernel_boot", "yes");
 +    FastbootPublishVar ("partition-type:kernel_boot_a", "raw");
@@ -13537,7 +13559,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +5804,9 @@
+@@ -4126,3 +5823,9 @@
  {
    return mState;
  }
@@ -14119,6 +14141,168 @@
  [Depex]
  	TRUE
 -
+--- a/QcomModulePkg/Library/avb/KeymasterClient.c
++++ b/QcomModulePkg/Library/avb/KeymasterClient.c
+@@ -33,6 +33,7 @@
+ 
+ #include "KeymasterClient.h"
+ #include "VerifiedBoot.h"
++#include <FastbootLib/FastbootCmds.h>
+ #include <Library/BaseMemoryLib.h>
+ #include <Library/Debug.h>
+ #include <Library/DebugLib.h>
+@@ -755,12 +756,12 @@
+   KMGetFRSUDSReq FRSUDSReq = {0};
+   KMGetFRSUDSRsp FRSUDSRsp = {0};
+   DeviceInfo *Devinfo = NULL;
++  DeviceInfo *CachedDevInfo = NULL;
++  BOOLEAN ReadViaVb = TRUE;
++  BOOLEAN NeedWrite = FALSE;
+ 
+-  if (bcc_params == NULL ||
+-      bcc_params->FRS == NULL ||
+-      bcc_params->UDS == NULL) {
+-    DEBUG ((EFI_D_ERROR, "KeyMasterGetFRSAndUDS: Parameter received"
+-                         "is NULL"));
++  if (bcc_params == NULL) {
++    DEBUG ((EFI_D_ERROR, "KeyMasterGetFRSAndUDS: Parameter received is NULL\n"));
+     Status = EFI_INVALID_PARAMETER;
+     goto out;
+   }
+@@ -768,30 +769,37 @@
+   Devinfo = AllocateZeroPool (sizeof (DeviceInfo));
+   if (Devinfo == NULL) {
+     DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool for device info.\n"));
++    Status = EFI_OUT_OF_RESOURCES;
+     goto out;
+   }
+ 
+   /* Load KeyMaster App */
+ #ifndef AUTO_VIRT_ABL
+-  GUARD (KeyMasterStartApp (&Handle));
++  GUARD_OUT (KeyMasterStartApp (&Handle));
+ #else /*SMCI*/
+-  GUARD (KeyMasterStartApp ());
++  GUARD_OUT (KeyMasterStartApp ());
+ #endif
+   FRSUDSReq.CmdId = KEYMINT_GENERATE_FRS_AND_UDS;
+ 
+-  /* Read FDR Flag and FRS secret from DevInfo */
++  /* Read FDR Flag and FRS secret from DevInfo (read-only cache fallback on error) */
+   Status =
+       ReadWriteDeviceInfo (READ_CONFIG, (VOID *)Devinfo, sizeof (DeviceInfo));
+   if (Status != EFI_SUCCESS) {
+     DEBUG ((EFI_D_ERROR,
+-            "KeyMasterGetFRSAndUDS: Unable to Read Device Info:"
+-            " %r\n",
++            "KeyMasterGetFRSAndUDS: Unable to Read Device Info via "
++            "VBRwDeviceState (%r), using cached DevInfo\n",
+             Status));
+-    goto out;
++    ReadViaVb = FALSE;
++    GetDevInfo (&CachedDevInfo);
++    if (CachedDevInfo == NULL) {
++      goto out;
++    }
++    CopyMem (Devinfo, CachedDevInfo, sizeof (DeviceInfo));
++    Status = EFI_SUCCESS;
+   }
+ 
+   FRSUDSReq.FdrFlag = Devinfo->FdrFlag;
+-  if (Devinfo->FrsSecLen != 0) {
++  if ((Devinfo->FrsSecLen > 0) && (Devinfo->FrsSecLen <= DICE_HIDDEN_SIZE)) {
+     /* If any FRS secret is maintained in DevInfo,
+      * copy it into request buffer.
+      */
+@@ -818,47 +826,64 @@
+     goto out;
+   }
+ 
+-  if (FRSUDSRsp.FrsLen != DICE_HIDDEN_SIZE &&
+-      FRSUDSRsp.UdsLen != DICE_CDI_SIZE) {
++  if ((FRSUDSRsp.FrsLen != DICE_HIDDEN_SIZE) ||
++      (FRSUDSRsp.UdsLen != DICE_CDI_SIZE) ||
++      (FRSUDSRsp.FrsSecLen > DICE_HIDDEN_SIZE)) {
+     DEBUG ((EFI_D_ERROR,
+             "KeyMasterGetFRSAndUDS: Invalid Length Received:"
+-            " FrsLen=%d UdsLen=%d\n",
+-            FRSUDSRsp.FrsLen, FRSUDSRsp.UdsLen));
+-    Status = EFI_LOAD_ERROR;
+-    goto out;
+-  }
+-  if (!FRSUDSRsp.Frs &&
+-      !FRSUDSRsp.Uds) {
+-    DEBUG ((EFI_D_ERROR, "KeyMasterGetFRSAndUDS: Response not received\n"));
++            " FrsLen=%d UdsLen=%d FrsSecLen=%d\n",
++            FRSUDSRsp.FrsLen, FRSUDSRsp.UdsLen, FRSUDSRsp.FrsSecLen));
+     Status = EFI_LOAD_ERROR;
+     goto out;
+   }
+ 
+-  /* Reset the FDR flag in DevInfo */
++  /* Persist updated DevInfo only when FdrFlag or FrsSec actually changed. */
+   if (Devinfo->FdrFlag == 1) {
+     Devinfo->FdrFlag = 0;
++    NeedWrite = TRUE;
+   }
+ 
+-  /* Copy FRS secret on devinfo populated by Keymint in response.*/
+-  Devinfo->FrsSecLen = FRSUDSRsp.FrsSecLen;
+-  CopyMem (Devinfo->FrsSec, FRSUDSRsp.FrsSec, FRSUDSRsp.FrsSecLen);
+-
+-  /* Write in devinfo, only when secret is updated or FDR flag is set*/
+-  Status =
+-      ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)Devinfo, sizeof (DeviceInfo));
+-  if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR,
+-            "KeyMasterGetFRSAndUDS: Unable to Write in"
+-            " Device Info: %r\n",
+-            Status));
+-    goto out;
++  if ((FRSUDSRsp.FrsSecLen > 0) &&
++      ((Devinfo->FrsSecLen != FRSUDSRsp.FrsSecLen) ||
++       (CompareMem (Devinfo->FrsSec, FRSUDSRsp.FrsSec,
++                    FRSUDSRsp.FrsSecLen) != 0))) {
++    ZeroMem (Devinfo->FrsSec, sizeof (Devinfo->FrsSec));
++    Devinfo->FrsSecLen = FRSUDSRsp.FrsSecLen;
++    CopyMem (Devinfo->FrsSec, FRSUDSRsp.FrsSec, FRSUDSRsp.FrsSecLen);
++    NeedWrite = TRUE;
++  }
++
++  if (NeedWrite && ReadViaVb) {
++    EFI_STATUS WriteStatus =
++        ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)Devinfo, sizeof (DeviceInfo));
++    if (WriteStatus != EFI_SUCCESS) {
++      DEBUG ((EFI_D_ERROR,
++              "KeyMasterGetFRSAndUDS: Unable to Write in"
++              " Device Info: %r (continuing)\n",
++              WriteStatus));
++    } else {
++      CachedDevInfo = NULL;
++      GetDevInfo (&CachedDevInfo);
++      if (CachedDevInfo != NULL) {
++        CachedDevInfo->FdrFlag = Devinfo->FdrFlag;
++        CachedDevInfo->FrsSecLen = Devinfo->FrsSecLen;
++        ZeroMem (CachedDevInfo->FrsSec, sizeof (CachedDevInfo->FrsSec));
++        if (Devinfo->FrsSecLen > 0) {
++          CopyMem (CachedDevInfo->FrsSec, Devinfo->FrsSec, Devinfo->FrsSecLen);
++        }
++      }
++    }
+   }
+ 
+   CopyMem (bcc_params->FRS, FRSUDSRsp.Frs, FRSUDSRsp.FrsLen);
+   CopyMem (bcc_params->UDS, FRSUDSRsp.Uds, FRSUDSRsp.UdsLen);
++  Status = EFI_SUCCESS;
+ 
+ out:
++  ZeroMem (&FRSUDSReq, sizeof (FRSUDSReq));
++  ZeroMem (&FRSUDSRsp, sizeof (FRSUDSRsp));
+   if (Devinfo) {
++    ZeroMem (Devinfo, sizeof (DeviceInfo));
+     avb_free (Devinfo);
+     Devinfo = NULL;
+   }
 --- a/QcomModulePkg/Library/avb/VerifiedBoot.c
 +++ b/QcomModulePkg/Library/avb/VerifiedBoot.c
 @@ -40,6 +40,7 @@
@@ -14184,7 +14368,7 @@
      ++(*ImgIdx);
    }
  
-@@ -694,15 +698,878 @@
+@@ -694,15 +698,923 @@
    return Status;
  }
  
@@ -14891,6 +15075,24 @@
 +                          &OutInfo->SystemVersion,
 +                          &OutInfo->SystemSecurityLevel);
 +
++  {
++    DeviceInfo *DevInfoPtr = NULL;
++    GetDevInfo (&DevInfoPtr);
++    if (DevInfoPtr != NULL) {
++      OutInfo->FdrFlag = DevInfoPtr->FdrFlag;
++      OutInfo->FrsSecLen = DevInfoPtr->FrsSecLen;
++      if (DevInfoPtr->FrsSecLen == DICE_HIDDEN_SIZE) {
++        UINTN Idx;
++        for (Idx = 0; Idx < DICE_HIDDEN_SIZE; Idx++) {
++          if (DevInfoPtr->FrsSec[Idx] != 0) {
++            OutInfo->FrsSeedPresent = TRUE;
++            break;
++          }
++        }
++      }
++    }
++  }
++
 +  FreePool (OemPkBuf);
 +  FreePool (BootPkBuf);
 +  return EFI_SUCCESS;
@@ -15024,6 +15226,33 @@
 +  VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
 +  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
 +
++  {
++    BccParams_t BccParams;
++    EFI_STATUS  FrsStatus;
++
++    ZeroMem (&BccParams, sizeof (BccParams));
++    BccParams.Mode = Data.IsUnlocked ? kDiceModeDebug : kDiceModeMaintenance;
++    FrsStatus = KeyMasterGetFRSAndUDS (&BccParams);
++    DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n", FrsStatus));
++    ZeroMem (&BccParams, sizeof (BccParams));
++
++    if (!EFI_ERROR (KmStatus) && !EFI_ERROR (FrsStatus)) {
++      QCOM_VERIFIEDBOOT_PROTOCOL *VbIntf = (Info != NULL) ? Info->VbIntf : NULL;
++      EFI_STATUS                 MilestoneStatus;
++
++      if (VbIntf == NULL) {
++        if (EFI_ERROR (gBS->LocateProtocol (&gEfiQcomVerifiedBootProtocolGuid,
++                                            NULL, (VOID **)&VbIntf))) {
++          VbIntf = NULL;
++        }
++      }
++      if ((VbIntf != NULL) && (VbIntf->VBSendMilestone != NULL)) {
++        MilestoneStatus = VbIntf->VBSendMilestone (VbIntf);
++        DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: VBSendMilestone -> %r\n", MilestoneStatus));
++      }
++    }
++  }
++
 +  if (OemPkBuf != NULL) {
 +    FreePool (OemPkBuf);
 +  }
@@ -15063,7 +15292,7 @@
  
     if (!IsDynamicPartitionSupport () &&
          !IsRootCmdLineUpdated (Info)) {
-@@ -753,7 +1620,7 @@
+@@ -753,7 +1665,7 @@
  
    AsciiStrnCpyS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), "/",
                   AsciiStrLen ("/"));
@@ -15072,7 +15301,7 @@
    if (Info->MultiSlotBoot) {
      AsciiStrnCatS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), PnameAscii,
                     AsciiStrLen (PnameAscii) - (MAX_SLOT_SUFFIX_SZ - 1));
-@@ -1410,7 +2277,7 @@
+@@ -1410,7 +2322,7 @@
    UserData->IsMultiSlot = Info->MultiSlotBoot;
  
    if (Info->MultiSlotBoot) {

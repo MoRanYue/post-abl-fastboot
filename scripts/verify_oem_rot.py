@@ -304,6 +304,7 @@ def verify_fastboot(serial: Optional[str], stock_info: Optional[dict[str, Any]])
         "oem-rot-digest-sha256",
         "oem-rot-os-ver",
         "oem-rot-spl",
+        "oem-rot-frs",
     ]
     vals = {v: parse_fastboot_getvar(serial, v) for v in vars_to_read}
     for k, v in vals.items():
@@ -344,6 +345,13 @@ def verify_fastboot(serial: Optional[str], stock_info: Optional[dict[str, Any]])
         failures.append(f"Invalid oem-rot-pk-sha256: {vals['oem-rot-pk-sha256']!r}")
     if len(vals["oem-rot-digest-sha256"]) != 64:
         failures.append(f"Invalid oem-rot-digest-sha256: {vals['oem-rot-digest-sha256']!r}")
+    if not (
+        vals["oem-rot-frs"].startswith("ready")
+        or vals["oem-rot-frs"].startswith("pending-fdr")
+    ):
+        failures.append(f"Expected oem-rot-frs ready/pending-fdr, got {vals['oem-rot-frs']!r}")
+    if "frs_devinfo:" not in combined:
+        failures.append("`fastboot oem verify-oem-rot` output missing frs_devinfo line")
 
     if stock_info is not None:
         if vals["oem-rot-pk-sha256"] != stock_info["pk_sha256"]:
@@ -483,6 +491,8 @@ def verify_adb(serial: Optional[str], stock_info: Optional[dict[str, Any]]) -> b
             failures.append("KeyMasterSetRotAndBootState did not report Success")
         if "SetVerifiedBootHash+SPU -> Success" not in joined:
             failures.append("SetVerifiedBootHash+SPU did not report Success")
+        if "KeyMasterGetFRSAndUDS -> Success" not in joined:
+            failures.append("KeyMasterGetFRSAndUDS did not report Success")
         if live_info is not None:
             if not m_pk or m_pk.group(1) != live_info["pk_sha256"]:
                 failures.append(

@@ -1401,6 +1401,24 @@ InspectNoAvbOemRot (
                           &OutInfo->SystemVersion,
                           &OutInfo->SystemSecurityLevel);
 
+  {
+    DeviceInfo *DevInfoPtr = NULL;
+    GetDevInfo (&DevInfoPtr);
+    if (DevInfoPtr != NULL) {
+      OutInfo->FdrFlag = DevInfoPtr->FdrFlag;
+      OutInfo->FrsSecLen = DevInfoPtr->FrsSecLen;
+      if (DevInfoPtr->FrsSecLen == DICE_HIDDEN_SIZE) {
+        UINTN Idx;
+        for (Idx = 0; Idx < DICE_HIDDEN_SIZE; Idx++) {
+          if (DevInfoPtr->FrsSec[Idx] != 0) {
+            OutInfo->FrsSeedPresent = TRUE;
+            break;
+          }
+        }
+      }
+    }
+  }
+
   FreePool (OemPkBuf);
   FreePool (BootPkBuf);
   return EFI_SUCCESS;
@@ -1533,6 +1551,33 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
 
   VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
+
+  {
+    BccParams_t BccParams;
+    EFI_STATUS  FrsStatus;
+
+    ZeroMem (&BccParams, sizeof (BccParams));
+    BccParams.Mode = Data.IsUnlocked ? kDiceModeDebug : kDiceModeMaintenance;
+    FrsStatus = KeyMasterGetFRSAndUDS (&BccParams);
+    DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n", FrsStatus));
+    ZeroMem (&BccParams, sizeof (BccParams));
+
+    if (!EFI_ERROR (KmStatus) && !EFI_ERROR (FrsStatus)) {
+      QCOM_VERIFIEDBOOT_PROTOCOL *VbIntf = (Info != NULL) ? Info->VbIntf : NULL;
+      EFI_STATUS                 MilestoneStatus;
+
+      if (VbIntf == NULL) {
+        if (EFI_ERROR (gBS->LocateProtocol (&gEfiQcomVerifiedBootProtocolGuid,
+                                            NULL, (VOID **)&VbIntf))) {
+          VbIntf = NULL;
+        }
+      }
+      if ((VbIntf != NULL) && (VbIntf->VBSendMilestone != NULL)) {
+        MilestoneStatus = VbIntf->VBSendMilestone (VbIntf);
+        DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: VBSendMilestone -> %r\n", MilestoneStatus));
+      }
+    }
+  }
 
   if (OemPkBuf != NULL) {
     FreePool (OemPkBuf);

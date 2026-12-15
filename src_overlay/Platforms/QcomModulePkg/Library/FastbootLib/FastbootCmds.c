@@ -191,6 +191,7 @@ STATIC CHAR8 OemRotPkSha256Str[65] = "";
 STATIC CHAR8 OemRotDigestSha256Str[65] = "";
 STATIC CHAR8 OemRotOsVerStr[16] = "0x0";
 STATIC CHAR8 OemRotSplStr[16] = "0x0";
+STATIC CHAR8 OemRotFrsStr[64] = "unknown";
 STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
 
 struct GetVarSlotInfo {
@@ -2787,6 +2788,7 @@ RefreshOemRotVars (VOID)
     OemRotDigestSha256Str[0] = '\0';
     AsciiStrCpyS (OemRotOsVerStr, sizeof (OemRotOsVerStr), "0x0");
     AsciiStrCpyS (OemRotSplStr, sizeof (OemRotSplStr), "0x0");
+    AsciiStrCpyS (OemRotFrsStr, sizeof (OemRotFrsStr), "unknown");
     return;
   }
 
@@ -2809,6 +2811,19 @@ RefreshOemRotVars (VOID)
                RotInfo.SystemVersion);
   AsciiSPrint (OemRotSplStr, sizeof (OemRotSplStr), "0x%x",
                RotInfo.SystemSecurityLevel);
+  if (RotInfo.FdrFlag != 0) {
+    AsciiSPrint (OemRotFrsStr, sizeof (OemRotFrsStr),
+                 "pending-fdr (fdr=%u, seed_len=%u)",
+                 RotInfo.FdrFlag, RotInfo.FrsSecLen);
+  } else if (RotInfo.FrsSeedPresent) {
+    AsciiSPrint (OemRotFrsStr, sizeof (OemRotFrsStr),
+                 "ready (fdr=%u, seed_len=%u)",
+                 RotInfo.FdrFlag, RotInfo.FrsSecLen);
+  } else {
+    AsciiSPrint (OemRotFrsStr, sizeof (OemRotFrsStr),
+                 "absent (fdr=%u, seed_len=%u)",
+                 RotInfo.FdrFlag, RotInfo.FrsSecLen);
+  }
 }
 
 STATIC VOID
@@ -4347,6 +4362,9 @@ CmdOemVerifyOemRot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
                RotInfo.SystemVersion, RotInfo.SystemSecurityLevel);
   SendFastbootInfoLine (Line);
 
+  AsciiSPrint (Line, sizeof (Line), "frs_devinfo: %a", OemRotFrsStr);
+  SendFastbootInfoLine (Line);
+
   if (!RotInfo.HasTrailingBootAvb || (RotInfo.TrailingBootPkLen == 0)) {
     SendFastbootInfoLine ("trailing_boot_pk: absent");
   } else if (RotInfo.TrailingBootPkMatchesOem) {
@@ -5614,6 +5632,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   FastbootPublishVar ("oem-rot-digest-sha256", OemRotDigestSha256Str);
   FastbootPublishVar ("oem-rot-os-ver", OemRotOsVerStr);
   FastbootPublishVar ("oem-rot-spl", OemRotSplStr);
+  FastbootPublishVar ("oem-rot-frs", OemRotFrsStr);
   if (MultiSlotBoot) {
     FastbootPublishVar ("has-slot:kernel_boot", "yes");
     FastbootPublishVar ("partition-type:kernel_boot_a", "raw");

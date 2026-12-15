@@ -343,6 +343,8 @@ typedef struct {
   BOOLEAN IsUnlocked;
   BOOLEAN HasTrailingBootAvb;
   BOOLEAN TrailingBootPkMatchesOem;
+  BOOLEAN FrsSeedPresent;
+  UINT8   FdrFlag;
   CHAR8   SourceName[NO_AVB_ROT_SRC_MAX_LEN];
   UINT32  PublicKeyLen;
   UINT8   PublicKeySha256[32];
@@ -351,6 +353,7 @@ typedef struct {
   UINT32  TrailingBootPkLen;
   UINT32  SystemVersion;
   UINT32  SystemSecurityLevel;
+  UINT32  FrsSecLen;
 } NO_AVB_OEM_ROT_INFO;
 
 EFI_STATUS
