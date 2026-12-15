@@ -2,7 +2,7 @@
 
 [返回 README](../README.md)
 
-本文档介绍在 `FastbootLib` 与 `FastbootCmds` 中实现的物理分区导出命令、当次启动易失性危险命令门控开关以及其他扩展 Fastboot 命令。
+本文档介绍在 `FastbootLib` 与 `FastbootCmds` 中实现的物理分区导出命令、AOSP `unlock_critical` 关键分区门控、RPMB 易失性门控开关以及其他扩展 Fastboot 命令。
 
 ## `fastboot fetch`（物理 GPT 分区导出）
 
@@ -34,11 +34,11 @@ fastboot flash partition-erase:4 gpt_lun4.bin   # 先擦除整个 LUN4 再写入
 
 支持三种输入 GPT 镜像格式（均须与目标 LUN 对应）：
 
-- 完整双端 `gpt_both` 镜像（保护性 MBR + 主 GPT 头 + 主分区项数组 + 备分区项数组 + 备份 GPT 头）：默认允许刷入，校验主/备头 CRC、主/备分区项数组 CRC 与主/备内容一致性。
-- 单端主表 `gpt_main` 镜像（保护性 MBR + 主 GPT 头 + 主分区项数组，兼容原厂 `0x4000` 对齐或按实际表项块数紧凑对齐）：默认拒绝（即使设备处于已解锁状态），须显式开启 `fastboot oem allow-dangerous-commands 1`；校验主头与主分区项数组 CRC 后在内存中补全备份 GPT，并通过 `INFO PABL-FB: primary-only GPT; synthesizing backup GPT` 提示用户。
-- 单端备表 `gpt_backup` 镜像（备分区项数组 + 备份 GPT 头）：默认拒绝（即使设备处于已解锁状态），须显式开启 `fastboot oem allow-dangerous-commands 1`；严格校验备份头位置字段（`MyLBA`、`AlternateLBA == 1`、`PartitionEntryLBA`）、头 CRC 与分区项数组 CRC 后，在内存中保留或重建标准保护性 MBR 并构造主 GPT，并通过 `INFO PABL-FB: backup-only GPT; synthesizing primary GPT` 提示用户。
+- 完整双端 `gpt_both` 镜像（保护性 MBR + 主 GPT 头 + 主分区项数组 + 备分区项数组 + 备份 GPT 头）：在 `unlock_critical` 已解锁时允许刷入，校验主/备头 CRC、主/备分区项数组 CRC 与主/备内容一致性。
+- 单端主表 `gpt_main` 镜像（保护性 MBR + 主 GPT 头 + 主分区项数组，兼容原厂 `0x4000` 对齐或按实际表项块数紧凑对齐）：默认拒绝（即使处于常规 `unlocked` 状态），须先通过 `fastboot flashing unlock_critical` 解锁关键分区；校验主头与主分区项数组 CRC 后在内存中补全备份 GPT，并通过 `INFO PABL-FB: primary-only GPT; synthesizing backup GPT` 提示用户。
+- 单端备表 `gpt_backup` 镜像（备分区项数组 + 备份 GPT 头）：默认拒绝（即使处于常规 `unlocked` 状态），须先通过 `fastboot flashing unlock_critical` 解锁关键分区；严格校验备份头位置字段（`MyLBA`、`AlternateLBA == 1`、`PartitionEntryLBA`）、头 CRC 与分区项数组 CRC 后，在内存中保留或重建标准保护性 MBR 并构造主 GPT，并通过 `INFO PABL-FB: backup-only GPT; synthesizing primary GPT` 提示用户。
 
-命令通过 `flash:` 下发，受解锁状态 / `oem allow-dangerous-commands 1` 与关键分区门控约束；`partition:<LUN>` 默认不再擦除 LUN，但改写 GPT 本身仍可能使现有分区不可访问。
+命令通过 `flash:` 下发，`partition*` 属于关键分区（`CriticalPartitions[]`），需 `IsUnlockCritical()` 为真方可写入；`partition:<LUN>` 默认不再擦除 LUN，但改写 GPT 本身仍可能使现有分区不可访问。
 
 PABL-FB 同时修复了高通上游 ABL 中 `PatchGpt` 与 `WriteGpt` 的多处边界与安全缺陷：
 
@@ -49,43 +49,22 @@ PABL-FB 同时修复了高通上游 ABL 中 `PatchGpt` 与 `WriteGpt` 的多处�
 - 落盘前预检越界与 LBA 重叠：写入 UFS 前检查所有非空分区的 LBA 范围与两两重叠关系，若校验失败直接返回错误，避免把损坏或重叠的 GPT 写入存储。
 - 先备后主两阶段安全落盘：先写入并刷新备份 GPT 分区项数组与备份 GPT 头（`Backup Entries -> Backup Header -> Flush`），确认成功后再写入并刷新主分区项数组、主 GPT 头与保护性 MBR（`Primary Entries -> Primary Header -> Protective MBR -> Flush`），降低写入过程中掉电导致主/备双表同时失效的风险。
 
-## `fastboot oem allow-dangerous-commands <0|1>`（当次启动易失绕过开关）
+## `flashing unlock_critical` 关键分区保护与命令放行边界
 
-用于临时允许锁定状态下被禁止的命令，如果 `VBRwStateApp` / VerifiedBoot 读到的解锁状态有误，则这一功能将变得很有效。该开关仅保存在易失内存中，重启后自动失效。
+本固件已取消早期易失性 `oem allow-dangerous-commands` 开关，改为与 AOSP `unlock_critical` 语义对齐：
 
 > [!WARNING]
-> 如果你设法在锁定 Bootloader 的设备上执行危险命令，可能得到无法预知的结果，**在锁定状态下误刷或擦除关键分区可能导致设备永久变砖且无法恢复**。
->
-> 你已经被警告过了。
+> 解锁 `unlock_critical` 后可改写底层引导固件、GPT 分区表与出厂校准分区，**误刷或擦除关键分区及校准数据可能导致设备永久变砖或永久丢失射频与设备唯一校准信息**。
 
-用法与状态查询：
-
-```powershell
-fastboot oem allow-dangerous-commands 1   # 开启当次启动绕过（返回 allow-dangerous-commands: 1 (volatile)）
-fastboot oem allow-dangerous-commands 0   # 关闭绕过（返回 allow-dangerous-commands: 0）
-fastboot oem allow-dangerous-commands     # 查询当前状态
-fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem device-info 中附带显示）
-```
-
-开启后允许在锁定状态下临时执行（以及需要显式二次确认的高风险操作）：
-
-- `fetch:`
-- `flash:`
-- `erase:`
-- `set_active`
-- `boot`
-- `snapshot-update cancel`
-- `flash partition:<LUN>` / `partition-erase:<LUN>` 传入单端 `gpt_main` 或 `gpt_backup` 镜像以现场补全并写入双端 GPT（无论设备是否已解锁，均需显式开启本开关才放行）
-
-刻意保持真实状态不变的项目：
-
-- `getvar:unlocked`
-- `oem device-info` 中的 `Device unlocked` / `Device critical unlocked` 行
-- `flashing unlock` / `lock` / `unlock_critical` / `lock_critical` 仍校验真实状态，避免误触发状态修改或擦除操作
+- 常规命令默认始终放行：`fetch:`、`flash:`（非关键分区）、`erase:`（非关键分区）、`set_active`、`boot`、`snapshot-update cancel` 不再检查设备锁状态，在锁定或解锁状态下均可直接执行。
+- 关键分区与分区表写保护：以下前缀匹配的分区在 `flash:`（含 meta 镜像内嵌子分区）、`erase:` 及单端 GPT 合成路径中均强制要求 `IsUnlockCritical()` 为真（即已执行 `fastboot flashing unlock_critical`），否则拒绝并返回 `FAIL Flashing/Erase is not allowed for Critical Partitions` 或 `FAIL Single-sided GPT requires unlock_critical`：
+  - 引导固件与分区表：`abl`、`rpm`、`tz`、`sdi`、`xbl`、`hyp`、`pmic`、`bootloader`、`devinfo`、`partition`（含 `partition:<LUN>` 与 `partition-erase:<LUN>`）、`mibib`、`devcfg`、`ddr`、`frp`、`cdt`、`cmnlib`、`cmnlib64`、`keymaster`、`mdtp`、`aop`、`multiimgoem`、`secdata`、`imagefv`、`qupfw`、`uefisecapp`、`shrm`、`cpucp`、`storsec`、`pvmfw`
+  - 底层持久化与出厂校准分区：`persist`、`oemowninfo`、`modemst`（覆盖 `modemst1`/`modemst2`）、`fsg`
+- `misc` 分区刷新提示：`misc` 可直接通过 `fastboot flash misc` / `fastboot erase misc` 写入或擦除；操作完成后固件会立即重载 `misc + 0x1000` 的 `POST_ABL_MISC_CFG` 缓存及关联 Fastboot 变量（`log-display`、`record-early-klog`、`primary-boot-os`），并通过 `INFO misc cleared; Post-ABL persistent config reset and reloaded` 或 `INFO misc flashed; Post-ABL persistent config reloaded` 提示用户持久化配置已重置或重载。
 
 ## `fastboot oem allow-rpmb-operations <0|1>`（RPMB 写操作易失开关）
 
-仿照 `oem allow-dangerous-commands` 的当次启动易失开关，只门控会改写 RPMB `DeviceInfo` 的两个命令（`oem clearindex` 与 `oem toggle-region`），不影响解锁状态判定，也不会改变 `fetch` / `flash` / `erase` 等命令的放行规则。开关仅保存在易失内存中，重启后自动失效（默认关闭）。
+当次启动易失开关，只门控会改写 RPMB `DeviceInfo` 的命令（`oem clearindex`、`oem toggle-region`、`flash avb_custom_key` 与 `erase avb_custom_key`），不影响解锁状态判定，也不会改变普通分区 `fetch` / `flash` / `erase` 等命令的放行规则。开关仅保存在易失内存中，重启后自动失效（默认关闭）。
 
 用法与状态查询：
 
@@ -96,7 +75,7 @@ fastboot oem allow-rpmb-operations     # 查询当前状态
 fastboot getvar allow-rpmb-operations  # 返回 yes / no（亦会在 oem device-info 中显示）
 ```
 
-未开启时执行 RPMB 写命令会返回 `FAIL RPMB operations disabled, enable allow-rpmb-operations first`。
+未开启时执行 RPMB 写命令（包括 `flash avb_custom_key` 与 `erase avb_custom_key`）会返回 `FAIL RPMB operations disabled, enable allow-rpmb-operations first`。
 
 ## `fastboot oem clearindex`（清空全部回滚索引）
 
@@ -156,7 +135,7 @@ fastboot getvar record-early-klog  # 返回 no / yes
 
 ## `fastboot flash kernel_boot[_a|_b|_ab]`、`pabl_fb[_a|_b|_ab]` 与 `oem boot-android`（持久化尾随内核与前段固件就地更新）
 
-用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入并持久化引导 Android / Linux `boot.img`，或仅更新前段 `[0x000000, 0x7FF000)` 的 Post-ABL Fastboot（`pabl_fb`）而完整保留尾随内核与 `0x7FF000` 元数据块。常规 `fastboot flash boot[_a|_b|_ab]` 仍整分区刷写（用于还原原厂整分区镜像）。均受 `IsDangerousCmdAllowed()` 门控（解锁态或开启 `oem allow-dangerous-commands 1` 时允许刷写）。
+用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入并持久化引导 Android / Linux `boot.img`，或仅更新前段 `[0x000000, 0x7FF000)` 的 Post-ABL Fastboot（`pabl_fb`）而完整保留尾随内核与 `0x7FF000` 元数据块。常规 `fastboot flash boot[_a|_b|_ab]` 仍整分区刷写（用于还原原厂整分区镜像）。`boot` 与虚拟目标均不受设备锁态限制，默认直接允许刷写。
 
 ```powershell
 fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img   # 仅更新当前槽位前段 PABL-FB，保留尾随内核
@@ -195,7 +174,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 - `userdata` 擦除不因 `ResetDeviceState()` 中断：`FastbootErasePartition()` 对 `userdata` 调用 `ResetDeviceState()` 失败时仅打印警告并保持擦除流程成功完成。
 - 稀疏填零分块与单线程同步应答：`HandleChunkTypeFill()` 按最多 1 MiB 批量写盘以加速稀疏格式化；在单线程 UEFI 环境下 `FlashPartitionTarget()` 同步等待全部分块写盘完成后再回送 `OKAY`。
 
-锁定态设备使用 `fastboot -w` 或 `fastboot erase userdata` / `metadata` 需先开启 `fastboot oem allow-dangerous-commands 1`。
+`fastboot -w` 与 `fastboot erase userdata` / `metadata` 默认直接放行，无需预先切换解锁开关。
 
 ## 其他扩展与常用命令速查
 
@@ -204,12 +183,12 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot flash <part>_ab <img_file>` | 在 A/B 多槽设备上一次刷写 `<part>_a` 与 `<part>_b` 两个槽位；预先校验两个槽位均存在，每刷完一个槽位发送一条 `INFO` 消息 `Flash <part>_a success` / `Flash <part>_b success`（若 GPT 中实际存在同名 `*_ab` 分区则按原名直刷） |
 | `fastboot flash partition:<LUN> <gpt>` | 仅更新指定 UFS LUN 的主/备 GPT，保留该 LUN 现有分区数据 |
 | `fastboot flash partition-erase:<LUN> <gpt>` | 先擦除整个指定 UFS LUN 再写入主/备 GPT（会清空该 LUN 全部分区数据） |
-| `fastboot -w` / `fastboot erase userdata` | 擦除并清零 `userdata` / `metadata` 首尾超级块与尾部，触发重建用户数据加密与文件系统（锁定态需先启用 `allow-dangerous-commands`） |
+| `fastboot -w` / `fastboot erase userdata` | 擦除并清零 `userdata` / `metadata` 首尾超级块与尾部，触发重建用户数据加密与文件系统 |
 | `fastboot flash pabl_fb[_a\|_b\|_ab] <uefi.img>` | 仅更新对应 `boot` 槽位前段 `[0x000000, 0x7FF000)` 中的 Post-ABL Fastboot，完整保留 `0x7FF000` 元数据块与尾随 Android/Linux 内核 |
 | `fastboot flash kernel_boot[_a\|_b\|_ab] <boot.img>` | 严格校验负载与尾部填充（自动剥离零填充并保留紧凑 AVB 元数据供 KeyMint 对齐）后将内核镜像持久化写入对应 `boot` 槽位尾随区 |
 | `fastboot oem boot-android` | 校验并从当前活动槽位的尾随区加载引导 Android / Linux 内核 |
 | `fastboot oem boot-recovery` | 校验并从当前活动槽位的尾随区以 Recovery 模式加载引导内核与 `recovery` ramdisk |
-| `fastboot oem allow-rpmb-operations <0\|1>` | 当次启动易失性 RPMB 写操作开关，仅门控 `oem clearindex` 与 `oem toggle-region` |
+| `fastboot oem allow-rpmb-operations <0\|1>` | 当次启动易失性 RPMB 写操作开关，门控 `oem clearindex`、`oem toggle-region`、`flash avb_custom_key` 与 `erase avb_custom_key` |
 | `fastboot oem clearindex` | 将 RPMB `DeviceInfo.rollback_index[0..31]` 全部清零并回写（需先开启 `allow-rpmb-operations`） |
 | `fastboot oem toggle-region <PRC\|ROW>` | 重写 RPMB `DeviceInfo` 尾部联想区域锁结构（需先开启 `allow-rpmb-operations`） |
 | `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
@@ -271,5 +250,5 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 
 ## RPMB 状态与回滚索引说明
 
-- 只读访问约束：`DeviceInfoInit()` 仅通过 `QCOM_VERIFIEDBOOT_PROTOCOL->VBRwDeviceState(READ_CONFIG)` 读取 `DeviceInfo`（扩展至 3352 字节以覆盖联想 76 字节区域锁结构），初始化与 Fastboot 变量读取全程不触发 `WRITE_CONFIG`；唯一的 RPMB 写入路径是显式且受 `allow-rpmb-operations` 门控的 `oem clearindex` / `oem toggle-region`。
+- 只读访问约束：`DeviceInfoInit()` 仅通过 `QCOM_VERIFIEDBOOT_PROTOCOL->VBRwDeviceState(READ_CONFIG)` 读取 `DeviceInfo`（扩展至 3352 字节以覆盖联想 76 字节区域锁结构），初始化与 Fastboot 变量读取全程不触发 `WRITE_CONFIG`；受 `allow-rpmb-operations` 门控的 RPMB 写入路径为 `oem clearindex`、`oem toggle-region`、`flash avb_custom_key` 与 `erase avb_custom_key`。
 - `TZ_HLOS_BL_MILESTONE_FUSE` 门控：`keymaster64` TA 在读写 RPMB `DeviceInfo` 前会检查软件熔丝 `TZ_HLOS_BL_MILESTONE_FUSE`。在当前 `NO_AVB`（活动槽位无 `vbmeta`）布局下，原厂 ABL 在启动前不发送里程碑调用，Post-ABL 阶段可正常通过 RPMB 读取 `rpmb-region` 与 `rollback-index:0`..`31`（`devinfo-source` 为 `rpmb`）；若原厂槽位保留了完整 `vbmeta` 并经过原厂 ABL 的 `VBSendMilestone()` 流程，则进入 Post-ABL 后 `keymaster64` 会拒绝 RPMB 读写（返回 `-15` / `0x50`），此时 `devinfo-source` 会回退为 `devinfo-part` 或 `defaults`，并将 `rpmb-region` 与 `rollback-index:0`..`31` 标记为 `unavailable` 以避免误把默认值 `0` 当作真实 RPMB 基线。

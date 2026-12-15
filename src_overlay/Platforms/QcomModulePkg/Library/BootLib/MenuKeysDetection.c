@@ -455,6 +455,14 @@ EnsurePostAblMiscCfgLoaded (VOID)
   }
 }
 
+VOID
+ReloadPostAblMiscCfg (VOID)
+{
+  mPostAblCfgLoaded = FALSE;
+  EnsurePostAblMiscCfgLoaded ();
+  ApplyScreenLogDisplaySetting (mScreenLogDisplayCached);
+}
+
 UINT8 GetPrimaryBootTarget (VOID)
 {
   EnsurePostAblMiscCfgLoaded ();

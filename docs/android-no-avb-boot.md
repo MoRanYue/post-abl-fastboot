@@ -61,7 +61,7 @@
 
 此前 `LinuxLoaderLib.c` 中的 `ErasePartition()` 仅调用块擦除协议（`EraseBlocks()`），在当前 UFS 固件/驱动组合下不会真正清零 `metadata` / `userdata` 的超级块与加密元数据；同时 `GetPartitionSizeViaName()` 返回值前带前导空格、`userdata` 擦除触发 `VBDeviceResetState()` 在 Post-ABL 下失败以及大稀疏镜像分块与 USB 同步问题，会导致 `fastboot -w` 或 `fastboot erase` 失效。
 
-当前固件已修复上述问题：`ErasePartition()` 会在块擦除之后额外清零目标分区头部 4 MiB 与尾部 1 MiB，`GetPartitionSizeViaName()` 移除了前导空格，且 `FastbootErasePartition()` 将 `ResetDeviceState()` 降级为非致命日志警告。锁定态设备在通过 `fastboot oem allow-dangerous-commands 1` 临时解锁当前会话后，可直接执行 `fastboot -w` 或 `fastboot erase metadata` / `fastboot erase userdata`，令系统在下次启动时按 `formattable` 规则安全重建 FBE 密钥与文件系统（若主机侧 `make_f2fs` 直接生成稀疏镜像回刷也已修复批量填零与同步应答）。
+当前固件已修复上述问题：`ErasePartition()` 会在块擦除之后额外清零目标分区头部 4 MiB 与尾部 1 MiB，`GetPartitionSizeViaName()` 移除了前导空格，且 `FastbootErasePartition()` 将 `ResetDeviceState()` 降级为非致命日志警告。因此可直接执行 `fastboot -w` 或 `fastboot erase metadata` / `fastboot erase userdata`，令系统在下次启动时按 `formattable` 规则安全重建 FBE 密钥与文件系统（若主机侧 `make_f2fs` 直接生成稀疏镜像回刷也已修复批量填零与同步应答）。
 
 ## 当前方案的已知限制与权衡
 

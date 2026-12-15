@@ -1528,9 +1528,9 @@ WriteGpt (INT32 Lun,
 
       if (!AllowSingleSidedGpt) {
         DEBUG ((EFI_D_WARN,
-                "WriteGpt: rejecting primary-only GPT without allow-dangerous-commands\n"));
+                "WriteGpt: rejecting primary-only GPT without unlock_critical\n"));
         SetGptErrMsg (ErrMsg, ErrMsgSize,
-                      "Single-sided GPT requires allow-dangerous-commands 1");
+                      "Single-sided GPT requires unlock_critical");
         return EFI_ACCESS_DENIED;
       }
 
@@ -1609,9 +1609,9 @@ WriteGpt (INT32 Lun,
     Kind = GPT_IMAGE_KIND_BACKUP_ONLY;
     if (!AllowSingleSidedGpt) {
       DEBUG ((EFI_D_WARN,
-              "WriteGpt: rejecting backup-only GPT without allow-dangerous-commands\n"));
+              "WriteGpt: rejecting backup-only GPT without unlock_critical\n"));
       SetGptErrMsg (ErrMsg, ErrMsgSize,
-                    "Single-sided GPT requires allow-dangerous-commands 1");
+                    "Single-sided GPT requires unlock_critical");
       return EFI_ACCESS_DENIED;
     }
 

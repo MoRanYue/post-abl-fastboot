@@ -50,6 +50,7 @@ BOOLEAN IsBootToRecoveryRequested (VOID);
 VOID RequestBootToRecovery (VOID);
 VOID ClearBootToRecoveryRequest (VOID);
 VOID ConsumePostAblOneShotAndInitCfg (OUT UINT8 *OutOneShotAction);
+VOID ReloadPostAblMiscCfg (VOID);
 UINT8 GetPrimaryBootTarget (VOID);
 CONST CHAR8 *GetPrimaryBootTargetName (IN UINT8 Target);
 BOOLEAN IsPrimaryBootEspEnabled (VOID);

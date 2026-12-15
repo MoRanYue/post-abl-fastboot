@@ -136,10 +136,13 @@ STATIC struct GetVarPartitionInfo PublishedPartInfo[MAX_NUM_PARTITIONS];
 
 #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
 STATIC CONST CHAR16 *CriticalPartitions[] = {
-    L"abl",  L"rpm",        L"tz",      L"sdi",       L"xbl",       L"hyp",
-    L"pmic", L"bootloader", L"devinfo", L"partition", L"devcfg",    L"ddr",
-    L"frp",  L"cdt",        L"cmnlib",  L"cmnlib64",  L"keymaster", L"mdtp",
-    L"aop",  L"multiimgoem", L"secdata", L"imagefv",  L"qupfw", L"uefisecapp"};
+    L"abl",     L"rpm",         L"tz",       L"sdi",       L"xbl",
+    L"hyp",     L"pmic",        L"bootloader", L"devinfo",  L"partition",
+    L"devcfg",  L"ddr",         L"frp",      L"cdt",       L"cmnlib",
+    L"cmnlib64", L"keymaster",  L"mdtp",     L"aop",       L"multiimgoem",
+    L"secdata", L"imagefv",     L"qupfw",    L"uefisecapp", L"shrm",
+    L"cpucp",   L"storsec",     L"pvmfw",    L"persist",   L"oemowninfo",
+    L"modemst", L"fsg",         L"mibib"};
 
 STATIC BOOLEAN
 IsCriticalPartition (CHAR16 *PartitionName);
@@ -178,7 +181,6 @@ STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 MaxFetchSizeStr[MAX_RSP_SIZE];
-STATIC CHAR8 AllowDangerousCmdsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 AllowRpmbOpsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
 STATIC CHAR8 RecordEarlyKlogStr[8] = "no";
@@ -259,25 +261,12 @@ STATIC BOOLEAN LunSet;
 
 STATIC FASTBOOT_CMD *cmdlist;
 STATIC UINT32 IsAllowUnlock;
-STATIC BOOLEAN mAllowDangerousCommands = FALSE;
 STATIC BOOLEAN mAllowRpmbOperations = FALSE;
-
-STATIC BOOLEAN
-IsDangerousCmdAllowed (VOID)
-{
-  return (IsUnlocked () || mAllowDangerousCommands);
-}
 
 STATIC BOOLEAN
 IsRpmbOperationAllowed (VOID)
 {
   return mAllowRpmbOperations;
-}
-
-STATIC BOOLEAN
-IsCriticalCmdAllowed (VOID)
-{
-  return (IsUnlockCritical () || mAllowDangerousCommands);
 }
 
 STATIC EFI_STATUS
@@ -290,6 +279,8 @@ STATIC VOID
 AcceptCmdHandler (IN EFI_EVENT Event, IN VOID *Context);
 STATIC VOID
 RefreshTrailingBootVars (VOID);
+STATIC VOID
+RefreshPostAblMiscVars (VOID);
 STATIC BOOLEAN
 ParseTrailingBootFlashTarget (
   IN  CONST CHAR16 *PartName,
@@ -1446,7 +1437,7 @@ HandleMetaImgFlash (IN CHAR16 *PartitionName,
     }
     AsciiStrToUnicodeStrS (img_header_entry[i].ptn_name, PartitionNameFromMeta, MAX_GPT_NAME_SIZE);
 
-    if (!IsCriticalCmdAllowed () &&
+    if (!IsUnlockCritical () &&
         IsCriticalPartition (PartitionNameFromMeta)) {
       FastbootFail ("Flashing is not allowed for Critical Partitions\n");
       return EFI_INVALID_PARAMETER;
@@ -2079,18 +2070,9 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   }
   AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
 
-  if ((GetAVBVersion () == AVB_LE) ||
-      ((GetAVBVersion () != AVB_LE) &&
-      (TargetBuildVariantUser ()))) {
-    if (!IsDangerousCmdAllowed ()) {
-      FastbootFail ("Flashing is not allowed in Lock State");
-      return;
-    }
-
-    if (!IsCriticalCmdAllowed () && IsCriticalPartition (PartitionName)) {
-      FastbootFail ("Flashing is not allowed for Critical Partitions\n");
-      return;
-    }
+  if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
+    FastbootFail ("Flashing is not allowed for Critical Partitions\n");
+    return;
   }
 
   if (IsDynamicPartitionSupport ()) {
@@ -2123,6 +2105,10 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
 
   /* Handle virtual partition avb_custom_key */
   if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
+    if (!IsRpmbOperationAllowed ()) {
+      FastbootFail ("RPMB operations disabled, enable allow-rpmb-operations first");
+      return;
+    }
     DEBUG ((EFI_D_INFO, "flashing avb_custom_key\n"));
     Status = StoreUserKey (data, sz);
     if (Status != EFI_SUCCESS) {
@@ -2360,7 +2346,7 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       /* Xiaomi ABL behavior: plain `partition:<LUN>` updates the GPT without
        * erasing LUN data; `partition-erase:<LUN>` keeps the legacy destructive
        * path that erases the whole LUN first. Single-sided main/backup GPT
-       * synthesis requires explicit `oem allow-dangerous-commands 1`. */
+       * synthesis requires `flashing unlock_critical`. */
       EraseLun = !StrnCmp (PartitionName, L"partition-erase",
                            StrLen (L"partition-erase"));
       if (EraseLun) {
@@ -2369,7 +2355,7 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
         DEBUG ((EFI_D_INFO, "update partition GPT (don't erase LUN data)\n"));
       }
       Status = UpdatePartitionTable (mFlashDataBuffer, mFlashNumDataBytes,
-                        Lun, Ptable, EraseLun, mAllowDangerousCommands,
+                        Lun, Ptable, EraseLun, IsUnlockCritical (),
                         &GptKind, FastbootGptInfoCallback,
                         GptErrMsg, sizeof (GptErrMsg));
       /* Signal the Block IO to update and reenumerate the parition table */
@@ -2422,6 +2408,16 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       WaitForTransferComplete ();
     }
     FastbootOkay ("");
+  } else if (!StrCmp (PartitionName, L"misc")) {
+    Status = FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
+                                   FALSE, FALSE);
+    if (!EFI_ERROR (Status)) {
+      ReloadPostAblMiscCfg ();
+      RefreshPostAblMiscVars ();
+      FastbootInfo ("misc flashed; Post-ABL persistent config reloaded");
+      WaitForTransferComplete ();
+      FastbootOkay ("");
+    }
   } else {
     FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
                           TRUE, TRUE);
@@ -2463,18 +2459,9 @@ CmdErase (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
 
 
-  if ((GetAVBVersion () == AVB_LE) ||
-      ((GetAVBVersion () != AVB_LE) &&
-      (TargetBuildVariantUser ()))) {
-    if (!IsDangerousCmdAllowed ()) {
-      FastbootFail ("Erase is not allowed in Lock State");
-      return;
-    }
-
-    if (!IsCriticalCmdAllowed () && IsCriticalPartition (PartitionName)) {
-      FastbootFail ("Erase is not allowed for Critical Partitions\n");
-      return;
-    }
+  if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
+    FastbootFail ("Erase is not allowed for Critical Partitions\n");
+    return;
   }
 
   if (IsDynamicPartitionSupport ()) {
@@ -2507,6 +2494,10 @@ CmdErase (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
 
   /* Handle virtual partition avb_custom_key */
   if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
+    if (!IsRpmbOperationAllowed ()) {
+      FastbootFail ("RPMB operations disabled, enable allow-rpmb-operations first");
+      return;
+    }
     DEBUG ((EFI_D_INFO, "erasing avb_custom_key\n"));
     Status = EraseUserKey ();
     if (Status != EFI_SUCCESS) {
@@ -2539,6 +2530,12 @@ CmdErase (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
     if (MultiSlotBoot && HasSlot &&
         !(StrnCmp (PartitionName, L"boot", StrLen (L"boot"))))
       FastbootUpdateAttr (SlotSuffix);
+    if (!StrCmp (PartitionName, L"misc")) {
+      ReloadPostAblMiscCfg ();
+      RefreshPostAblMiscVars ();
+      FastbootInfo ("misc cleared; Post-ABL persistent config reset and reloaded");
+      WaitForTransferComplete ();
+    }
     FastbootOkay ("");
   }
 }
@@ -2563,11 +2560,6 @@ CmdSetActive (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   BOOLEAN MultiSlotBoot = PartitionHasMultiSlot (L"boot");
   Slot NewSlot = {{0}};
   EFI_STATUS Status;
-
-  if (TargetBuildVariantUser () && !IsDangerousCmdAllowed ()) {
-    FastbootFail ("Slot Change is not allowed in Lock State\n");
-    return;
-  }
 
   if (!MultiSlotBoot) {
     FastbootFail ("This Command not supported");
@@ -2901,6 +2893,16 @@ RefreshTrailingBootVars (VOID)
   RefreshOemRotVars ();
 }
 
+STATIC VOID
+RefreshPostAblMiscVars (VOID)
+{
+  AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
+                IsScreenLogDisplayEnabled () ? "yes" : "no");
+  AsciiStrCpyS (RecordEarlyKlogStr, sizeof (RecordEarlyKlogStr),
+                IsRecordEarlyKlogEnabled () ? "yes" : "no");
+  RefreshTrailingBootVars ();
+}
+
 STATIC BOOLEAN
 ParseBootVirtualFlashTarget (
   IN  CONST CHAR16 *PartName,
@@ -3194,8 +3196,6 @@ FastbootCmdsInit (VOID)
   mFlashDataBuffer = NULL;
   mState = ExpectCmdState;
   mBytesReceivedSoFar = 0;
-  mAllowDangerousCommands = FALSE;
-  AsciiStrnCpyS (AllowDangerousCmdsStr, sizeof (AllowDangerousCmdsStr), "no", 2);
   mAllowRpmbOperations = FALSE;
   AsciiStrnCpyS (AllowRpmbOpsStr, sizeof (AllowRpmbOpsStr), "no", 2);
   Finished = FALSE;
@@ -3357,11 +3357,6 @@ CmdUpdateSnapshot (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
       FastbootOkay ("");
       return;
     } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
-      if (!IsDangerousCmdAllowed ()) {
-        FastbootFail ("Snapshot Cancel is not allowed in Lock State");
-        return;
-      }
-
       Status = SetSnapshotMergeStatus (CANCELLED);
       if (Status != EFI_SUCCESS) {
         FastbootFail ("Failed to update snapshot state to cancel");
@@ -3638,11 +3633,6 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
       return;
     }
   }
-  if (!IsDangerousCmdAllowed ()) {
-    FastbootFail (
-          "Fastboot boot command is not available in locked device");
-      return;
-  }
   if (Size < sizeof (boot_img_hdr)) {
     FastbootFail ("Invalid Boot image Header");
     return;
@@ -3795,11 +3785,6 @@ CmdFetch (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   UINT32 BlockSize;
   UINT8 *TxBuf;
   BOOLEAN Disconnected = FALSE;
-
-  if (!IsDangerousCmdAllowed ()) {
-    FastbootFail ("Fetch is not allowed in Lock State");
-    return;
-  }
 
   if ((Arg == NULL) || (Arg[0] == '\0')) {
     FastbootFail ("Invalid fetch arguments");
@@ -3979,62 +3964,6 @@ CmdFetch (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 
   FastbootOkay ("");
-}
-
-STATIC VOID
-CmdOemAllowDangerousCommands (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
-{
-  CHAR8 ArgBuf[64];
-  CHAR8 *Ptr;
-  UINTN Len;
-
-  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
-    FastbootFail ("Unknown command");
-    return;
-  }
-
-  if ((Arg == NULL) || (Arg[0] == '\0')) {
-    FastbootOkay (mAllowDangerousCommands ? "allow-dangerous-commands: 1"
-                                          : "allow-dangerous-commands: 0");
-    return;
-  }
-
-  if (AsciiStrLen (Arg) >= sizeof (ArgBuf)) {
-    FastbootFail ("Usage: fastboot oem allow-dangerous-commands <0|1>");
-    return;
-  }
-
-  AsciiStrCpyS (ArgBuf, sizeof (ArgBuf), Arg);
-  Ptr = ArgBuf;
-  while (*Ptr == ' ') {
-    Ptr++;
-  }
-  Len = AsciiStrLen (Ptr);
-  while ((Len > 0) &&
-         ((Ptr[Len - 1] == ' ') || (Ptr[Len - 1] == '\r') ||
-          (Ptr[Len - 1] == '\n') || (Ptr[Len - 1] == '\t'))) {
-    Ptr[--Len] = '\0';
-  }
-
-  if (*Ptr == '\0') {
-    FastbootOkay (mAllowDangerousCommands ? "allow-dangerous-commands: 1"
-                                          : "allow-dangerous-commands: 0");
-    return;
-  }
-
-  if (!AsciiStrCmp (Ptr, "1")) {
-    mAllowDangerousCommands = TRUE;
-    AsciiStrnCpyS (AllowDangerousCmdsStr, sizeof (AllowDangerousCmdsStr), "yes",
-                   3);
-    FastbootOkay ("allow-dangerous-commands: 1 (volatile)");
-  } else if (!AsciiStrCmp (Ptr, "0")) {
-    mAllowDangerousCommands = FALSE;
-    AsciiStrnCpyS (AllowDangerousCmdsStr, sizeof (AllowDangerousCmdsStr), "no",
-                   2);
-    FastbootOkay ("allow-dangerous-commands: 0");
-  } else {
-    FastbootFail ("Usage: fastboot oem allow-dangerous-commands <0|1>");
-  }
 }
 
 /* Strip leading/trailing whitespace from an oem sub-command argument.
@@ -5049,11 +4978,6 @@ CmdFlashingGetUnlockAbility (CONST CHAR8 *arg, VOID *data, UINT32 sz)
   FastbootInfo (UnlockAbilityInfo);
   WaitForTransferComplete ();
   AsciiSPrint (UnlockAbilityInfo, sizeof (UnlockAbilityInfo),
-               "Allow dangerous commands: %a",
-               mAllowDangerousCommands ? "true" : "false");
-  FastbootInfo (UnlockAbilityInfo);
-  WaitForTransferComplete ();
-  AsciiSPrint (UnlockAbilityInfo, sizeof (UnlockAbilityInfo),
                "Allow RPMB operations: %a",
                mAllowRpmbOperations ? "true" : "false");
   FastbootInfo (UnlockAbilityInfo);
@@ -5608,7 +5532,6 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem boot-recovery", CmdOemBootRecovery},
       {"oem toggle-log-display", CmdOemToggleLogDisplay},
       {"oem record-early-klog", CmdOemRecordEarlyKlog},
-      {"oem allow-dangerous-commands", CmdOemAllowDangerousCommands},
       {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
       {"oem clearindex", CmdOemClearIndex},
       {"oem toggle-region", CmdOemToggleRegion},
@@ -5640,7 +5563,6 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   AsciiSPrint (MaxFetchSizeStr,
                   sizeof (MaxFetchSizeStr), "0x%lx", (UINT64)MAX_FETCH_SIZE);
   FastbootPublishVar ("max-fetch-size", MaxFetchSizeStr);
-  FastbootPublishVar ("allow-dangerous-commands", AllowDangerousCmdsStr);
   FastbootPublishVar ("allow-rpmb-operations", AllowRpmbOpsStr);
   AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
                 IsScreenLogDisplayEnabled () ? "yes" : "no");

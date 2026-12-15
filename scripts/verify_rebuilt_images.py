@@ -656,16 +656,31 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         assert b"Failed to load/authenticate boot image: %r" in ll_pe, (
             f"{img_path.name}: LinuxLoader missing CmdBoot handler string"
         )
-        assert b"Fastboot boot command is not available in locked device" in ll_pe, (
-            f"{img_path.name}: LinuxLoader CmdBoot missing restored lock check string"
-        )
         for s in [
-            b"fetch:\x00",
-            b"max-fetch-size\x00",
             b"oem allow-dangerous-commands\x00",
             b"allow-dangerous-commands\x00",
             b"Fetch is not allowed in Lock State\x00",
-            b"allow-dangerous-commands: 1 (volatile)\x00",
+            b"Fastboot boot command is not available in locked device",
+        ]:
+            assert s not in ll_pe, (
+                f"{img_path.name}: LinuxLoader unexpectedly retains obsolete dangerous-cmd string {s!r}"
+            )
+        for s in [
+            b"fetch:\x00",
+            b"max-fetch-size\x00",
+            b"Flashing is not allowed for Critical Partitions\n\x00",
+            b"Erase is not allowed for Critical Partitions\n\x00",
+            b"misc cleared; Post-ABL persistent config reset and reloaded\x00",
+            b"misc flashed; Post-ABL persistent config reloaded\x00",
+            "shrm".encode("utf-16le") + b"\x00\x00",
+            "cpucp".encode("utf-16le") + b"\x00\x00",
+            "storsec".encode("utf-16le") + b"\x00\x00",
+            "pvmfw".encode("utf-16le") + b"\x00\x00",
+            "persist".encode("utf-16le") + b"\x00\x00",
+            "oemowninfo".encode("utf-16le") + b"\x00\x00",
+            "modemst".encode("utf-16le") + b"\x00\x00",
+            "fsg".encode("utf-16le") + b"\x00\x00",
+            "mibib".encode("utf-16le") + b"\x00\x00",
             b"oem allow-rpmb-operations\x00",
             b"allow-rpmb-operations\x00",
             b"allow-rpmb-operations: 1 (volatile)\x00",
@@ -785,7 +800,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"PatchGpt: backup=0x%lx entries=0x%lx last=0x%lx trail=%u extend=%u\n",
             b"PatchGpt: entry %u [%lu..%lu] overlaps entry %u [%lu..%lu]\n",
             b"GPT: Primary and backup header geometry mismatch\n",
-            b"Single-sided GPT requires allow-dangerous-commands 1",
+            b"Single-sided GPT requires unlock_critical",
             b"PABL-FB: primary-only GPT; synthesizing backup GPT",
             b"PABL-FB: backup-only GPT; synthesizing primary GPT",
             b"GPT primary entry array CRC mismatch",
