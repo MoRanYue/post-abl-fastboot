@@ -25,6 +25,7 @@
 │   ├── build_pakala.sh           # 一键同步 src_overlay、编译预初始化程序、BootShim 与 V4 镜像
 │   ├── no_avb_preinit.c          # 独立 AArch64 预初始化助手（用于 NO_AVB 场景二阶段 fstab 绑定）
 │   ├── verify_rebuilt_images.py  # 自动化校验 BootShim、MemoryMap、BDS、全部 DXE 二进制补丁
+│   ├── verify_oem_rot.py         # 在线/离线校验 OEM RoT、FRS devinfo 状态与 KMKD 密钥链
 │   ├── extract_logfs.py          # 从导出的 logfs 镜像提取启动与内核崩溃日志
 │   ├── unpack_and_extract.py     # 参考/固件解包与 DXE 提取工具
 │   └── sahara_900e_dump.py       # 900E Sahara 内存转储脚本
@@ -64,6 +65,8 @@ python scripts/verify_rebuilt_images.py
 > 本设备原厂 Bootloader 不支持 `fastboot boot` 临时引导命令，且在常规 Fastboot 模式下屏蔽了 `fastboot flash` 写入。因此必须通过 `fastbootd` 或 EDL 刷入 `output/uefi_tb522_nosb_v4.img`。
 >
 > 若已启用尾随内核共存布局并希望在不覆盖内核的情况下更新 Post-ABL Fastboot，请使用 `fastboot flash pabl_fb`；仅当需要整分区覆盖或恢复原厂镜像时才使用 `fastboot flash boot`。
+>
+> 在相同系统版本与安全补丁级别的槽位上，原厂 Android 与当前版 PABL-FB 之间的双向切换与回退均已支持保留 `/data` 用户数据（还原原厂 LUN4 GPT 时请确认活动槽位与目标系统一致；改动引导分区前仍建议提前备份个人数据）。
 
 > [!CAUTION]
 > **在 EDL（9008）模式下操作时，务必确认只写入当前活动槽位的 `boot_a` 或 `boot_b` 分区；误刷或误擦除 XBL、ABL、GPT 等关键引导分区，或在未备份的情况下破坏设备唯一出厂分区，可能导致设备永久变砖或不可逆损坏。**
