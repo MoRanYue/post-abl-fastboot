@@ -711,6 +711,16 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         assert b" 0x%llx\x00" not in ll_pe, (
             f"{img_path.name}: LinuxLoader still contains leading-space partition-size format b' 0x%llx'"
         )
+        userdata_part_prefix = (
+            b"userdata" + b"\x00" * 28
+            + b"partition-size:" + b"\x00" * 49
+            + b"partition-type:" + b"\x00" * 49
+        )
+        ud_off = ll_pe.find(userdata_part_prefix)
+        assert ud_off >= 0, f"{img_path.name}: LinuxLoader missing part_info[userdata] struct"
+        assert ll_pe[ud_off + 228 : ud_off + 233] == b"f2fs\x00", (
+            f"{img_path.name}: LinuxLoader part_info[userdata] type_response is not f2fs"
+        )
 
         logfs_guid_bytes = uuid.UUID("BC0330EB-3410-4951-A617-03898DBE3372").bytes_le
         assert logfs_guid_bytes in ll_pe, (

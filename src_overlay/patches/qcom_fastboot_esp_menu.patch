@@ -6121,7 +6121,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "9aae047 (2026-12-15)"
++#define PABL_FB_VERSION_STR "fda661d (2026-12-15)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -10811,6 +10811,15 @@
  #include "LinuxLoaderLib.h"
  #include "MetaFormat.h"
  #include "SparseFormat.h"
+@@ -126,7 +128,7 @@
+ 
+ STATIC struct GetVarPartitionInfo part_info[] = {
+     {"system", "partition-size:", "partition-type:", "", "ext4"},
+-    {"userdata", "partition-size:", "partition-type:", "", "ext4"},
++    {"userdata", "partition-size:", "partition-type:", "", "f2fs"},
+     {"cache", "partition-size:", "partition-type:", "", "ext4"},
+ };
+ 
 @@ -149,9 +151,22 @@
  CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
  #endif

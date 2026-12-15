@@ -181,6 +181,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 `ErasePartition()`、`GetPartitionSizeViaName()` 与稀疏镜像刷写路径已针对 `fastboot -w` 与 `fastboot erase` 修复四处上游缺陷：
 
 - 分区擦除实际清零首尾元数据：`ErasePartition()` 在执行 `EraseBlocks()` 块擦除协议后，追加写入全零数据清零目标分区头部 4 MiB 与尾部 1 MiB（包含 F2FS/ext4 超级块、备份超级块与元数据尾部）。
+- 默认上报 `userdata` 类型为 `f2fs`：`part_info` 中 `userdata` 默认 `partition-type` 与 `USERDATA_FS_TYPE` 设为 `f2fs`（与设备 `fstab.qcom` 一致），使 `fastboot -w` 在主机侧按 `f2fs`（`make_f2fs`）而非 `ext4`（`mke2fs`）处理，避免明文 `ext4` 超级块干扰系统重建 F2FS + `metadata_encryption`。
 - 修复 `partition-size:` 前导空格：`GetPartitionSizeViaName()` 输出改为无前导空格格式（`0x%llx`），使客户端 `fastboot -w` 可正常解析 `userdata` 与 `metadata` 分区容量。
 - `userdata` 擦除不因 `ResetDeviceState()` 中断：`FastbootErasePartition()` 对 `userdata` 调用 `ResetDeviceState()` 失败时仅打印警告并保持擦除流程成功完成。
 - 稀疏填零分块与单线程同步应答：`HandleChunkTypeFill()` 按最多 1 MiB 批量写盘以加速稀疏格式化；在单线程 UEFI 环境下 `FlashPartitionTarget()` 同步等待全部分块写盘完成后再回送 `OKAY`。

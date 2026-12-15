@@ -128,7 +128,7 @@ found at
 
 STATIC struct GetVarPartitionInfo part_info[] = {
     {"system", "partition-size:", "partition-type:", "", "ext4"},
-    {"userdata", "partition-size:", "partition-type:", "", "ext4"},
+    {"userdata", "partition-size:", "partition-type:", "", "f2fs"},
     {"cache", "partition-size:", "partition-type:", "", "ext4"},
 };
 
