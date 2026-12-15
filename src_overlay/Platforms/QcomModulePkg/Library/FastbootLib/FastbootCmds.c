@@ -293,6 +293,18 @@ ParseFrontPablFlashTarget (
   OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
   OUT UINT32       *TargetCount
   );
+STATIC BOOLEAN
+ParseBootRedirectTarget (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
+  OUT UINT32       *TargetCount
+  );
+STATIC BOOLEAN
+ParseRawBootTarget (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
+  OUT UINT32       *TargetCount
+  );
 
 #define NAND_PAGES_PER_BLOCK 64
 
@@ -2122,9 +2134,13 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   {
     CHAR16 TrailingTargets[2][MAX_GPT_NAME_SIZE];
     UINT32 TrailingTargetCount = 0;
+    BOOLEAN RedirectedFromBoot = FALSE;
 
     if (ParseTrailingBootFlashTarget (PartitionName, TrailingTargets,
-                                      &TrailingTargetCount)) {
+                                      &TrailingTargetCount) ||
+        (RedirectedFromBoot = ParseBootRedirectTarget (PartitionName,
+                                                       TrailingTargets,
+                                                       &TrailingTargetCount))) {
       sparse_header_t *SparseHdr = (sparse_header_t *)mFlashDataBuffer;
       meta_header_t *MetaHdr = (meta_header_t *)mFlashDataBuffer;
       UbiHeader_t *UbiHdr = (UbiHeader_t *)mFlashDataBuffer;
@@ -2136,7 +2152,9 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       if ((SparseHdr->magic == SPARSE_HEADER_MAGIC) ||
           (MetaHdr->magic == META_HEADER_MAGIC) ||
           (!AsciiStrnCmp (UbiHdr->HdrMagic, UBI_HEADER_MAGIC, 4))) {
-        FastbootFail ("kernel_boot requires raw Android boot image");
+        FastbootFail (RedirectedFromBoot
+                          ? "boot->kernel_boot requires raw Android boot image"
+                          : "kernel_boot requires raw Android boot image");
         goto out;
       }
 
@@ -2183,6 +2201,13 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
           FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
                                             : "Failed flashing trailing boot");
           goto out;
+        }
+        if (RedirectedFromBoot) {
+          AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
+                       "Redirected %s -> trailing kernel (PABL-FB kept)",
+                       TrailingTargets[Idx]);
+          FastbootInfo (FlashResultStr);
+          WaitForTransferComplete ();
         }
         AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
                      "Flashed %s @ 0x%lx (%lu B)",
@@ -2283,6 +2308,40 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
           FastbootInfo (FlashResultStr);
           WaitForTransferComplete ();
         }
+      }
+
+      RefreshTrailingBootVars ();
+      FastbootOkay ("");
+      goto out;
+    }
+
+    if (ParseRawBootTarget (PartitionName, TrailingTargets,
+                            &TrailingTargetCount)) {
+      UINT32 Idx;
+
+      for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+        Status = PartitionGetInfo (TrailingTargets[Idx], &BlockIo, &Handle);
+        if (EFI_ERROR (Status)) {
+          AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "(%s) No such partition",
+                       TrailingTargets[Idx]);
+          FastbootFail (FlashResultStr);
+          goto out;
+        }
+      }
+
+      for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+        Status = FlashPartitionTarget (TrailingTargets[Idx],
+                                       ARRAY_SIZE (TrailingTargets[Idx]),
+                                       FALSE, FALSE);
+        if (EFI_ERROR (Status)) {
+          goto out;
+        }
+        AsciiSPrint (FlashResultStr, sizeof (FlashResultStr),
+                     "Flashed raw %s (%lu B)",
+                     TrailingTargets[Idx],
+                     (UINT64)mFlashNumDataBytes);
+        FastbootInfo (FlashResultStr);
+        WaitForTransferComplete ();
       }
 
       RefreshTrailingBootVars ();
@@ -2506,6 +2565,107 @@ CmdErase (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       FastbootOkay ("");
     }
     return;
+  }
+
+  {
+    CHAR16 TrailingTargets[2][MAX_GPT_NAME_SIZE];
+    UINT32 TrailingTargetCount = 0;
+    BOOLEAN RedirectedFromBoot = FALSE;
+
+    if (ParseTrailingBootFlashTarget (PartitionName, TrailingTargets,
+                                      &TrailingTargetCount) ||
+        (RedirectedFromBoot = ParseBootRedirectTarget (PartitionName,
+                                                       TrailingTargets,
+                                                       &TrailingTargetCount))) {
+      CHAR8 ErrMsg[128] = "";
+      UINT32 Idx;
+
+      if (TrailingTargetCount == 2) {
+        for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+          ZeroMem (ErrMsg, sizeof (ErrMsg));
+          Status = CheckTrailingBootTargetSlot (TrailingTargets[Idx], ErrMsg,
+                                                sizeof (ErrMsg));
+          if (EFI_ERROR (Status)) {
+            FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
+                                              : "Invalid trailing boot slot");
+            return;
+          }
+        }
+      }
+
+      for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+        BOOLEAN HadTrailing = FALSE;
+
+        ZeroMem (ErrMsg, sizeof (ErrMsg));
+        Status = EraseTrailingBootImage (TrailingTargets[Idx], &HadTrailing,
+                                         ErrMsg, sizeof (ErrMsg));
+        if (EFI_ERROR (Status)) {
+          FastbootFail ((ErrMsg[0] != '\0') ? ErrMsg
+                                            : "Failed erasing trailing boot");
+          return;
+        }
+        (VOID)HadTrailing;
+        if (RedirectedFromBoot) {
+          AsciiSPrint (EraseResultStr, sizeof (EraseResultStr),
+                       "Redirected erase %s -> trailing (PABL-FB kept)",
+                       TrailingTargets[Idx]);
+          FastbootInfo (EraseResultStr);
+          WaitForTransferComplete ();
+        }
+        AsciiSPrint (EraseResultStr, sizeof (EraseResultStr),
+                     "Erased trailing kernel on %s",
+                     TrailingTargets[Idx]);
+        FastbootInfo (EraseResultStr);
+        WaitForTransferComplete ();
+      }
+
+      RefreshTrailingBootVars ();
+      FastbootOkay ("");
+      return;
+    }
+
+    if (ParseFrontPablFlashTarget (PartitionName, TrailingTargets,
+                                    &TrailingTargetCount)) {
+      FastbootFail ("Refusing to erase pabl_fb; use 'erase raw_boot'");
+      return;
+    }
+
+    if (ParseRawBootTarget (PartitionName, TrailingTargets,
+                            &TrailingTargetCount)) {
+      EFI_BLOCK_IO_PROTOCOL *BlockIo = NULL;
+      EFI_HANDLE *Handle = NULL;
+      UINT32 Idx;
+
+      for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+        Status = PartitionGetInfo (TrailingTargets[Idx], &BlockIo, &Handle);
+        if (EFI_ERROR (Status)) {
+          AsciiSPrint (EraseResultStr, MAX_RSP_SIZE, "(%s) No such partition",
+                       TrailingTargets[Idx]);
+          FastbootFail (EraseResultStr);
+          return;
+        }
+      }
+
+      for (Idx = 0; Idx < TrailingTargetCount; Idx++) {
+        Status = FastbootErasePartition (TrailingTargets[Idx]);
+        if (EFI_ERROR (Status)) {
+          FastbootFail ("Check device console.");
+          DEBUG ((EFI_D_ERROR, "Couldn't erase image:  %r\n", Status));
+          return;
+        }
+        if (MultiSlotBoot && (StrLen (TrailingTargets[Idx]) > 4)) {
+          FastbootUpdateAttr (TrailingTargets[Idx] + 4);
+        }
+        AsciiSPrint (EraseResultStr, sizeof (EraseResultStr),
+                     "Erased raw %s", TrailingTargets[Idx]);
+        FastbootInfo (EraseResultStr);
+        WaitForTransferComplete ();
+      }
+
+      RefreshTrailingBootVars ();
+      FastbootOkay ("");
+      return;
+    }
   }
 
   /* In A/B to have backward compatibility user can still give fastboot flash
@@ -2978,6 +3138,28 @@ ParseFrontPablFlashTarget (
   )
 {
   return ParseBootVirtualFlashTarget (PartName, L"pabl_fb", TargetParts,
+                                      TargetCount);
+}
+
+STATIC BOOLEAN
+ParseBootRedirectTarget (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
+  OUT UINT32       *TargetCount
+  )
+{
+  return ParseBootVirtualFlashTarget (PartName, L"boot", TargetParts,
+                                      TargetCount);
+}
+
+STATIC BOOLEAN
+ParseRawBootTarget (
+  IN  CONST CHAR16 *PartName,
+  OUT CHAR16       TargetParts[2][MAX_GPT_NAME_SIZE],
+  OUT UINT32       *TargetCount
+  )
+{
+  return ParseBootVirtualFlashTarget (PartName, L"raw_boot", TargetParts,
                                       TargetCount);
 }
 
@@ -3591,6 +3773,22 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
         return;
       }
     }
+    if ((AsciiStrCmp (PartToken, "raw_boot") == 0) ||
+        (AsciiStrCmp (PartToken, "raw_boot_a") == 0) ||
+        (AsciiStrCmp (PartToken, "raw_boot_b") == 0)) {
+      CONST CHAR16 *Suffix = NULL;
+      if (AsciiStrCmp (PartToken, "raw_boot_a") == 0) {
+        Suffix = L"_a";
+      } else if (AsciiStrCmp (PartToken, "raw_boot_b") == 0) {
+        Suffix = L"_b";
+      }
+      if (!EFI_ERROR (ResolveBootPartitionForSlot (Suffix, PartNameUniStr,
+                                                   ARRAY_SIZE (PartNameUniStr))) &&
+          !EFI_ERROR (GetPartitionSizeViaName (PartNameUniStr, DynSizeResp))) {
+        FastbootOkay (DynSizeResp);
+        return;
+      }
+    }
     if ((PartToken[0] != '\0') &&
         (AsciiStrLen (PartToken) < ARRAY_SIZE (PartNameUniStr))) {
       AsciiStrToUnicodeStrS (PartToken, PartNameUniStr,
@@ -3825,6 +4023,18 @@ CmdFetch (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 
   AsciiStrToUnicodeStrS (PartStr, PartitionName, ARRAY_SIZE (PartitionName));
+
+  if (StrCmp (PartitionName, L"raw_boot") == 0) {
+    if (EFI_ERROR (ResolveBootPartitionForSlot (NULL, PartitionName,
+                                                ARRAY_SIZE (PartitionName)))) {
+      FastbootFail ("Partition not found");
+      return;
+    }
+  } else if (StrCmp (PartitionName, L"raw_boot_a") == 0) {
+    StrCpyS (PartitionName, ARRAY_SIZE (PartitionName), L"boot_a");
+  } else if (StrCmp (PartitionName, L"raw_boot_b") == 0) {
+    StrCpyS (PartitionName, ARRAY_SIZE (PartitionName), L"boot_b");
+  }
 
   Status = PartitionGetInfo (PartitionName, &BlockIo, &Handle);
   if (EFI_ERROR (Status) && PartitionHasMultiSlot ((CONST CHAR16 *)L"boot")) {
@@ -5588,11 +5798,16 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
     FastbootPublishVar ("has-slot:pabl_fb", "yes");
     FastbootPublishVar ("partition-type:pabl_fb_a", "raw");
     FastbootPublishVar ("partition-type:pabl_fb_b", "raw");
+    FastbootPublishVar ("has-slot:raw_boot", "yes");
+    FastbootPublishVar ("partition-type:raw_boot_a", "raw");
+    FastbootPublishVar ("partition-type:raw_boot_b", "raw");
   } else {
     FastbootPublishVar ("has-slot:kernel_boot", "no");
     FastbootPublishVar ("partition-type:kernel_boot", "raw");
     FastbootPublishVar ("has-slot:pabl_fb", "no");
     FastbootPublishVar ("partition-type:pabl_fb", "raw");
+    FastbootPublishVar ("has-slot:raw_boot", "no");
+    FastbootPublishVar ("partition-type:raw_boot", "raw");
   }
   FastbootPublishVar ("is-userspace", "no");
 

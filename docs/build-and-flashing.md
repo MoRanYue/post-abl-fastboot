@@ -64,7 +64,7 @@ python scripts/verify_rebuilt_images.py
 >
 > 本设备原厂 Bootloader 不支持 `fastboot boot` 临时引导命令，且在常规 Fastboot 模式下屏蔽了 `fastboot flash` 写入。因此必须通过 `fastbootd` 或 EDL 刷入 `output/uefi_tb522_nosb_v4.img`。
 >
-> 若已启用尾随内核共存布局并希望在不覆盖内核的情况下更新 Post-ABL Fastboot，请使用 `fastboot flash pabl_fb`；仅当需要整分区覆盖或恢复原厂镜像时才使用 `fastboot flash boot`。
+> 若已启用尾随内核共存布局并希望在不覆盖内核的情况下更新 Post-ABL Fastboot，请使用 `fastboot flash pabl_fb`；在 PABL-FB 内 `fastboot flash boot` 与 `fastboot erase boot` 会自动保护前段固件并重定向至尾随内核区，如需整分区覆盖或恢复完整原厂镜像，请使用 `fastboot flash raw_boot`。
 >
 > 在相同系统版本与安全补丁级别的槽位上，原厂 Android 与当前版 PABL-FB 之间的双向切换与回退均已支持保留 `/data` 用户数据（还原原厂 LUN4 GPT 时请确认活动槽位与目标系统一致；改动引导分区前仍建议提前备份个人数据）。
 
@@ -90,10 +90,10 @@ fastboot flash boot output/uefi_tb522_nosb_v4.img
 fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img
 ```
 
-如需覆盖整个 `boot` 分区（例如彻底还原原厂完整 `boot.img`）：
+如需覆盖整个 `boot` 分区（例如彻底还原原厂完整 `boot.img` 或覆盖未安装 PABL-FB 的槽位）：
 
 ```powershell
-fastboot flash boot <stock_boot.img>
+fastboot flash raw_boot <stock_boot.img>
 ```
 
 ## 4. GitHub Actions 自动构建与 Draft Release

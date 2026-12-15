@@ -848,12 +848,22 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"partition-type:kernel_boot_a\x00",
             b"has-slot:pabl_fb\x00",
             b"partition-type:pabl_fb_a\x00",
+            b"has-slot:raw_boot\x00",
+            b"partition-type:raw_boot_a\x00",
             b"Trailing non-zero data at 0x%lx after payload (0x%lx)\x00",
             b"TrailingBoot meta CRC mismatch",
             b"Flashed %s @ 0x%lx (%lu B)",
             b"Kept compact AVB meta (%lu B) for KeyMint",
             b"Flashed PABL-FB to %s (%lu B)",
             b"Trailing kernel preserved (%lu B)",
+            b"UEFI/PABL-FB image detected; use 'flash pabl_fb'",
+            b"Redirected %s -> trailing kernel (PABL-FB kept)",
+            b"Redirected erase %s -> trailing (PABL-FB kept)",
+            b"Erased trailing kernel on %s",
+            b"Refusing to erase pabl_fb; use 'erase raw_boot'",
+            b"Flashed raw %s (%lu B)",
+            b"Erased raw %s",
+            b"%s lacks PABL-FB; flash pabl_fb or raw_boot",
             b"oem boot-recovery",
             b"detected Recovery boot from StockABL handoff",
             b"boot-linux-exit",
@@ -878,7 +888,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             assert s not in ll_pe, (
                 f"{img_path.name}: LinuxLoader unexpectedly contains deduplicated flush tag {s!r}"
             )
-        for u16_s in ["kernel_boot", "pabl_fb", "_ab", "vbmeta_a"]:
+        for u16_s in ["kernel_boot", "pabl_fb", "raw_boot", "_ab", "vbmeta_a"]:
             assert u16_s.encode("utf-16le") in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing UTF-16LE trailing target {u16_s!r}"
             )

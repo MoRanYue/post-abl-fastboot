@@ -153,6 +153,14 @@ ReadTrailingBootMeta (
   );
 
 EFI_STATUS
+EraseTrailingBootImage (
+  IN  CONST CHAR16 *BootPartitionName,
+  OUT BOOLEAN      *OutHadTrailing OPTIONAL,
+  OUT CHAR8        *ErrMsg OPTIONAL,
+  IN  UINTN        ErrMsgSize
+  );
+
+EFI_STATUS
 LoadTrailingBootImage (
   IN  CONST CHAR16            *BootPartitionName,
   OUT VOID                    **OutImageBuffer,

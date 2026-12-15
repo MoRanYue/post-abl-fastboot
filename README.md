@@ -54,7 +54,7 @@
 >
 > 本设备原厂 Bootloader 不支持 `fastboot boot` 临时引导命令，且在常规 Fastboot 模式下屏蔽了 `fastboot flash` 写入。因此必须通过 `fastbootd` 或 EDL 刷入 `output/uefi_tb522_nosb_v4.img`。
 >
-> 如果你已经刷入过本软件且希望保留尾随的 Android 内核，请在本 Fastboot 内使用 `fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img`；如需覆盖整分区或恢复原厂镜像，请使用 `fastboot flash boot`。
+> 如果你已经刷入过本软件且希望保留尾随的 Android 内核，请在本 Fastboot 内使用 `fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img`；在本 Fastboot 内 `fastboot flash boot` 与 `fastboot erase boot` 会自动保护前段 PABL-FB 并重定向到尾随内核区，如需覆盖整分区或恢复原厂镜像，请使用 `fastboot flash raw_boot`。
 
 方式一：通过 `fastbootd` 刷入
 
@@ -75,17 +75,17 @@ fastboot flash boot output/uefi_tb522_nosb_v4.img
 fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img
 ```
 
-2. 刷入尾随 Android / Linux 内核（支持 `_a` / `_b` / `_ab` 后缀）：
+2. 刷入尾随 Android / Linux 内核（支持 `_a` / `_b` / `_ab` 后缀；在本 Fastboot 内 `boot` 会自动重定向至 `kernel_boot` 尾随区以免误覆盖 PABL-FB）：
 
 ```powershell
 fastboot flash kernel_boot <boot.img>
 fastboot oem boot-android
 ```
 
-3. 恢复原厂内核状态（覆盖整个 `boot` 分区并移除 PABL-FB；在还原完整原厂签名镜像前切勿回锁 Bootloader）：
+3. 恢复原厂内核状态（使用 `raw_boot` 覆盖整个 `boot` 分区并移除 PABL-FB；在还原完整原厂签名镜像前切勿回锁 Bootloader）：
 
 ```powershell
-fastboot flash boot <stock_boot.img>
+fastboot flash raw_boot <stock_boot.img>
 ```
 
 更多刷入方式与安全注意事项请查阅 [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)。

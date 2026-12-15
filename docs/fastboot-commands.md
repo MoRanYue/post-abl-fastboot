@@ -133,9 +133,9 @@ fastboot oem record-early-klog     # 查询当前状态（返回 record-early-kl
 fastboot getvar record-early-klog  # 返回 no / yes
 ```
 
-## `fastboot flash kernel_boot[_a|_b|_ab]`、`pabl_fb[_a|_b|_ab]` 与 `oem boot-android`（持久化尾随内核与前段固件就地更新）
+## `fastboot flash` / `erase` `boot` 保护、`kernel_boot`、`pabl_fb` 与 `raw_boot`
 
-用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入并持久化引导 Android / Linux `boot.img`，或仅更新前段 `[0x000000, 0x7FF000)` 的 Post-ABL Fastboot（`pabl_fb`）而完整保留尾随内核与 `0x7FF000` 元数据块。常规 `fastboot flash boot[_a|_b|_ab]` 仍整分区刷写（用于还原原厂整分区镜像）。`boot` 与虚拟目标均不受设备锁态限制，默认直接允许刷写。
+用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入、擦除并持久化引导 Android / Linux `boot.img`，或仅更新前段 `[0x000000, 0x7FF000)` 的 Post-ABL Fastboot（`pabl_fb`）而完整保留尾随内核与 `0x7FF000` 元数据块。为防止用户按肌肉记忆执行 `fastboot flash boot` 或 `fastboot erase boot` 意外覆盖前段 PABL-FB，在本 Fastboot 内 `boot[_a|_b|_ab]` 的写入与擦除操作固定重定向至尾随内核区，完整物理 `boot` 写入与擦除则通过 `raw_boot[_a|_b|_ab]` 显式触发（`boot` 与全部虚拟目标均不受设备锁态限制）：
 
 ```powershell
 fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img   # 仅更新当前槽位前段 PABL-FB，保留尾随内核
@@ -143,19 +143,30 @@ fastboot flash pabl_fb_a output/uefi_tb522_nosb_v4.img # 指定更新 boot_a 前
 fastboot flash pabl_fb_b output/uefi_tb522_nosb_v4.img # 指定更新 boot_b 前段 PABL-FB
 fastboot flash pabl_fb_ab output/uefi_tb522_nosb_v4.img# 同时校验并更新 boot_a / boot_b 前段 PABL-FB
 fastboot getvar partition-size:pabl_fb                 # 返回前段可写容量上限 0x7ff000
+fastboot flash boot boot.img                           # 自动重定向至 kernel_boot 尾随区（保留前段 PABL-FB）
 fastboot flash kernel_boot boot.img                    # 刷写至当前活动槽位 boot_<slot> 尾随区
 fastboot flash kernel_boot_a boot.img                  # 指定刷写至 boot_a 尾随区
 fastboot flash kernel_boot_b boot.img                  # 指定刷写至 boot_b 尾随区
 fastboot flash kernel_boot_ab boot.img                 # 同时校验并刷写至 boot_a 与 boot_b 尾随区
+fastboot erase boot                                    # 自动重定向为清除当前槽位尾随区，保留前段 PABL-FB
+fastboot erase kernel_boot[_a|_b|_ab]                  # 清除对应槽位 0x7FF000 元数据与尾随区，保留前段 PABL-FB
+fastboot flash raw_boot <stock_boot.img>               # 整分区刷写物理 boot_<slot>（支持 _a/_b/_ab，用于恢复原厂）
+fastboot erase raw_boot[_a|_b|_ab]                     # 擦除完整物理 boot 分区
+fastboot fetch raw_boot[_a|_b] out.img                 # 导出物理 boot_<slot>（与 fetch boot[_a|_b] 一致）
+fastboot getvar partition-size:raw_boot                # 返回物理 boot_<slot> 分区完整容量
 fastboot oem boot-android                              # 立即从当前活动槽位尾随区加载并启动内核
 fastboot oem boot-recovery                             # 立即从当前活动槽位尾随区引导进入 Recovery
 fastboot getvar trailing-boot                          # 查询当前槽位尾随内核状态与有效字节数
 fastboot getvar primary-boot-os                        # 查询持久化默认启动目标（fastboot / esp / android）
 ```
 
-刷写时的前置校验与性能说明：
+刷写与保护边界说明：
 
-- 仅接受未稀疏化的原始 Android Boot Image（v0–v4），拒绝 sparse / meta / UBI 格式镜像。
+- `boot[_a|_b|_ab]` 重定向与显式提示：在 `fastboot flash boot[_a|_b|_ab]` 与 `fastboot erase boot[_a|_b|_ab]` 时，固件分别重定向到尾随内核刷写与尾随区擦除路径，并输出 `INFO Redirected boot_<slot> -> trailing kernel (PABL-FB kept)` 或 `INFO Redirected erase boot_<slot> -> trailing (PABL-FB kept)`；若目标槽位尚未安装 PABL-FB（如仅单槽已刷入 PABL-FB 的备用槽位），则会报错拒绝并提示使用 `pabl_fb` 或 `raw_boot`。
+- 防止误将 PABL-FB 刷入尾随区：`ValidateAndPlanTrailingBootImage()` 会探测内嵌或 gzip 压缩负载中的 UEFI FV（`_FVH` + `FFS2`/`FFS3` GUID）特征，若检测到正在向 `boot` 或 `kernel_boot` 刷入 UEFI/PABL-FB 镜像，直接拒绝并返回 `FAIL UEFI/PABL-FB image detected; use 'flash pabl_fb'`。
+- `erase pabl_fb` 保护：`fastboot erase pabl_fb[_a|_b|_ab]` 会被拒绝（返回 `FAIL Refusing to erase pabl_fb; use 'erase raw_boot'`），防止误擦除前段固件。
+- `fetch boot[_a|_b]` 物理语义不变：`fastboot fetch boot` / `boot_a` / `boot_b` 始终导出完整物理 GPT 分区镜像；`fetch raw_boot[_a|_b]` 作为别名与其行为一致。
+- 仅接受未稀疏化的原始 Android Boot Image（v0–v4），拒绝 sparse / meta / UBI 格式镜像（`raw_boot` 除外，其沿用标准整分区刷写路径）。
 - `pabl_fb` 前段严格限制：`ValidateAndPlanFrontPablImage()` 校验有效负载及扇区对齐后尺寸不得超过 `0x7FF000`（保留 `0x7FF000` 元数据块与 `0x800000..` 尾随区不写入），尾部若有多余字节必须全为 `0x00`；多槽位写完后会同步刷新对应槽位 `boot` GPT 启动属性与重试计数，并通过 `INFO Flashed PABL-FB to <slot> (<bytes> B)` 及 `INFO Trailing kernel preserved (<bytes> B)`（当检测到尾随内核保留完整时）回报结果。
 - 严格校验负载边界与尾部填充：若文件大小超出 `PurePayloadEnd`，会优先检测末尾 64 字节 `AVBf` footer 并以 64 字节展开扫描全零填充，确保单遍扫描；发现其他非零字节立即报错拒绝。
 - 紧凑型 AVB 元数据保留与硬件 CRC32：对带有 `AVB0` VBMeta 与 `AVBf` footer 的原厂或 Magisk 修补镜像，自动剥离中间数十 MiB 零填充并将约 2.4 KiB 的 `AVB0` VBMeta 与重写偏移后的 `AVBf` 紧凑拼接在 `PurePayloadEnd` 之后（利用 ARMv8 硬件 `crc32x` 指令加速计算有效负载 CRC32，刷写完毕后分条输出不超过 60 字节的 `INFO Flashed <slot> @ 0x... (<bytes> B)` 与 `INFO Kept compact AVB meta (<bytes> B) for KeyMint` 提示，避免 USB Fastboot 64 字节包截断），确保 `ProvisionKeyMintForNoAvb()` 能提供与 `/data` 加密一致的公钥与 VBH；同时清零物理 `boot` 分区末尾扇区以不干扰原厂启动布局。
@@ -185,7 +196,10 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot flash partition-erase:<LUN> <gpt>` | 先擦除整个指定 UFS LUN 再写入主/备 GPT（会清空该 LUN 全部分区数据） |
 | `fastboot -w` / `fastboot erase userdata` | 擦除并清零 `userdata` / `metadata` 首尾超级块与尾部，触发重建用户数据加密与文件系统 |
 | `fastboot flash pabl_fb[_a\|_b\|_ab] <uefi.img>` | 仅更新对应 `boot` 槽位前段 `[0x000000, 0x7FF000)` 中的 Post-ABL Fastboot，完整保留 `0x7FF000` 元数据块与尾随 Android/Linux 内核 |
-| `fastboot flash kernel_boot[_a\|_b\|_ab] <boot.img>` | 严格校验负载与尾部填充（自动剥离零填充并保留紧凑 AVB 元数据供 KeyMint 对齐）后将内核镜像持久化写入对应 `boot` 槽位尾随区 |
+| `fastboot flash kernel_boot[_a\|_b\|_ab] <boot.img>` | 严格校验负载与尾部填充（自动剥离零填充并保留紧凑 AVB 元数据供 KeyMint 对齐）后将内核镜像持久化写入对应 `boot` 槽位尾随区（`fastboot flash boot[_a\|_b\|_ab]` 固定重定向至此路径） |
+| `fastboot erase kernel_boot[_a\|_b\|_ab]` | 先清零并刷新 `0x7FF000` 元数据块，再清零 `0x800000..` 尾随区并保留前段 PABL-FB（`fastboot erase boot[_a\|_b\|_ab]` 固定重定向至此路径） |
+| `fastboot flash raw_boot[_a\|_b\|_ab] <boot.img>` | 绕过尾随内核重定向，直接整分区写入物理 `boot` 分区（用于还原完整原厂镜像或覆写尚未安装 PABL-FB 的槽位） |
+| `fastboot erase raw_boot[_a\|_b\|_ab]` | 直接擦除完整物理 `boot` 分区 |
 | `fastboot oem boot-android` | 校验并从当前活动槽位的尾随区加载引导 Android / Linux 内核 |
 | `fastboot oem boot-recovery` | 校验并从当前活动槽位的尾随区以 Recovery 模式加载引导内核与 `recovery` ramdisk |
 | `fastboot oem allow-rpmb-operations <0\|1>` | 当次启动易失性 RPMB 写操作开关，门控 `oem clearindex`、`oem toggle-region`、`flash avb_custom_key` 与 `erase avb_custom_key` |

@@ -14,12 +14,186 @@
 #include <Library/UefiBootServicesTableLib.h>
 
 #include "BootImage.h"
+#include "zlib/zlib.h"
 
 #define TRAILING_BOOT_IO_CHUNK_SIZE  (4U * 1024U * 1024U)
 #define AVB_FOOTER_SIZE              64U
 #define AVB_FOOTER_MAGIC             "AVBf"
 #define AVB_VBMETA_MAGIC             "AVB0"
 #define AVB_GKI_MAX_EXTRA_SIZE       0x10000ULL
+#define UEFI_SHIM_PROBE_BYTES        512U
+#define UEFI_GZIP_PROBE_IN_LIMIT     65536ULL
+
+STATIC voidpf
+TrailingBootZlibAlloc (
+  IN voidpf Opaque,
+  IN uInt   Items,
+  IN uInt   Size
+  )
+{
+  UINTN TotalBytes;
+
+  (VOID)Opaque;
+  if ((Items == 0) || (Size == 0)) {
+    return Z_NULL;
+  }
+  if ((UINTN)Items > (MAX_UINTN / (UINTN)Size)) {
+    return Z_NULL;
+  }
+  TotalBytes = (UINTN)Items * (UINTN)Size;
+  return (voidpf)AllocateZeroPool (TotalBytes);
+}
+
+STATIC void
+TrailingBootZlibFree (
+  IN voidpf Opaque,
+  IN voidpf Addr
+  )
+{
+  (VOID)Opaque;
+  if (Addr != Z_NULL) {
+    FreePool (Addr);
+  }
+}
+
+STATIC BOOLEAN
+IsUefiBootShimImage (
+  IN CONST UINT8 *Data,
+  IN UINT64      Size,
+  IN UINT64      PurePayloadEnd,
+  IN UINT32      HeaderVersion
+  )
+{
+  STATIC CONST UINT8 Ffs2Guid[16] = {
+    0x78, 0xE5, 0x8C, 0x8C, 0x3D, 0x8A, 0x1C, 0x4F,
+    0x99, 0x35, 0x89, 0x61, 0x85, 0xC3, 0x2D, 0xD3
+  };
+  STATIC CONST UINT8 Ffs3Guid[16] = {
+    0x7A, 0xC0, 0x73, 0x54, 0xCB, 0x3D, 0xCA, 0x4D,
+    0xBD, 0x6F, 0x1E, 0x96, 0x89, 0xE7, 0x34, 0x9A
+  };
+  UINT64      KernelOff = 0;
+  UINT64      KernelSize = 0;
+  CONST UINT8 *KernelData;
+  UINT8       ProbeBuf[UEFI_SHIM_PROBE_BYTES];
+  UINTN       ProbeLen = 0;
+  UINTN       FvBase;
+
+  if ((Data == NULL) || (PurePayloadEnd > PABL_BOOT_META_OFFSET)) {
+    return FALSE;
+  }
+
+  if (HeaderVersion <= BOOT_HEADER_VERSION_TWO) {
+    CONST boot_img_hdr *Hdr0 = (CONST boot_img_hdr *)Data;
+    KernelOff = Hdr0->page_size;
+    KernelSize = Hdr0->kernel_size;
+  } else if (HeaderVersion <= BOOT_HEADER_VERSION_FOUR) {
+    CONST boot_img_hdr_v3 *Hdr3 = (CONST boot_img_hdr_v3 *)Data;
+    KernelOff = BOOT_IMG_MAX_PAGE_SIZE;
+    KernelSize = Hdr3->kernel_size;
+  } else {
+    return FALSE;
+  }
+
+  if ((KernelSize < 0x48ULL) || (KernelOff > Size) ||
+      (KernelSize > (Size - KernelOff))) {
+    return FALSE;
+  }
+
+  KernelData = Data + KernelOff;
+  ZeroMem (ProbeBuf, sizeof (ProbeBuf));
+
+  if ((KernelSize > 10ULL) && (KernelData[0] == 0x1FU) &&
+      (KernelData[1] == 0x8BU) && (KernelData[2] == 0x08U)) {
+    UINT8    Flags = KernelData[3];
+    UINT64   Pos = 10ULL;
+    z_stream Stream;
+    int      ZRet;
+    UINT64   Rem;
+
+    if ((Flags & 0x04U) != 0) {
+      UINT16 XLen;
+      if ((Pos + 2ULL) > KernelSize) {
+        return FALSE;
+      }
+      XLen = (UINT16)KernelData[Pos] | ((UINT16)KernelData[Pos + 1ULL] << 8);
+      Pos += 2ULL;
+      if ((UINT64)XLen > (KernelSize - Pos)) {
+        return FALSE;
+      }
+      Pos += XLen;
+    }
+
+    if ((Flags & 0x08U) != 0) {
+      while ((Pos < KernelSize) && (KernelData[Pos] != 0)) {
+        Pos++;
+      }
+      if (Pos >= KernelSize) {
+        return FALSE;
+      }
+      Pos++;
+    }
+
+    if ((Flags & 0x10U) != 0) {
+      while ((Pos < KernelSize) && (KernelData[Pos] != 0)) {
+        Pos++;
+      }
+      if (Pos >= KernelSize) {
+        return FALSE;
+      }
+      Pos++;
+    }
+
+    if ((Flags & 0x02U) != 0) {
+      if ((Pos + 2ULL) > KernelSize) {
+        return FALSE;
+      }
+      Pos += 2ULL;
+    }
+
+    if (Pos >= KernelSize) {
+      return FALSE;
+    }
+
+    Rem = KernelSize - Pos;
+    ZeroMem (&Stream, sizeof (Stream));
+    Stream.zalloc = TrailingBootZlibAlloc;
+    Stream.zfree = TrailingBootZlibFree;
+    Stream.opaque = Z_NULL;
+    Stream.next_in = (Bytef *)(UINTN)(KernelData + Pos);
+    Stream.avail_in = (uInt)((Rem > UEFI_GZIP_PROBE_IN_LIMIT)
+                                 ? UEFI_GZIP_PROBE_IN_LIMIT
+                                 : Rem);
+    Stream.next_out = (Bytef *)ProbeBuf;
+    Stream.avail_out = (uInt)sizeof (ProbeBuf);
+
+    ZRet = inflateInit2 (&Stream, -MAX_WBITS);
+    if (ZRet != Z_OK) {
+      return FALSE;
+    }
+
+    ZRet = inflate (&Stream, Z_NO_FLUSH);
+    if ((ZRet == Z_OK) || (ZRet == Z_STREAM_END)) {
+      ProbeLen = (UINTN)Stream.total_out;
+    }
+    inflateEnd (&Stream);
+  } else {
+    ProbeLen = (UINTN)((KernelSize < sizeof (ProbeBuf)) ? KernelSize
+                                                        : sizeof (ProbeBuf));
+    CopyMem (ProbeBuf, KernelData, ProbeLen);
+  }
+
+  for (FvBase = 0; (FvBase + 0x38U) <= ProbeLen; FvBase += 4U) {
+    if ((CompareMem (ProbeBuf + FvBase + 0x28U, "_FVH", 4) == 0) &&
+        (ProbeBuf[FvBase + 0x37U] == 0x02U) &&
+        ((CompareMem (ProbeBuf + FvBase + 0x10U, Ffs2Guid, sizeof (Ffs2Guid)) == 0) ||
+         (CompareMem (ProbeBuf + FvBase + 0x10U, Ffs3Guid, sizeof (Ffs3Guid)) == 0))) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
 
 STATIC VOID
 SetErrMsg (
@@ -546,7 +720,7 @@ VerifyFrontSlotHostsPabl (
   if (CompareMem (HdrBuf, BOOT_MAGIC, BOOT_MAGIC_SIZE) != 0) {
     FreePool (HdrBuf);
     SetErrMsg (ErrMsg, ErrMsgSize,
-               "%s does not host Post-ABL Fastboot at offset 0",
+               "%s has no PABL-FB; flash pabl_fb or raw_boot",
                BootPartitionName);
     return EFI_COMPROMISED_DATA;
   }
@@ -613,8 +787,8 @@ VerifyFrontSlotHostsPabl (
 
   if (FrontPayloadEnd > PABL_BOOT_META_OFFSET) {
     SetErrMsg (ErrMsg, ErrMsgSize,
-               "%s front image (0x%lx B) exceeds 8 MiB slot; flash PABL-FB first",
-               BootPartitionName, FrontPayloadEnd);
+               "%s lacks PABL-FB; flash pabl_fb or raw_boot",
+               BootPartitionName);
     return EFI_VOLUME_FULL;
   }
 
@@ -683,6 +857,12 @@ ValidateAndPlanTrailingBootImage (
                                          &HeaderVersion, ErrMsg, ErrMsgSize);
   if (EFI_ERROR (Status)) {
     return Status;
+  }
+
+  if (IsUefiBootShimImage (Data, ImageSize, PurePayloadEnd, HeaderVersion)) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "UEFI/PABL-FB image detected; use 'flash pabl_fb'");
+    return EFI_UNSUPPORTED;
   }
 
   OutPlan->PurePayloadEnd = PurePayloadEnd;
@@ -1191,6 +1371,146 @@ ReadTrailingBootMeta (
 }
 
 EFI_STATUS
+EraseTrailingBootImage (
+  IN  CONST CHAR16 *BootPartitionName,
+  OUT BOOLEAN      *OutHadTrailing OPTIONAL,
+  OUT CHAR8        *ErrMsg OPTIONAL,
+  IN  UINTN        ErrMsgSize
+  )
+{
+  EFI_STATUS              Status;
+  EFI_BLOCK_IO_PROTOCOL   *BlkIo = NULL;
+  UINT32                  BlockSize;
+  UINT64                  PartitionSize;
+  UINT64                  MetaRegionSize;
+  UINT64                  TrailingSize;
+  UINT8                   *ZeroBuf = NULL;
+  UINTN                   ZeroBufSize = 0;
+  UINT64                  CurOffset;
+  UINT64                  Remaining;
+  PABL_TRAILING_BOOT_META ExistingMeta;
+  UINT64                  T0;
+  UINT64                  TEnd;
+
+  if (OutHadTrailing != NULL) {
+    *OutHadTrailing = FALSE;
+  }
+
+  if (BootPartitionName == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = LocateGptPartitionBlkIo (BootPartitionName, &BlkIo);
+  if (EFI_ERROR (Status)) {
+    SetErrMsg (ErrMsg, ErrMsgSize, "Partition %s not found (%r)",
+               BootPartitionName, Status);
+    return Status;
+  }
+
+  Status = VerifyFrontSlotHostsPabl (BlkIo, BootPartitionName, ErrMsg, ErrMsgSize);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if (!EFI_ERROR (ReadTrailingBootMeta (BootPartitionName, &ExistingMeta))) {
+    if (OutHadTrailing != NULL) {
+      *OutHadTrailing = TRUE;
+    }
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  PartitionSize = GetPartitionSize (BlkIo);
+  MetaRegionSize = PABL_BOOT_PAYLOAD_OFFSET - PABL_BOOT_META_OFFSET;
+  TrailingSize = ((PartitionSize - PABL_BOOT_PAYLOAD_OFFSET) / BlockSize) *
+                 BlockSize;
+
+  T0 = GetTimerCountms ();
+
+  /* Clear and flush the metadata block first so power loss never leaves stale metadata. */
+  ZeroBuf = AllocateZeroPool ((UINTN)MetaRegionSize);
+  if (ZeroBuf == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+  Status = WriteBlocksInChunks (BlkIo, PABL_BOOT_META_OFFSET, ZeroBuf,
+                                MetaRegionSize);
+  FreePool (ZeroBuf);
+  ZeroBuf = NULL;
+  if (EFI_ERROR (Status)) {
+    SetErrMsg (ErrMsg, ErrMsgSize, "Clear trailing meta failed on %s: %r",
+               BootPartitionName, Status);
+    return Status;
+  }
+
+  if (BlkIo->FlushBlocks != NULL) {
+    Status = BlkIo->FlushBlocks (BlkIo);
+    if (EFI_ERROR (Status)) {
+      SetErrMsg (ErrMsg, ErrMsgSize, "Flush meta clear failed on %s: %r",
+                 BootPartitionName, Status);
+      return Status;
+    }
+  }
+
+  if (TrailingSize > 0) {
+    UINTN CandidateSizes[3];
+    UINTN Idx;
+
+    CandidateSizes[0] = TRAILING_BOOT_IO_CHUNK_SIZE;
+    CandidateSizes[1] = 1U * 1024U * 1024U;
+    CandidateSizes[2] = BlockSize;
+
+    for (Idx = 0; Idx < ARRAY_SIZE (CandidateSizes); Idx++) {
+      UINTN TrySize = CandidateSizes[Idx];
+      if ((UINT64)TrySize > TrailingSize) {
+        TrySize = (UINTN)TrailingSize;
+      }
+      TrySize = (TrySize / BlockSize) * BlockSize;
+      if (TrySize == 0) {
+        TrySize = BlockSize;
+      }
+      ZeroBuf = AllocateZeroPool (TrySize);
+      if (ZeroBuf != NULL) {
+        ZeroBufSize = TrySize;
+        break;
+      }
+    }
+
+    if (ZeroBuf == NULL) {
+      return EFI_OUT_OF_RESOURCES;
+    }
+
+    CurOffset = PABL_BOOT_PAYLOAD_OFFSET;
+    Remaining = TrailingSize;
+    while (Remaining > 0) {
+      UINT64 Step = (Remaining > ZeroBufSize) ? ZeroBufSize : Remaining;
+      Status = WriteBlocksInChunks (BlkIo, CurOffset, ZeroBuf, Step);
+      if (EFI_ERROR (Status)) {
+        FreePool (ZeroBuf);
+        SetErrMsg (ErrMsg, ErrMsgSize, "Clear trailing region failed on %s: %r",
+                   BootPartitionName, Status);
+        return Status;
+      }
+      CurOffset += Step;
+      Remaining -= Step;
+    }
+    FreePool (ZeroBuf);
+  }
+
+  if (BlkIo->FlushBlocks != NULL) {
+    Status = BlkIo->FlushBlocks (BlkIo);
+    if (EFI_ERROR (Status)) {
+      SetErrMsg (ErrMsg, ErrMsgSize, "Flush trailing erase failed on %s: %r",
+                 BootPartitionName, Status);
+      return Status;
+    }
+  }
+
+  TEnd = GetTimerCountms ();
+  DEBUG ((EFI_D_WARN, "TrailingBoot erase %s: bytes=%lu time=%llums\n",
+          BootPartitionName, TrailingSize, (UINT64)(TEnd - T0)));
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
 LoadTrailingBootImage (
   IN  CONST CHAR16            *BootPartitionName,
   OUT VOID                    **OutImageBuffer,
@@ -1330,6 +1650,12 @@ ValidateAndPlanFrontPablImage (
                                          &HeaderVersion, ErrMsg, ErrMsgSize);
   if (EFI_ERROR (Status)) {
     return Status;
+  }
+
+  if (IsUefiBootShimImage (Data, ImageSize, PurePayloadEnd, HeaderVersion)) {
+    SetErrMsg (ErrMsg, ErrMsgSize,
+               "UEFI/PABL-FB image detected; use 'flash pabl_fb'");
+    return EFI_UNSUPPORTED;
   }
 
   if (PurePayloadEnd > PABL_BOOT_META_OFFSET) {
