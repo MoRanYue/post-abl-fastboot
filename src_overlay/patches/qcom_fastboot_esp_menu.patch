@@ -6121,7 +6121,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "f520ae1 (2026-12-15)"
++#define PABL_FB_VERSION_STR "9aae047 (2026-12-15)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -6138,7 +6138,175 @@
  #include <FastbootLib/FastbootCmds.h>
  
  /* Volume Label size 11 chars, round off to 16 */
-@@ -910,3 +914,773 @@
+@@ -797,15 +801,94 @@
+   return Status;
+ }
+ 
++STATIC EFI_STATUS
++ZeroPartitionRegion (
++  IN EFI_BLOCK_IO_PROTOCOL *BlockIo,
++  IN UINT64                OffsetBytes,
++  IN UINT64                LengthBytes
++  )
++{
++  EFI_STATUS Status = EFI_SUCCESS;
++  UINT32     BlockSize;
++  UINT64     ChunkBytes;
++  UINT64     Remaining;
++  UINT64     CurOffset;
++  VOID       *ZeroBuf;
++
++  if ((BlockIo == NULL) || (BlockIo->Media == NULL) ||
++      (BlockIo->Media->BlockSize == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++  if (LengthBytes == 0) {
++    return EFI_SUCCESS;
++  }
++
++  BlockSize = BlockIo->Media->BlockSize;
++  if (((OffsetBytes % BlockSize) != 0) || ((LengthBytes % BlockSize) != 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  ChunkBytes = 1024ULL * 1024ULL;
++  if (LengthBytes < ChunkBytes) {
++    ChunkBytes = LengthBytes;
++  }
++  ChunkBytes = (ChunkBytes / BlockSize) * BlockSize;
++  if (ChunkBytes < BlockSize) {
++    ChunkBytes = BlockSize;
++  }
++
++  ZeroBuf = AllocateZeroPool ((UINTN)ChunkBytes);
++  if (ZeroBuf == NULL) {
++    ChunkBytes = BlockSize;
++    ZeroBuf = AllocateZeroPool ((UINTN)ChunkBytes);
++    if (ZeroBuf == NULL) {
++      return EFI_OUT_OF_RESOURCES;
++    }
++  }
++
++  Remaining = LengthBytes;
++  CurOffset = OffsetBytes;
++  while (Remaining > 0) {
++    UINTN WriteLen = (Remaining < ChunkBytes) ? (UINTN)Remaining : (UINTN)ChunkBytes;
++    WriteLen = (WriteLen / BlockSize) * BlockSize;
++    if (WriteLen == 0) {
++      break;
++    }
++    Status = BlockIo->WriteBlocks (BlockIo,
++                                   BlockIo->Media->MediaId,
++                                   CurOffset / BlockSize,
++                                   WriteLen,
++                                   ZeroBuf);
++    if (EFI_ERROR (Status)) {
++      break;
++    }
++    CurOffset += WriteLen;
++    Remaining -= WriteLen;
++  }
++
++  FreePool (ZeroBuf);
++  return Status;
++}
++
+ EFI_STATUS
+ ErasePartition (EFI_BLOCK_IO_PROTOCOL *BlockIo, EFI_HANDLE *Handle)
+ {
+   EFI_STATUS Status;
+   EFI_ERASE_BLOCK_TOKEN EraseToken;
+   EFI_ERASE_BLOCK_PROTOCOL *EraseProt = NULL;
+-  UINTN PartitionSize;
++  UINT64 PartitionSize;
++  UINT32 BlockSize;
++  UINT64 HeadBytes = 0;
++  UINT64 TailBytes = 0;
++  UINT64 TailOffset = 0;
+   UINTN TokenIndex;
+ 
++  if ((BlockIo == NULL) || (BlockIo->Media == NULL) ||
++      (BlockIo->Media->BlockSize == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  BlockSize = BlockIo->Media->BlockSize;
+   PartitionSize = GetPartitionSize (BlockIo);
+   if (!PartitionSize) {
+     return EFI_BAD_BUFFER_SIZE;
+@@ -814,26 +897,59 @@
+   Status = gBS->HandleProtocol (Handle, &gEfiEraseBlockProtocolGuid,
+                                 (VOID **)&EraseProt);
+   if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "Unable to locate Erase block protocol handle: %r\n",
++    DEBUG ((EFI_D_WARN,
++            "ErasePartition: EraseBlockProtocol unavailable (%r), falling back to zero-wipe\n",
+             Status));
+-    return Status;
+-  }
+-
+-  gBS->SetMem ((VOID *)&EraseToken, sizeof (EraseToken), 0);
+-  Status = EraseProt->EraseBlocks (BlockIo, BlockIo->Media->MediaId, 0,
+-                                   &EraseToken, PartitionSize);
+-  if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_ERROR, "Unable to Erase Block: %r\n", Status));
+-    return Status;
+   } else {
+-    /* handle the event */
+-    if (EraseToken.Event != NULL) {
++    gBS->SetMem ((VOID *)&EraseToken, sizeof (EraseToken), 0);
++    Status = EraseProt->EraseBlocks (BlockIo, BlockIo->Media->MediaId, 0,
++                                     &EraseToken, PartitionSize);
++    if (Status != EFI_SUCCESS) {
++      DEBUG ((EFI_D_WARN,
++              "ErasePartition: EraseBlocks returned %r, continuing with zero-wipe\n",
++              Status));
++    } else if (EraseToken.Event != NULL) {
+       DEBUG ((EFI_D_INFO,
+               "Waiting for the erase event to signal the completion\n"));
+       gBS->WaitForEvent (1, &EraseToken.Event, &TokenIndex);
+     }
+   }
+ 
++  HeadBytes = MIN (4ULL * 1024ULL * 1024ULL, PartitionSize);
++  HeadBytes = (HeadBytes / BlockSize) * BlockSize;
++  if ((HeadBytes == 0) && (PartitionSize >= BlockSize)) {
++    HeadBytes = BlockSize;
++  }
++  Status = ZeroPartitionRegion (BlockIo, 0, HeadBytes);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR, "ErasePartition: head zero-wipe failed: %r\n", Status));
++    return Status;
++  }
++
++  if (PartitionSize > HeadBytes) {
++    TailBytes = MIN (1ULL * 1024ULL * 1024ULL, PartitionSize - HeadBytes);
++    TailBytes = (TailBytes / BlockSize) * BlockSize;
++    if (TailBytes > 0) {
++      TailOffset = (PartitionSize - TailBytes) & ~((UINT64)BlockSize - 1ULL);
++      if (TailOffset >= HeadBytes) {
++        Status = ZeroPartitionRegion (BlockIo, TailOffset, TailBytes);
++        if (EFI_ERROR (Status)) {
++          DEBUG ((EFI_D_ERROR, "ErasePartition: tail zero-wipe failed: %r\n", Status));
++          return Status;
++        }
++      } else {
++        TailBytes = 0;
++      }
++    }
++  }
++
++  if (BlockIo->FlushBlocks != NULL) {
++    BlockIo->FlushBlocks (BlockIo);
++  }
++
++  DEBUG ((EFI_D_INFO,
++          "ErasePartition: zeroed head=0x%lx tail=0x%lx (part=0x%lx)\n",
++          HeadBytes, TailBytes, PartitionSize));
+   return EFI_SUCCESS;
+ }
+ 
+@@ -910,3 +1026,773 @@
  
    return Status;
  }
@@ -10699,13 +10867,13 @@
 +{
 +  return (IsUnlocked () || mAllowDangerousCommands);
 +}
- 
++
 +STATIC BOOLEAN
 +IsRpmbOperationAllowed (VOID)
 +{
 +  return mAllowRpmbOperations;
 +}
-+
+ 
 +STATIC BOOLEAN
 +IsCriticalCmdAllowed (VOID)
 +{
@@ -10779,7 +10947,123 @@
        if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
          SlotCount++;
          Suffix = PartitionNameAscii + AsciiStrLen ("boot");
-@@ -1037,7 +1102,7 @@
+@@ -701,7 +766,11 @@
+   UINT32 *FillBuf = NULL;
+   UINT32 FillVal;
+   EFI_STATUS Status = EFI_SUCCESS;
+-  UINT32 Temp;
++  UINT32 MaxBatchBlocks;
++  UINT32 BatchBlocks;
++  UINT32 Remaining;
++  UINT32 WordIdx;
++  UINT32 WordsPerBatch;
+ 
+   if (sparse_header == NULL ||
+       chunk_header == NULL ||
+@@ -717,40 +786,54 @@
+     return EFI_INVALID_PARAMETER;
+   }
+ 
+-  FillBuf = AllocateZeroPool (sparse_header->blk_sz);
+-  if (!FillBuf) {
+-    DEBUG ((EFI_D_ERROR, "Malloc failed for: CHUNK_TYPE_FILL\n"));
+-    return EFI_OUT_OF_RESOURCES;
+-  }
+-
+   if (CHECK_ADD64 ((UINT64)*Image, sizeof (UINT32))) {
+     DEBUG ((EFI_D_ERROR,
+               "Integer overflow while adding Image and uint32\n"));
+-    Status = EFI_INVALID_PARAMETER;
+-    goto out;
++    return EFI_INVALID_PARAMETER;
+   }
+ 
+   if (SparseImgData->ImageEnd < (UINT64)*Image + sizeof (UINT32)) {
+     DEBUG ((EFI_D_ERROR,
+             "Buffer overread occured due to invalid sparse header\n"));
+-   Status = EFI_INVALID_PARAMETER;
+-   goto out;
++    return EFI_INVALID_PARAMETER;
+   }
+ 
+   FillVal = *(UINT32 *)*Image;
+   *Image = (CHAR8 *)*Image + sizeof (UINT32);
+ 
+-  for (Temp = 0;
+-       Temp < (sparse_header->blk_sz / sizeof (FillVal));
+-       Temp++) {
+-    FillBuf[Temp] = FillVal;
++  MaxBatchBlocks = (1024U * 1024U) / sparse_header->blk_sz;
++  if (MaxBatchBlocks == 0U) {
++    MaxBatchBlocks = 1U;
++  }
++  BatchBlocks = MIN (chunk_header->chunk_sz, MaxBatchBlocks);
++  if (BatchBlocks == 0U) {
++    return EFI_SUCCESS;
++  }
++
++  FillBuf = AllocateZeroPool ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz);
++  if (!FillBuf && (BatchBlocks > 1U)) {
++    BatchBlocks = 1U;
++    FillBuf = AllocateZeroPool (sparse_header->blk_sz);
++  }
++  if (!FillBuf) {
++    DEBUG ((EFI_D_ERROR, "Malloc failed for: CHUNK_TYPE_FILL\n"));
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  WordsPerBatch = ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz) / sizeof (FillVal);
++  for (WordIdx = 0; WordIdx < WordsPerBatch; WordIdx++) {
++    FillBuf[WordIdx] = FillVal;
+   }
+ 
+-  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
++  Remaining = chunk_header->chunk_sz;
++  while (Remaining > 0U) {
++    UINT32 WriteBlocks = MIN (Remaining, BatchBlocks);
++    UINT64 WriteBytes = (UINT64)WriteBlocks * (UINT64)sparse_header->blk_sz;
++
+     /* Make sure the data does not exceed the partition size */
+     if ((UINT64)SparseImgData->TotalBlocks *
+          (UINT64)sparse_header->blk_sz +
+-         sparse_header->blk_sz >
++         WriteBytes >
+          SparseImgData->PartitionSize) {
+       DEBUG ((EFI_D_ERROR, "Chunk data size for fill type "
+                             "exceeds partition size\n"));
+@@ -764,23 +847,23 @@
+     Status = WriteToDisk (SparseImgData->BlockIo,
+                           SparseImgData->Handle,
+                           (VOID *)FillBuf,
+-                          sparse_header->blk_sz,
++                          WriteBytes,
+                           SparseImgData->WrittenBlockCount);
+     if (EFI_ERROR (Status)) {
+       DEBUG ((EFI_D_ERROR, "Flash write failure for FILL Chunk\n"));
+-
+-    goto out;
++      goto out;
+     }
+ 
+-    SparseImgData->TotalBlocks++;
++    SparseImgData->TotalBlocks += WriteBlocks;
++    Remaining -= WriteBlocks;
+   }
+ 
+-  out:
+-    if (FillBuf) {
++out:
++  if (FillBuf) {
+     FreePool (FillBuf);
+     FillBuf = NULL;
+-    }
+-    return Status;
++  }
++  return Status;
+ }
+ 
+ STATIC EFI_STATUS
+@@ -1037,7 +1120,7 @@
    INT32 Index;
    CHAR16 PartName[MAX_GPT_NAME_SIZE];
    CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -10788,7 +11072,7 @@
  
    StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
              (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
-@@ -1096,7 +1161,7 @@
+@@ -1096,7 +1179,7 @@
      return Status;
    }
  
@@ -10797,7 +11081,7 @@
    Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1251,7 +1316,7 @@
+@@ -1251,7 +1334,7 @@
      return Status;
    }
  
@@ -10806,7 +11090,7 @@
    Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1360,9 +1425,9 @@
+@@ -1360,9 +1443,9 @@
        DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
        return EFI_INVALID_PARAMETER;
      }
@@ -10818,7 +11102,27 @@
          IsCriticalPartition (PartitionNameFromMeta)) {
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return EFI_INVALID_PARAMETER;
-@@ -1475,10 +1540,7 @@
+@@ -1411,10 +1494,16 @@
+     return Status;
+   }
+ 
+-  if (!(StrCmp (L"userdata", PartitionName)))
+-    Status = ResetDeviceState ();
++  if (!(StrCmp (L"userdata", PartitionName))) {
++    EFI_STATUS ResetStatus = ResetDeviceState ();
++    if (EFI_ERROR (ResetStatus)) {
++      DEBUG ((EFI_D_WARN,
++              "ResetDeviceState non-fatal on userdata erase: %r\n",
++              ResetStatus));
++    }
++  }
+ 
+-  return Status;
++  return EFI_SUCCESS;
+ }
+ 
+ INT32 __attribute__ ( (no_sanitize ("safe-stack")))
+@@ -1475,10 +1564,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -10830,7 +11134,7 @@
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1509,17 +1571,9 @@
+@@ -1509,17 +1595,9 @@
      return;
    }
  
@@ -10850,7 +11154,7 @@
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1528,9 +1582,8 @@
+@@ -1528,9 +1606,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -10862,7 +11166,23 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1779,29 +1832,215 @@
+@@ -1540,6 +1617,7 @@
+ {
+ }
+ 
++#ifdef ENABLE_USB_TIMER_PARALLEL_SPARSE
+ STATIC VOID
+ UsbTimerHandler (IN EFI_EVENT Event, IN VOID *Context)
+ {
+@@ -1565,6 +1643,7 @@
+ 
+   return Status;
+ }
++#endif
+ 
+ STATIC VOID StopUsbTimer (VOID)
+ {
+@@ -1779,29 +1858,203 @@
  }
  
  
@@ -10959,37 +11279,24 @@
 +      return EFI_BAD_BUFFER_SIZE;
 +    }
 +
-+    if (AllowParallelSparse && (PartitionSize > MaxDownLoadSize) &&
-+         !IsDisableParallelDownloadFlash ()) {
-+      if (IsUseMThreadParallel ()) {
-+        FlashInfo* ThreadFlashInfo = AllocateZeroPool (sizeof (FlashInfo));
-+        if (!ThreadFlashInfo) {
-+          DEBUG ((EFI_D_ERROR,
-+                  "ERROR: Failed to allocate memory for ThreadFlashInfo\n"));
-+          return EFI_OUT_OF_RESOURCES;
-+        }
-+
-+        ThreadFlashInfo->FlashDataBuffer = mFlashDataBuffer,
-+        ThreadFlashInfo->FlashNumDataBytes = mFlashNumDataBytes;
-+
-+        StrnCpyS (ThreadFlashInfo->PartitionName, MAX_GPT_NAME_SIZE,
-+                PartitionName, PartitionNameMaxLen);
-+        ThreadFlashInfo->PartitionSize = PartitionNameMaxLen;
-+
-+        Status = CreateSparseImgFlashThread (ThreadFlashInfo);
-+      } else {
-+        IsFlashComplete = FALSE;
-+
-+        Status = HandleUsbEventsInTimer ();
-+        if (EFI_ERROR (Status)) {
-+          DEBUG ((EFI_D_ERROR, "Failed to handle usb event: %r\n", Status));
-+          IsFlashComplete = TRUE;
-+          StopUsbTimer ();
-+        } else {
-+          UsbTimerStarted = TRUE;
-+        }
++    if (AllowParallelSparse && IsUseMThreadParallel () &&
++        (PartitionSize > MaxDownLoadSize) &&
++        !IsDisableParallelDownloadFlash ()) {
++      FlashInfo* ThreadFlashInfo = AllocateZeroPool (sizeof (FlashInfo));
++      if (!ThreadFlashInfo) {
++        DEBUG ((EFI_D_ERROR,
++                "ERROR: Failed to allocate memory for ThreadFlashInfo\n"));
++        return EFI_OUT_OF_RESOURCES;
 +      }
 +
++      ThreadFlashInfo->FlashDataBuffer = mFlashDataBuffer,
++      ThreadFlashInfo->FlashNumDataBytes = mFlashNumDataBytes;
++
++      StrnCpyS (ThreadFlashInfo->PartitionName, MAX_GPT_NAME_SIZE,
++              PartitionName, PartitionNameMaxLen);
++      ThreadFlashInfo->PartitionSize = PartitionNameMaxLen;
++
++      Status = CreateSparseImgFlashThread (ThreadFlashInfo);
 +      if (!EFI_ERROR (Status) && SendOkayOnSuccess) {
 +        FastbootOkay ("");
 +      }
@@ -10998,7 +11305,8 @@
 +    if (EFI_ERROR (Status) ||
 +      !AllowParallelSparse ||
 +      !IsUseMThreadParallel () ||
-+      (PartitionSize <= MaxDownLoadSize)) {
++      (PartitionSize <= MaxDownLoadSize) ||
++      IsDisableParallelDownloadFlash ()) {
 +      FlashResult = HandleSparseImgFlash (PartitionName,
 +                                        PartitionNameMaxLen,
 +                                        mFlashDataBuffer, mFlashNumDataBytes);
@@ -11027,10 +11335,10 @@
 +   */
 +  if ((sparse_header->magic != SPARSE_HEADER_MAGIC) ||
 +        !AllowParallelSparse ||
-+        (PartitionSize < MaxDownLoadSize) ||
-+        ((PartitionSize > MaxDownLoadSize) &&
-+        (IsDisableParallelDownloadFlash () ||
-+        (Status != EFI_SUCCESS)))) {
++        !IsUseMThreadParallel () ||
++        (PartitionSize <= MaxDownLoadSize) ||
++        IsDisableParallelDownloadFlash () ||
++        (Status != EFI_SUCCESS)) {
 +    if (EFI_ERROR (FlashResult)) {
 +      if (FlashResult == EFI_NOT_FOUND) {
 +        AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "(%s) No such partition",
@@ -11084,7 +11392,7 @@
  
    ExchangeFlashAndUsbDataBuf ();
    if (mFlashDataBuffer == NULL) {
-@@ -1814,17 +2053,17 @@
+@@ -1814,17 +2067,17 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -11105,7 +11413,7 @@
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return;
      }
-@@ -1870,6 +2109,178 @@
+@@ -1870,6 +2123,178 @@
      return;
    }
  
@@ -11284,7 +11592,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1919,8 +2330,18 @@
+@@ -1919,8 +2344,18 @@
                          mFlashDataBuffer, mFlashNumDataBytes);
      }
      else {
@@ -11304,7 +11612,7 @@
      }
      /* Signal the Block IO to update and reenumerate the parition table */
      if (Status == EFI_SUCCESS)  {
-@@ -1934,126 +2355,35 @@
+@@ -1934,126 +2369,35 @@
      goto out;
    }
  
@@ -11454,7 +11762,7 @@
    }
  
  out:
-@@ -2089,18 +2419,18 @@
+@@ -2089,18 +2433,18 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -11476,7 +11784,7 @@
        FastbootFail ("Erase is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2193,7 +2523,7 @@
+@@ -2193,7 +2537,7 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -11485,7 +11793,7 @@
      FastbootFail ("Slot Change is not allowed in Lock State\n");
      return;
    }
-@@ -2224,12 +2554,12 @@
+@@ -2224,12 +2568,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -11500,7 +11808,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2589,7 @@
+@@ -2259,7 +2603,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -11509,7 +11817,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2335,7 +2665,7 @@
+@@ -2335,7 +2679,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -11518,7 +11826,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2684,10 @@
+@@ -2354,10 +2698,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -11532,7 +11840,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2702,7 @@
+@@ -2372,7 +2716,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -11541,7 +11849,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2730,211 @@
+@@ -2400,10 +2744,211 @@
    Finished = TRUE;
  }
  
@@ -11754,7 +12062,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +2944,22 @@
+@@ -2413,17 +2958,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -11780,7 +12088,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3137,13 @@
+@@ -2601,6 +3151,13 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -11794,7 +12102,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,7 +3302,7 @@
+@@ -2759,7 +3316,7 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -11803,7 +12111,7 @@
          FastbootFail ("Snapshot Cancel is not allowed in Lock State");
          return;
        }
-@@ -2785,31 +3328,38 @@
+@@ -2785,31 +3342,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -11862,7 +12170,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3376,71 @@
+@@ -2826,37 +3390,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -11942,7 +12250,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3456,10 @@
+@@ -2872,8 +3470,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -11954,7 +12262,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3468,16 @@
+@@ -2882,8 +3482,16 @@
      return;
    }
  
@@ -11972,7 +12280,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3485,73 @@
+@@ -2891,26 +3499,73 @@
          return;
        }
  
@@ -12053,7 +12361,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,7 +3583,7 @@
+@@ -2942,7 +3597,7 @@
        return;
      }
    }
@@ -12062,7 +12370,7 @@
      FastbootFail (
            "Fastboot boot command is not available in locked device");
        return;
-@@ -2958,6 +3599,10 @@
+@@ -2958,6 +3613,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -12073,7 +12381,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3644,727 @@
+@@ -2999,20 +3658,727 @@
      goto out;
    }
  
@@ -12802,7 +13110,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4376,186 @@
+@@ -3024,6 +4390,186 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -12989,7 +13297,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +4990,16 @@
+@@ -3458,6 +5004,16 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -13006,7 +13314,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5070,10 @@
+@@ -3528,6 +5084,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -13017,7 +13325,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5288,7 @@
+@@ -3742,7 +5302,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -13026,7 +13334,16 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3826,15 +5372,25 @@
+@@ -3795,7 +5355,7 @@
+     return EFI_BAD_BUFFER_SIZE;
+   }
+ 
+-  AsciiSPrint (PartSize, MAX_RSP_SIZE, " 0x%llx", PartitionSize);
++  AsciiSPrint (PartSize, MAX_RSP_SIZE, "0x%llx", PartitionSize);
+   return EFI_SUCCESS;
+ 
+ }
+@@ -3826,15 +5386,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -13057,7 +13374,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5405,12 @@
+@@ -3849,10 +5419,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -13073,7 +13390,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +5544,18 @@
+@@ -3986,6 +5558,18 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -13092,7 +13409,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +5564,7 @@
+@@ -3994,6 +5578,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -13100,7 +13417,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +5579,107 @@
+@@ -4008,14 +5593,107 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -13211,7 +13528,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +5790,9 @@
+@@ -4126,3 +5804,9 @@
  {
    return mState;
  }

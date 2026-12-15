@@ -176,6 +176,17 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 > [!CAUTION]
 > 尾随内核容器中的 `AVB0` / `AVBf` 元数据仅用于向 KeyMint 传递公钥与版本哈希，且物理分区末尾已不再保持完整原厂 `boot` 校验布局。**在当前槽位使用尾随内核布局期间切勿重新锁定 Bootloader，否则可能触发校验失败导致无法启动。**
 
+## `fastboot -w` 与 `userdata` / `metadata` 清零擦除
+
+`ErasePartition()`、`GetPartitionSizeViaName()` 与稀疏镜像刷写路径已针对 `fastboot -w` 与 `fastboot erase` 修复四处上游缺陷：
+
+- 分区擦除实际清零首尾元数据：`ErasePartition()` 在执行 `EraseBlocks()` 块擦除协议后，追加写入全零数据清零目标分区头部 4 MiB 与尾部 1 MiB（包含 F2FS/ext4 超级块、备份超级块与元数据尾部）。
+- 修复 `partition-size:` 前导空格：`GetPartitionSizeViaName()` 输出改为无前导空格格式（`0x%llx`），使客户端 `fastboot -w` 可正常解析 `userdata` 与 `metadata` 分区容量。
+- `userdata` 擦除不因 `ResetDeviceState()` 中断：`FastbootErasePartition()` 对 `userdata` 调用 `ResetDeviceState()` 失败时仅打印警告并保持擦除流程成功完成。
+- 稀疏填零分块与单线程同步应答：`HandleChunkTypeFill()` 按最多 1 MiB 批量写盘以加速稀疏格式化；在单线程 UEFI 环境下 `FlashPartitionTarget()` 同步等待全部分块写盘完成后再回送 `OKAY`。
+
+锁定态设备使用 `fastboot -w` 或 `fastboot erase userdata` / `metadata` 需先开启 `fastboot oem allow-dangerous-commands 1`。
+
 ## 其他扩展与常用命令速查
 
 | 命令 | 说明 |
@@ -183,6 +194,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot flash <part>_ab <img_file>` | 在 A/B 多槽设备上一次刷写 `<part>_a` 与 `<part>_b` 两个槽位；预先校验两个槽位均存在，每刷完一个槽位发送一条 `INFO` 消息 `Flash <part>_a success` / `Flash <part>_b success`（若 GPT 中实际存在同名 `*_ab` 分区则按原名直刷） |
 | `fastboot flash partition:<LUN> <gpt>` | 仅更新指定 UFS LUN 的主/备 GPT，保留该 LUN 现有分区数据 |
 | `fastboot flash partition-erase:<LUN> <gpt>` | 先擦除整个指定 UFS LUN 再写入主/备 GPT（会清空该 LUN 全部分区数据） |
+| `fastboot -w` / `fastboot erase userdata` | 擦除并清零 `userdata` / `metadata` 首尾超级块与尾部，触发重建用户数据加密与文件系统（锁定态需先启用 `allow-dangerous-commands`） |
 | `fastboot flash pabl_fb[_a\|_b\|_ab] <uefi.img>` | 仅更新对应 `boot` 槽位前段 `[0x000000, 0x7FF000)` 中的 Post-ABL Fastboot，完整保留 `0x7FF000` 元数据块与尾随 Android/Linux 内核 |
 | `fastboot flash kernel_boot[_a\|_b\|_ab] <boot.img>` | 严格校验负载与尾部填充（自动剥离零填充并保留紧凑 AVB 元数据供 KeyMint 对齐）后将内核镜像持久化写入对应 `boot` 槽位尾随区 |
 | `fastboot oem boot-android` | 校验并从当前活动槽位的尾随区加载引导 Android / Linux 内核 |

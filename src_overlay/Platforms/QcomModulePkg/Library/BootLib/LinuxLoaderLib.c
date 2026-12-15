@@ -801,15 +801,94 @@ ResetDeviceState (VOID)
   return Status;
 }
 
+STATIC EFI_STATUS
+ZeroPartitionRegion (
+  IN EFI_BLOCK_IO_PROTOCOL *BlockIo,
+  IN UINT64                OffsetBytes,
+  IN UINT64                LengthBytes
+  )
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  UINT32     BlockSize;
+  UINT64     ChunkBytes;
+  UINT64     Remaining;
+  UINT64     CurOffset;
+  VOID       *ZeroBuf;
+
+  if ((BlockIo == NULL) || (BlockIo->Media == NULL) ||
+      (BlockIo->Media->BlockSize == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if (LengthBytes == 0) {
+    return EFI_SUCCESS;
+  }
+
+  BlockSize = BlockIo->Media->BlockSize;
+  if (((OffsetBytes % BlockSize) != 0) || ((LengthBytes % BlockSize) != 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  ChunkBytes = 1024ULL * 1024ULL;
+  if (LengthBytes < ChunkBytes) {
+    ChunkBytes = LengthBytes;
+  }
+  ChunkBytes = (ChunkBytes / BlockSize) * BlockSize;
+  if (ChunkBytes < BlockSize) {
+    ChunkBytes = BlockSize;
+  }
+
+  ZeroBuf = AllocateZeroPool ((UINTN)ChunkBytes);
+  if (ZeroBuf == NULL) {
+    ChunkBytes = BlockSize;
+    ZeroBuf = AllocateZeroPool ((UINTN)ChunkBytes);
+    if (ZeroBuf == NULL) {
+      return EFI_OUT_OF_RESOURCES;
+    }
+  }
+
+  Remaining = LengthBytes;
+  CurOffset = OffsetBytes;
+  while (Remaining > 0) {
+    UINTN WriteLen = (Remaining < ChunkBytes) ? (UINTN)Remaining : (UINTN)ChunkBytes;
+    WriteLen = (WriteLen / BlockSize) * BlockSize;
+    if (WriteLen == 0) {
+      break;
+    }
+    Status = BlockIo->WriteBlocks (BlockIo,
+                                   BlockIo->Media->MediaId,
+                                   CurOffset / BlockSize,
+                                   WriteLen,
+                                   ZeroBuf);
+    if (EFI_ERROR (Status)) {
+      break;
+    }
+    CurOffset += WriteLen;
+    Remaining -= WriteLen;
+  }
+
+  FreePool (ZeroBuf);
+  return Status;
+}
+
 EFI_STATUS
 ErasePartition (EFI_BLOCK_IO_PROTOCOL *BlockIo, EFI_HANDLE *Handle)
 {
   EFI_STATUS Status;
   EFI_ERASE_BLOCK_TOKEN EraseToken;
   EFI_ERASE_BLOCK_PROTOCOL *EraseProt = NULL;
-  UINTN PartitionSize;
+  UINT64 PartitionSize;
+  UINT32 BlockSize;
+  UINT64 HeadBytes = 0;
+  UINT64 TailBytes = 0;
+  UINT64 TailOffset = 0;
   UINTN TokenIndex;
 
+  if ((BlockIo == NULL) || (BlockIo->Media == NULL) ||
+      (BlockIo->Media->BlockSize == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  BlockSize = BlockIo->Media->BlockSize;
   PartitionSize = GetPartitionSize (BlockIo);
   if (!PartitionSize) {
     return EFI_BAD_BUFFER_SIZE;
@@ -818,26 +897,59 @@ ErasePartition (EFI_BLOCK_IO_PROTOCOL *BlockIo, EFI_HANDLE *Handle)
   Status = gBS->HandleProtocol (Handle, &gEfiEraseBlockProtocolGuid,
                                 (VOID **)&EraseProt);
   if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Unable to locate Erase block protocol handle: %r\n",
+    DEBUG ((EFI_D_WARN,
+            "ErasePartition: EraseBlockProtocol unavailable (%r), falling back to zero-wipe\n",
             Status));
-    return Status;
-  }
-
-  gBS->SetMem ((VOID *)&EraseToken, sizeof (EraseToken), 0);
-  Status = EraseProt->EraseBlocks (BlockIo, BlockIo->Media->MediaId, 0,
-                                   &EraseToken, PartitionSize);
-  if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Unable to Erase Block: %r\n", Status));
-    return Status;
   } else {
-    /* handle the event */
-    if (EraseToken.Event != NULL) {
+    gBS->SetMem ((VOID *)&EraseToken, sizeof (EraseToken), 0);
+    Status = EraseProt->EraseBlocks (BlockIo, BlockIo->Media->MediaId, 0,
+                                     &EraseToken, PartitionSize);
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_WARN,
+              "ErasePartition: EraseBlocks returned %r, continuing with zero-wipe\n",
+              Status));
+    } else if (EraseToken.Event != NULL) {
       DEBUG ((EFI_D_INFO,
               "Waiting for the erase event to signal the completion\n"));
       gBS->WaitForEvent (1, &EraseToken.Event, &TokenIndex);
     }
   }
 
+  HeadBytes = MIN (4ULL * 1024ULL * 1024ULL, PartitionSize);
+  HeadBytes = (HeadBytes / BlockSize) * BlockSize;
+  if ((HeadBytes == 0) && (PartitionSize >= BlockSize)) {
+    HeadBytes = BlockSize;
+  }
+  Status = ZeroPartitionRegion (BlockIo, 0, HeadBytes);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR, "ErasePartition: head zero-wipe failed: %r\n", Status));
+    return Status;
+  }
+
+  if (PartitionSize > HeadBytes) {
+    TailBytes = MIN (1ULL * 1024ULL * 1024ULL, PartitionSize - HeadBytes);
+    TailBytes = (TailBytes / BlockSize) * BlockSize;
+    if (TailBytes > 0) {
+      TailOffset = (PartitionSize - TailBytes) & ~((UINT64)BlockSize - 1ULL);
+      if (TailOffset >= HeadBytes) {
+        Status = ZeroPartitionRegion (BlockIo, TailOffset, TailBytes);
+        if (EFI_ERROR (Status)) {
+          DEBUG ((EFI_D_ERROR, "ErasePartition: tail zero-wipe failed: %r\n", Status));
+          return Status;
+        }
+      } else {
+        TailBytes = 0;
+      }
+    }
+  }
+
+  if (BlockIo->FlushBlocks != NULL) {
+    BlockIo->FlushBlocks (BlockIo);
+  }
+
+  DEBUG ((EFI_D_INFO,
+          "ErasePartition: zeroed head=0x%lx tail=0x%lx (part=0x%lx)\n",
+          HeadBytes, TailBytes, PartitionSize));
   return EFI_SUCCESS;
 }
 

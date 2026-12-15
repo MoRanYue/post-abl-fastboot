@@ -55,9 +55,11 @@
 
 在真机上，二阶段 `/vendor/etc/fstab.qcom` 会通过只读 EROFS bind mount 生效，保留 `u:object_r:vendor_configs_file:s0` 标签且已剥离 `/dataext` 上的 `avb=vbmeta`，因此 `/dataext`、`/mnt/vendor/persist`、`/vendor/firmware_mnt`、`/vendor/dsp`、`/vendor/bt_firmware`、`/mnt/vendor/qmcs`、`/mnt/vendor/spunvm` 以及 `/data` FBE 分区均可正常挂载并进入完整系统。
 
-### `metadata` / `userdata` 清零注意事项
+### `metadata` / `userdata` 清零与 `fastboot -w` 说明
 
-`LinuxLoaderLib.c` 中的 `ErasePartition()` 调用块擦除协议（`EraseBlocks()`）时会返回 `EFI_SUCCESS`，但在当前 UFS 固件/驱动组合下不会真正清零 `metadata` 顶部的 F2FS 超级块。若设备此前在其他 AVB 密钥或状态下建立过 `/data` FBE 密钥，切换后 `vold` 仍可能以旧密钥验证失败（`-30`）而退回 recovery；此时需通过 `fastboot flash` 向 `metadata` 与 `userdata` 写入头部全零镜像（例如 4 MiB 全零文件）以清除 F2FS 超级块，令系统按 `formattable` 规则重新格式化并初始化新的 FBE 密钥。
+此前 `LinuxLoaderLib.c` 中的 `ErasePartition()` 仅调用块擦除协议（`EraseBlocks()`），在当前 UFS 固件/驱动组合下不会真正清零 `metadata` / `userdata` 的超级块与加密元数据；同时 `GetPartitionSizeViaName()` 返回值前带前导空格、`userdata` 擦除触发 `VBDeviceResetState()` 在 Post-ABL 下失败以及大稀疏镜像分块与 USB 同步问题，会导致 `fastboot -w` 或 `fastboot erase` 失效。
+
+当前固件已修复上述问题：`ErasePartition()` 会在块擦除之后额外清零目标分区头部 4 MiB 与尾部 1 MiB，`GetPartitionSizeViaName()` 移除了前导空格，且 `FastbootErasePartition()` 将 `ResetDeviceState()` 降级为非致命日志警告。锁定态设备在通过 `fastboot oem allow-dangerous-commands 1` 临时解锁当前会话后，可直接执行 `fastboot -w` 或 `fastboot erase metadata` / `fastboot erase userdata`，令系统在下次启动时按 `formattable` 规则安全重建 FBE 密钥与文件系统（若主机侧 `make_f2fs` 直接生成稀疏镜像回刷也已修复批量填零与同步应答）。
 
 ## 当前方案的已知限制与权衡
 

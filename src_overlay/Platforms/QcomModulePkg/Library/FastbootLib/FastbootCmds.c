@@ -766,7 +766,11 @@ HandleChunkTypeFill (sparse_header_t *sparse_header,
   UINT32 *FillBuf = NULL;
   UINT32 FillVal;
   EFI_STATUS Status = EFI_SUCCESS;
-  UINT32 Temp;
+  UINT32 MaxBatchBlocks;
+  UINT32 BatchBlocks;
+  UINT32 Remaining;
+  UINT32 WordIdx;
+  UINT32 WordsPerBatch;
 
   if (sparse_header == NULL ||
       chunk_header == NULL ||
@@ -782,40 +786,54 @@ HandleChunkTypeFill (sparse_header_t *sparse_header,
     return EFI_INVALID_PARAMETER;
   }
 
-  FillBuf = AllocateZeroPool (sparse_header->blk_sz);
-  if (!FillBuf) {
-    DEBUG ((EFI_D_ERROR, "Malloc failed for: CHUNK_TYPE_FILL\n"));
-    return EFI_OUT_OF_RESOURCES;
-  }
-
   if (CHECK_ADD64 ((UINT64)*Image, sizeof (UINT32))) {
     DEBUG ((EFI_D_ERROR,
               "Integer overflow while adding Image and uint32\n"));
-    Status = EFI_INVALID_PARAMETER;
-    goto out;
+    return EFI_INVALID_PARAMETER;
   }
 
   if (SparseImgData->ImageEnd < (UINT64)*Image + sizeof (UINT32)) {
     DEBUG ((EFI_D_ERROR,
             "Buffer overread occured due to invalid sparse header\n"));
-   Status = EFI_INVALID_PARAMETER;
-   goto out;
+    return EFI_INVALID_PARAMETER;
   }
 
   FillVal = *(UINT32 *)*Image;
   *Image = (CHAR8 *)*Image + sizeof (UINT32);
 
-  for (Temp = 0;
-       Temp < (sparse_header->blk_sz / sizeof (FillVal));
-       Temp++) {
-    FillBuf[Temp] = FillVal;
+  MaxBatchBlocks = (1024U * 1024U) / sparse_header->blk_sz;
+  if (MaxBatchBlocks == 0U) {
+    MaxBatchBlocks = 1U;
+  }
+  BatchBlocks = MIN (chunk_header->chunk_sz, MaxBatchBlocks);
+  if (BatchBlocks == 0U) {
+    return EFI_SUCCESS;
   }
 
-  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
+  FillBuf = AllocateZeroPool ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz);
+  if (!FillBuf && (BatchBlocks > 1U)) {
+    BatchBlocks = 1U;
+    FillBuf = AllocateZeroPool (sparse_header->blk_sz);
+  }
+  if (!FillBuf) {
+    DEBUG ((EFI_D_ERROR, "Malloc failed for: CHUNK_TYPE_FILL\n"));
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  WordsPerBatch = ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz) / sizeof (FillVal);
+  for (WordIdx = 0; WordIdx < WordsPerBatch; WordIdx++) {
+    FillBuf[WordIdx] = FillVal;
+  }
+
+  Remaining = chunk_header->chunk_sz;
+  while (Remaining > 0U) {
+    UINT32 WriteBlocks = MIN (Remaining, BatchBlocks);
+    UINT64 WriteBytes = (UINT64)WriteBlocks * (UINT64)sparse_header->blk_sz;
+
     /* Make sure the data does not exceed the partition size */
     if ((UINT64)SparseImgData->TotalBlocks *
          (UINT64)sparse_header->blk_sz +
-         sparse_header->blk_sz >
+         WriteBytes >
          SparseImgData->PartitionSize) {
       DEBUG ((EFI_D_ERROR, "Chunk data size for fill type "
                             "exceeds partition size\n"));
@@ -829,23 +847,23 @@ HandleChunkTypeFill (sparse_header_t *sparse_header,
     Status = WriteToDisk (SparseImgData->BlockIo,
                           SparseImgData->Handle,
                           (VOID *)FillBuf,
-                          sparse_header->blk_sz,
+                          WriteBytes,
                           SparseImgData->WrittenBlockCount);
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR, "Flash write failure for FILL Chunk\n"));
-
-    goto out;
+      goto out;
     }
 
-    SparseImgData->TotalBlocks++;
+    SparseImgData->TotalBlocks += WriteBlocks;
+    Remaining -= WriteBlocks;
   }
 
-  out:
-    if (FillBuf) {
+out:
+  if (FillBuf) {
     FreePool (FillBuf);
     FillBuf = NULL;
-    }
-    return Status;
+  }
+  return Status;
 }
 
 STATIC EFI_STATUS
@@ -1476,10 +1494,16 @@ FastbootErasePartition (IN CHAR16 *PartitionName)
     return Status;
   }
 
-  if (!(StrCmp (L"userdata", PartitionName)))
-    Status = ResetDeviceState ();
+  if (!(StrCmp (L"userdata", PartitionName))) {
+    EFI_STATUS ResetStatus = ResetDeviceState ();
+    if (EFI_ERROR (ResetStatus)) {
+      DEBUG ((EFI_D_WARN,
+              "ResetDeviceState non-fatal on userdata erase: %r\n",
+              ResetStatus));
+    }
+  }
 
-  return Status;
+  return EFI_SUCCESS;
 }
 
 INT32 __attribute__ ( (no_sanitize ("safe-stack")))
@@ -1593,6 +1617,7 @@ BlockIoCallback (IN EFI_EVENT Event, IN VOID *Context)
 {
 }
 
+#ifdef ENABLE_USB_TIMER_PARALLEL_SPARSE
 STATIC VOID
 UsbTimerHandler (IN EFI_EVENT Event, IN VOID *Context)
 {
@@ -1618,6 +1643,7 @@ HandleUsbEventsInTimer ()
 
   return Status;
 }
+#endif
 
 STATIC VOID StopUsbTimer (VOID)
 {
@@ -1923,37 +1949,24 @@ FlashPartitionTarget (IN CHAR16 *PartitionName,
       return EFI_BAD_BUFFER_SIZE;
     }
 
-    if (AllowParallelSparse && (PartitionSize > MaxDownLoadSize) &&
-         !IsDisableParallelDownloadFlash ()) {
-      if (IsUseMThreadParallel ()) {
-        FlashInfo* ThreadFlashInfo = AllocateZeroPool (sizeof (FlashInfo));
-        if (!ThreadFlashInfo) {
-          DEBUG ((EFI_D_ERROR,
-                  "ERROR: Failed to allocate memory for ThreadFlashInfo\n"));
-          return EFI_OUT_OF_RESOURCES;
-        }
-
-        ThreadFlashInfo->FlashDataBuffer = mFlashDataBuffer,
-        ThreadFlashInfo->FlashNumDataBytes = mFlashNumDataBytes;
-
-        StrnCpyS (ThreadFlashInfo->PartitionName, MAX_GPT_NAME_SIZE,
-                PartitionName, PartitionNameMaxLen);
-        ThreadFlashInfo->PartitionSize = PartitionNameMaxLen;
-
-        Status = CreateSparseImgFlashThread (ThreadFlashInfo);
-      } else {
-        IsFlashComplete = FALSE;
-
-        Status = HandleUsbEventsInTimer ();
-        if (EFI_ERROR (Status)) {
-          DEBUG ((EFI_D_ERROR, "Failed to handle usb event: %r\n", Status));
-          IsFlashComplete = TRUE;
-          StopUsbTimer ();
-        } else {
-          UsbTimerStarted = TRUE;
-        }
+    if (AllowParallelSparse && IsUseMThreadParallel () &&
+        (PartitionSize > MaxDownLoadSize) &&
+        !IsDisableParallelDownloadFlash ()) {
+      FlashInfo* ThreadFlashInfo = AllocateZeroPool (sizeof (FlashInfo));
+      if (!ThreadFlashInfo) {
+        DEBUG ((EFI_D_ERROR,
+                "ERROR: Failed to allocate memory for ThreadFlashInfo\n"));
+        return EFI_OUT_OF_RESOURCES;
       }
 
+      ThreadFlashInfo->FlashDataBuffer = mFlashDataBuffer,
+      ThreadFlashInfo->FlashNumDataBytes = mFlashNumDataBytes;
+
+      StrnCpyS (ThreadFlashInfo->PartitionName, MAX_GPT_NAME_SIZE,
+              PartitionName, PartitionNameMaxLen);
+      ThreadFlashInfo->PartitionSize = PartitionNameMaxLen;
+
+      Status = CreateSparseImgFlashThread (ThreadFlashInfo);
       if (!EFI_ERROR (Status) && SendOkayOnSuccess) {
         FastbootOkay ("");
       }
@@ -1962,7 +1975,8 @@ FlashPartitionTarget (IN CHAR16 *PartitionName,
     if (EFI_ERROR (Status) ||
       !AllowParallelSparse ||
       !IsUseMThreadParallel () ||
-      (PartitionSize <= MaxDownLoadSize)) {
+      (PartitionSize <= MaxDownLoadSize) ||
+      IsDisableParallelDownloadFlash ()) {
       FlashResult = HandleSparseImgFlash (PartitionName,
                                         PartitionNameMaxLen,
                                         mFlashDataBuffer, mFlashNumDataBytes);
@@ -1991,10 +2005,10 @@ FlashPartitionTarget (IN CHAR16 *PartitionName,
    */
   if ((sparse_header->magic != SPARSE_HEADER_MAGIC) ||
         !AllowParallelSparse ||
-        (PartitionSize < MaxDownLoadSize) ||
-        ((PartitionSize > MaxDownLoadSize) &&
-        (IsDisableParallelDownloadFlash () ||
-        (Status != EFI_SUCCESS)))) {
+        !IsUseMThreadParallel () ||
+        (PartitionSize <= MaxDownLoadSize) ||
+        IsDisableParallelDownloadFlash () ||
+        (Status != EFI_SUCCESS)) {
     if (EFI_ERROR (FlashResult)) {
       if (FlashResult == EFI_NOT_FOUND) {
         AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "(%s) No such partition",
@@ -5341,7 +5355,7 @@ GetPartitionSizeViaName (IN CHAR16 *PartName, OUT CHAR8 * PartSize)
     return EFI_BAD_BUFFER_SIZE;
   }
 
-  AsciiSPrint (PartSize, MAX_RSP_SIZE, " 0x%llx", PartitionSize);
+  AsciiSPrint (PartSize, MAX_RSP_SIZE, "0x%llx", PartitionSize);
   return EFI_SUCCESS;
 
 }
