@@ -831,7 +831,7 @@
    UINT32 FinalBootConfigLen;
  
    CHAR8 *FinalCmdLine;
-@@ -327,4 +328,9 @@
+@@ -327,4 +328,44 @@
  BOOLEAN IsLVBootslotEnabled (VOID);
  BOOLEAN BootCpuSelectionEnabled (VOID);
  BOOLEAN IsDDRSupportsSCTConfig (VOID);
@@ -840,6 +840,41 @@
 +CONST CHAR8 *GetStockAblCmdLine (VOID);
 +CONST CHAR8 *GetStockAblBootConfig (OUT UINT32 *Len OPTIONAL);
 +UINT64 GetStockAblFdtAddr (VOID);
++
++#define NO_AVB_ROT_SRC_MAX_LEN 32
++#define NO_AVB_MAX_OEM_PK_SIZE 2048
++
++typedef struct {
++  BOOLEAN FromOemPartition;
++  BOOLEAN HasPublicKey;
++  BOOLEAN IsUnlocked;
++  BOOLEAN HasTrailingBootAvb;
++  BOOLEAN TrailingBootPkMatchesOem;
++  CHAR8   SourceName[NO_AVB_ROT_SRC_MAX_LEN];
++  UINT32  PublicKeyLen;
++  UINT8   PublicKeySha256[32];
++  UINT8   RotDigestSha256[32];
++  UINT8   TrailingBootPkSha256[32];
++  UINT32  TrailingBootPkLen;
++  UINT32  SystemVersion;
++  UINT32  SystemSecurityLevel;
++} NO_AVB_OEM_ROT_INFO;
++
++EFI_STATUS
++ResolveNoAvbOemPublicKey (
++  OUT UINT8   *OutPkBuf OPTIONAL,
++  IN  UINTN   OutPkBufSize,
++  OUT UINT32  *OutPkLen,
++  OUT CHAR8   *OutSourceName,
++  IN  UINTN   OutSourceNameSize
++  );
++
++EFI_STATUS
++InspectNoAvbOemRot (
++  IN  CONST VOID          *BootBuf OPTIONAL,
++  IN  UINTN               BootSize,
++  OUT NO_AVB_OEM_ROT_INFO *OutInfo
++  );
  #endif
 --- a/QcomModulePkg/Include/Library/Debug.h
 +++ b/QcomModulePkg/Include/Library/Debug.h
@@ -6086,7 +6121,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "7ffccc3 (2026-12-15)"
++#define PABL_FB_VERSION_STR "43ecacf (2026-12-15)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -10631,7 +10666,7 @@
  STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
  STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
  STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
-@@ -162,6 +177,13 @@
+@@ -162,6 +177,20 @@
  STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
@@ -10642,10 +10677,17 @@
 +STATIC CHAR8 RecordEarlyKlogStr[8] = "no";
 +STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
 +STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
++STATIC CHAR8 OemRotStatusStr[32] = "unknown";
++STATIC CHAR8 OemRotSourceStr[NO_AVB_ROT_SRC_MAX_LEN] = "none";
++STATIC CHAR8 OemRotPkLenStr[16] = "0";
++STATIC CHAR8 OemRotPkSha256Str[65] = "";
++STATIC CHAR8 OemRotDigestSha256Str[65] = "";
++STATIC CHAR8 OemRotOsVerStr[16] = "0x0";
++STATIC CHAR8 OemRotSplStr[16] = "0x0";
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -229,13 +251,49 @@
+@@ -229,13 +258,49 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -10657,13 +10699,13 @@
 +{
 +  return (IsUnlocked () || mAllowDangerousCommands);
 +}
-+
+ 
 +STATIC BOOLEAN
 +IsRpmbOperationAllowed (VOID)
 +{
 +  return mAllowRpmbOperations;
 +}
- 
++
 +STATIC BOOLEAN
 +IsCriticalCmdAllowed (VOID)
 +{
@@ -10695,7 +10737,7 @@
  
  #define NAND_PAGES_PER_BLOCK 64
  
-@@ -351,8 +409,8 @@
+@@ -351,8 +416,8 @@
    if (Reason == NULL)
      Reason = "";
  
@@ -10706,7 +10748,7 @@
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
        ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
        GetFastbootDeviceData ()->gTxBuffer);
-@@ -465,8 +523,8 @@
+@@ -465,8 +530,8 @@
    GetPartitionCount (&PartitionCount);
    /*Scan through partition entries, populate the attributes*/
    for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
@@ -10717,7 +10759,7 @@
  
      if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
        Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
-@@ -514,7 +572,7 @@
+@@ -514,7 +579,7 @@
      }
    }
    FastbootPublishVar ("has-slot:boot", "yes");
@@ -10726,7 +10768,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -546,8 +604,8 @@
+@@ -546,8 +611,8 @@
    if (!InitialPopulate) {
      /*Traverse through partition entries,count matching slots with boot */
      for (i = 0; i < PartitionCount; i++) {
@@ -10737,7 +10779,7 @@
        if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
          SlotCount++;
          Suffix = PartitionNameAscii + AsciiStrLen ("boot");
-@@ -1037,7 +1095,7 @@
+@@ -1037,7 +1102,7 @@
    INT32 Index;
    CHAR16 PartName[MAX_GPT_NAME_SIZE];
    CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -10746,7 +10788,7 @@
  
    StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
              (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
-@@ -1096,7 +1154,7 @@
+@@ -1096,7 +1161,7 @@
      return Status;
    }
  
@@ -10755,7 +10797,7 @@
    Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1251,7 +1309,7 @@
+@@ -1251,7 +1316,7 @@
      return Status;
    }
  
@@ -10764,7 +10806,7 @@
    Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1360,9 +1418,9 @@
+@@ -1360,9 +1425,9 @@
        DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
        return EFI_INVALID_PARAMETER;
      }
@@ -10776,7 +10818,7 @@
          IsCriticalPartition (PartitionNameFromMeta)) {
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return EFI_INVALID_PARAMETER;
-@@ -1475,10 +1533,7 @@
+@@ -1475,10 +1540,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -10788,27 +10830,27 @@
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1509,17 +1564,9 @@
+@@ -1509,17 +1571,9 @@
      return;
    }
  
 -  UnicodeSPrint (OutputString, sizeof (OutputString),
 -                 (CONST CHAR16 *)L"Downloading %d bytes\r\n", mNumDataBytes);
-+  AsciiSPrint (Response, sizeof (Response), "DATA%08x", (UINT32)mNumDataBytes);
- 
+-
 -  /* NumBytesString is a 8 bit string, InitStrLen is 4, and the AsciiStrnCpyS()
 -   * require "DestMax > SourceLen", so init length of Response as 13.
 -   */
 -  AsciiStrnCpyS (Response + InitStrLen, sizeof (Response) - InitStrLen,
 -                 NumBytesString, AsciiStrLen (NumBytesString));
--
++  AsciiSPrint (Response, sizeof (Response), "DATA%08x", (UINT32)mNumDataBytes);
+ 
 -  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response,
 -                sizeof (Response));
 +  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response, 12);
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1528,9 +1575,8 @@
+@@ -1528,9 +1582,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -10820,7 +10862,7 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1779,29 +1825,215 @@
+@@ -1779,29 +1832,215 @@
  }
  
  
@@ -11042,7 +11084,7 @@
  
    ExchangeFlashAndUsbDataBuf ();
    if (mFlashDataBuffer == NULL) {
-@@ -1814,17 +2046,17 @@
+@@ -1814,17 +2053,17 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -11063,7 +11105,7 @@
        FastbootFail ("Flashing is not allowed for Critical Partitions\n");
        return;
      }
-@@ -1870,6 +2102,178 @@
+@@ -1870,6 +2109,178 @@
      return;
    }
  
@@ -11242,7 +11284,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1919,8 +2323,18 @@
+@@ -1919,8 +2330,18 @@
                          mFlashDataBuffer, mFlashNumDataBytes);
      }
      else {
@@ -11262,7 +11304,7 @@
      }
      /* Signal the Block IO to update and reenumerate the parition table */
      if (Status == EFI_SUCCESS)  {
-@@ -1934,126 +2348,35 @@
+@@ -1934,126 +2355,35 @@
      goto out;
    }
  
@@ -11412,7 +11454,7 @@
    }
  
  out:
-@@ -2089,18 +2412,18 @@
+@@ -2089,18 +2419,18 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -11434,7 +11476,7 @@
        FastbootFail ("Erase is not allowed for Critical Partitions\n");
        return;
      }
-@@ -2193,7 +2516,7 @@
+@@ -2193,7 +2523,7 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -11443,7 +11485,7 @@
      FastbootFail ("Slot Change is not allowed in Lock State\n");
      return;
    }
-@@ -2224,12 +2547,12 @@
+@@ -2224,12 +2554,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -11458,7 +11500,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2582,7 @@
+@@ -2259,7 +2589,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -11467,7 +11509,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2335,7 +2658,7 @@
+@@ -2335,7 +2665,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -11476,7 +11518,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2677,10 @@
+@@ -2354,10 +2684,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -11490,7 +11532,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2695,7 @@
+@@ -2372,7 +2702,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -11499,10 +11541,77 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2723,142 @@
+@@ -2400,10 +2730,211 @@
    Finished = TRUE;
  }
  
++STATIC VOID
++OemRotBytesToHex (
++  IN  CONST UINT8 *In,
++  IN  UINTN       InLen,
++  OUT CHAR8       *Out,
++  IN  UINTN       OutSize
++  )
++{
++  STATIC CONST CHAR8 HexDigits[] = "0123456789abcdef";
++  UINTN Idx;
++
++  if ((Out == NULL) || (OutSize == 0)) {
++    return;
++  }
++
++  Out[0] = '\0';
++  if ((In == NULL) || (OutSize < ((InLen * 2U) + 1U))) {
++    return;
++  }
++
++  for (Idx = 0; Idx < InLen; Idx++) {
++    Out[Idx * 2U] = HexDigits[(In[Idx] >> 4) & 0x0FU];
++    Out[Idx * 2U + 1U] = HexDigits[In[Idx] & 0x0FU];
++  }
++  Out[InLen * 2U] = '\0';
++}
++
++STATIC VOID
++RefreshOemRotVars (VOID)
++{
++  NO_AVB_OEM_ROT_INFO RotInfo;
++  EFI_STATUS          Status;
++
++  ZeroMem (&RotInfo, sizeof (RotInfo));
++  Status = InspectNoAvbOemRot (NULL, 0, &RotInfo);
++  if (EFI_ERROR (Status) || !RotInfo.HasPublicKey) {
++    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "error");
++    AsciiStrCpyS (OemRotSourceStr, sizeof (OemRotSourceStr), "none");
++    AsciiStrCpyS (OemRotPkLenStr, sizeof (OemRotPkLenStr), "0");
++    OemRotPkSha256Str[0] = '\0';
++    OemRotDigestSha256Str[0] = '\0';
++    AsciiStrCpyS (OemRotOsVerStr, sizeof (OemRotOsVerStr), "0x0");
++    AsciiStrCpyS (OemRotSplStr, sizeof (OemRotSplStr), "0x0");
++    return;
++  }
++
++  if (!RotInfo.FromOemPartition) {
++    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "fallback");
++  } else if (RotInfo.IsUnlocked) {
++    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "unlocked");
++  } else {
++    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "ok");
++  }
++
++  AsciiStrCpyS (OemRotSourceStr, sizeof (OemRotSourceStr),
++                (RotInfo.SourceName[0] != '\0') ? RotInfo.SourceName : "unknown");
++  AsciiSPrint (OemRotPkLenStr, sizeof (OemRotPkLenStr), "%u", RotInfo.PublicKeyLen);
++  OemRotBytesToHex (RotInfo.PublicKeySha256, sizeof (RotInfo.PublicKeySha256),
++                    OemRotPkSha256Str, sizeof (OemRotPkSha256Str));
++  OemRotBytesToHex (RotInfo.RotDigestSha256, sizeof (RotInfo.RotDigestSha256),
++                    OemRotDigestSha256Str, sizeof (OemRotDigestSha256Str));
++  AsciiSPrint (OemRotOsVerStr, sizeof (OemRotOsVerStr), "0x%x",
++               RotInfo.SystemVersion);
++  AsciiSPrint (OemRotSplStr, sizeof (OemRotSplStr), "0x%x",
++               RotInfo.SystemSecurityLevel);
++}
++
 +STATIC VOID
 +RefreshTrailingBootVars (VOID)
 +{
@@ -11548,6 +11657,8 @@
 +    AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
 +                 "corrupt (slot=%a)", BootPartAscii);
 +  }
++
++  RefreshOemRotVars ();
 +}
 +
 +STATIC BOOLEAN
@@ -11643,7 +11754,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +2868,22 @@
+@@ -2413,17 +2944,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -11669,7 +11780,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3061,13 @@
+@@ -2601,6 +3137,13 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -11683,7 +11794,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,7 +3226,7 @@
+@@ -2759,7 +3302,7 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -11692,7 +11803,7 @@
          FastbootFail ("Snapshot Cancel is not allowed in Lock State");
          return;
        }
-@@ -2785,31 +3252,38 @@
+@@ -2785,31 +3328,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -11751,7 +11862,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3300,71 @@
+@@ -2826,37 +3376,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -11831,7 +11942,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3380,10 @@
+@@ -2872,8 +3456,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -11843,7 +11954,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3392,16 @@
+@@ -2882,8 +3468,16 @@
      return;
    }
  
@@ -11861,7 +11972,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3409,73 @@
+@@ -2891,26 +3485,73 @@
          return;
        }
  
@@ -11942,7 +12053,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,7 +3507,7 @@
+@@ -2942,7 +3583,7 @@
        return;
      }
    }
@@ -11951,7 +12062,7 @@
      FastbootFail (
            "Fastboot boot command is not available in locked device");
        return;
-@@ -2958,6 +3523,10 @@
+@@ -2958,6 +3599,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -11962,7 +12073,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3568,624 @@
+@@ -2999,20 +3644,727 @@
      goto out;
    }
  
@@ -12585,10 +12696,113 @@
 +  FastbootOkay ("");
 +}
 +
++STATIC VOID
++SendFastbootInfoLine (
++  IN CONST CHAR8 *Line
++  )
++{
++  FastbootInfo (Line);
++  WaitForTransferComplete ();
++}
++
++STATIC VOID
++CmdOemVerifyOemRot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
++{
++  NO_AVB_OEM_ROT_INFO RotInfo;
++  EFI_STATUS          Status;
++  Slot                CurSlot;
++  CHAR8               SlotAscii[MAX_SLOT_SUFFIX_SZ];
++  CHAR8               Line[FASTBOOT_RSP_BUF_SIZE];
++  CHAR8               PkHex[65];
++  CHAR8               RotHex[65];
++  CHAR8               BootPkHex[65];
++
++  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
++    FastbootFail ("Unknown command");
++    return;
++  }
++
++  RefreshOemRotVars ();
++  ZeroMem (&RotInfo, sizeof (RotInfo));
++  Status = InspectNoAvbOemRot (NULL, 0, &RotInfo);
++  if (EFI_ERROR (Status)) {
++    FastbootFail ("InspectNoAvbOemRot failed");
++    return;
++  }
++
++  CurSlot = GetCurrentSlotSuffix ();
++  ZeroMem (SlotAscii, sizeof (SlotAscii));
++  UnicodeStrToAsciiStrS (CurSlot.Suffix, SlotAscii, sizeof (SlotAscii));
++
++  OemRotBytesToHex (RotInfo.PublicKeySha256, sizeof (RotInfo.PublicKeySha256),
++                    PkHex, sizeof (PkHex));
++  OemRotBytesToHex (RotInfo.RotDigestSha256, sizeof (RotInfo.RotDigestSha256),
++                    RotHex, sizeof (RotHex));
++  OemRotBytesToHex (RotInfo.TrailingBootPkSha256,
++                    sizeof (RotInfo.TrailingBootPkSha256),
++                    BootPkHex, sizeof (BootPkHex));
++
++  AsciiSPrint (Line, sizeof (Line), "slot: %a",
++               (SlotAscii[0] != '\0') ? SlotAscii : "none");
++  SendFastbootInfoLine (Line);
++
++  AsciiSPrint (Line, sizeof (Line), "device_state: %a (noavb_color=green)",
++               RotInfo.IsUnlocked ? "unlocked" : "locked");
++  SendFastbootInfoLine (Line);
++
++  AsciiSPrint (Line, sizeof (Line), "oem_pk_source: %a",
++               (RotInfo.SourceName[0] != '\0') ? RotInfo.SourceName : "none");
++  SendFastbootInfoLine (Line);
++
++  AsciiSPrint (Line, sizeof (Line), "oem_pk_len: %u", RotInfo.PublicKeyLen);
++  SendFastbootInfoLine (Line);
++
++  AsciiSPrint (Line, sizeof (Line), "oem_pk_sha256: %a", PkHex);
++  SendFastbootInfoLine (Line);
++
++  AsciiSPrint (Line, sizeof (Line), "rot_digest_sha256: %a", RotHex);
++  SendFastbootInfoLine (Line);
++
++  AsciiSPrint (Line, sizeof (Line), "boot_os_ver: 0x%x spl: 0x%x",
++               RotInfo.SystemVersion, RotInfo.SystemSecurityLevel);
++  SendFastbootInfoLine (Line);
++
++  if (!RotInfo.HasTrailingBootAvb || (RotInfo.TrailingBootPkLen == 0)) {
++    SendFastbootInfoLine ("trailing_boot_pk: absent");
++  } else if (RotInfo.TrailingBootPkMatchesOem) {
++    SendFastbootInfoLine ("trailing_boot_pk: matches-oem");
++  } else {
++    BootPkHex[16] = '\0';
++    AsciiSPrint (Line, sizeof (Line),
++                 "trailing_boot_pk: differs-overridden (%a..., len=%u)",
++                 BootPkHex, RotInfo.TrailingBootPkLen);
++    SendFastbootInfoLine (Line);
++  }
++
++  if (!RotInfo.HasPublicKey) {
++    SendFastbootInfoLine ("result: FAIL (no public key available)");
++    FastbootFail ("No OEM public key found");
++    return;
++  }
++  if (!RotInfo.FromOemPartition) {
++    SendFastbootInfoLine ("result: FAIL (using non-OEM fallback key)");
++    FastbootFail ("OEM vbmeta partition key not found");
++    return;
++  }
++  if (RotInfo.IsUnlocked) {
++    SendFastbootInfoLine ("result: FAIL (device unlocked)");
++    FastbootFail ("Device is unlocked; KeyMint RoT will not match locked stock");
++    return;
++  }
++
++  SendFastbootInfoLine ("result: PASS (OEM RoT active)");
++  FastbootOkay ("OEM RoT PASS");
++}
++
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4197,186 @@
+@@ -3024,6 +4376,186 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -12775,7 +12989,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +4811,16 @@
+@@ -3458,6 +4990,16 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -12792,7 +13006,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +4891,10 @@
+@@ -3528,6 +5070,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -12803,7 +13017,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5109,7 @@
+@@ -3742,7 +5288,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -12812,7 +13026,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3826,15 +5193,25 @@
+@@ -3826,15 +5372,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -12843,7 +13057,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5226,12 @@
+@@ -3849,10 +5405,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -12859,7 +13073,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +5365,17 @@
+@@ -3986,6 +5544,18 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -12874,10 +13088,11 @@
 +      {"oem clearindex", CmdOemClearIndex},
 +      {"oem toggle-region", CmdOemToggleRegion},
 +      {"oem oemowninfo-get", CmdOemOwnInfoGet},
++      {"oem verify-oem-rot", CmdOemVerifyOemRot},
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +5384,7 @@
+@@ -3994,6 +5564,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -12885,7 +13100,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +5399,100 @@
+@@ -4008,14 +5579,107 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -12903,6 +13118,13 @@
 +  RefreshTrailingBootVars ();
 +  FastbootPublishVar ("trailing-boot", TrailingBootVarStr);
 +  FastbootPublishVar ("primary-boot-os", PrimaryBootOsVarStr);
++  FastbootPublishVar ("oem-rot-status", OemRotStatusStr);
++  FastbootPublishVar ("oem-rot-source", OemRotSourceStr);
++  FastbootPublishVar ("oem-rot-pk-len", OemRotPkLenStr);
++  FastbootPublishVar ("oem-rot-pk-sha256", OemRotPkSha256Str);
++  FastbootPublishVar ("oem-rot-digest-sha256", OemRotDigestSha256Str);
++  FastbootPublishVar ("oem-rot-os-ver", OemRotOsVerStr);
++  FastbootPublishVar ("oem-rot-spl", OemRotSplStr);
 +  if (MultiSlotBoot) {
 +    FastbootPublishVar ("has-slot:kernel_boot", "yes");
 +    FastbootPublishVar ("partition-type:kernel_boot_a", "raw");
@@ -12989,7 +13211,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +5603,9 @@
+@@ -4126,3 +5790,9 @@
  {
    return mState;
  }
@@ -13573,7 +13795,15 @@
 -
 --- a/QcomModulePkg/Library/avb/VerifiedBoot.c
 +++ b/QcomModulePkg/Library/avb/VerifiedBoot.c
-@@ -219,7 +219,7 @@
+@@ -40,6 +40,7 @@
+ #include "libavb/libavb.h"
+ #include <FastbootLib/FastbootCmds.h>
+ #include <Library/MenuKeysDetection.h>
++#include <Library/TrailingBoot.h>
+ #include <Library/VerifiedBootMenu.h>
+ #include <Library/LEOEMCertificate.h>
+ #include "AvbPopulateBccParams.h"
+@@ -219,7 +220,7 @@
      Status = EFI_OUT_OF_RESOURCES;
      goto out;
    }
@@ -13582,7 +13812,7 @@
  
    AvbStatus = Ops->get_size_of_partition (Ops,
                                            AsciiPname,
-@@ -345,7 +345,7 @@
+@@ -345,7 +346,7 @@
  
    /* Flow ahead searches for Images.Name to find "boot" so we make it as "boot"
     * as if we loaded from the boot partition */
@@ -13591,7 +13821,7 @@
    return Status;
  }
  
-@@ -385,7 +385,7 @@
+@@ -385,7 +386,7 @@
      goto Err;
    }
  
@@ -13600,7 +13830,7 @@
    Info-> NumLoadedImages++;
  
    return EFI_SUCCESS;
-@@ -469,6 +469,9 @@
+@@ -469,6 +470,9 @@
    if (BootImageLoaded) {
      ImageHdrBuffer = Info->Images[0].ImageBuffer;
      ImageHdrSize = BOOT_IMG_MAX_PAGE_SIZE;
@@ -13610,7 +13840,7 @@
    } else {
      Status = LoadImageHeader (Info->Pname, &ImageHdrBuffer, &ImageHdrSize);
      if (Status != EFI_SUCCESS ||
-@@ -537,7 +540,7 @@
+@@ -537,7 +541,7 @@
        Status = EFI_OUT_OF_RESOURCES;
        goto ErrImg;
      }
@@ -13619,7 +13849,7 @@
      Info->NumLoadedImages = 1;
    }
  
-@@ -653,7 +656,7 @@
+@@ -653,7 +657,7 @@
        goto Err;
      }
  
@@ -13628,7 +13858,7 @@
      ++(*ImgIdx);
    }
  
-@@ -694,15 +697,191 @@
+@@ -694,15 +698,875 @@
    return Status;
  }
  
@@ -13648,6 +13878,695 @@
 +STATIC UINT32 mNoAvbVbmetaSize = 0;
 +STATIC BOOLEAN mNoAvbVbhValid = FALSE;
 +
++#define NO_AVB_OEM_DEFAULT_OS_VER   (15U << 14)
++#define NO_AVB_OEM_DEFAULT_SPL      ((5U << 11) | ((2025U - 2000U) << 4) | 6U)
++#define NO_AVB_VBMETA_READ_SIZE     (64U * 1024U)
++#define NO_AVB_TAIL_READ_SIZE       (64U * 1024U)
++
++STATIC VOID
++BytesToHexLower (
++  IN  CONST UINT8 *In,
++  IN  UINTN       InLen,
++  OUT CHAR8       *Out,
++  IN  UINTN       OutSize
++  )
++{
++  STATIC CONST CHAR8 HexDigits[] = "0123456789abcdef";
++  UINTN Idx;
++
++  if ((Out == NULL) || (OutSize == 0)) {
++    return;
++  }
++
++  Out[0] = '\0';
++  if ((In == NULL) || (OutSize < ((InLen * 2U) + 1U))) {
++    return;
++  }
++
++  for (Idx = 0; Idx < InLen; Idx++) {
++    Out[Idx * 2U] = HexDigits[(In[Idx] >> 4) & 0x0FU];
++    Out[Idx * 2U + 1U] = HexDigits[In[Idx] & 0x0FU];
++  }
++  Out[InLen * 2U] = '\0';
++}
++
++STATIC EFI_STATUS
++ExtractAvb0PublicKey (
++  IN  CONST UINT8 *Vbm,
++  IN  UINTN       VbmSize,
++  OUT CONST UINT8 **OutPkPtr,
++  OUT UINT32      *OutPkLen
++  )
++{
++  UINT64 AuthSize;
++  UINT64 AuxSize;
++  UINT64 PkOff;
++  UINT64 PkSize;
++  UINT64 AuxStart;
++
++  if ((Vbm == NULL) || (OutPkPtr == NULL) || (OutPkLen == NULL)) {
++    return EFI_INVALID_PARAMETER;
++  }
++  *OutPkPtr = NULL;
++  *OutPkLen = 0;
++
++  if ((VbmSize < 256U) || (CompareMem (Vbm, "AVB0", 4) != 0)) {
++    return EFI_NOT_FOUND;
++  }
++
++  AuthSize = ReadBe64 (Vbm + 12);
++  AuxSize = ReadBe64 (Vbm + 20);
++  PkOff = ReadBe64 (Vbm + 64);
++  PkSize = ReadBe64 (Vbm + 72);
++
++  if (AuthSize > (UINT64)(VbmSize - 256U)) {
++    return EFI_COMPROMISED_DATA;
++  }
++  AuxStart = 256ULL + AuthSize;
++  if ((AuxStart > (UINT64)VbmSize) ||
++      (AuxSize > ((UINT64)VbmSize - AuxStart)) ||
++      (PkOff > AuxSize) ||
++      (PkSize > (AuxSize - PkOff)) ||
++      (PkSize == 0ULL) ||
++      (PkSize > (UINT64)NO_AVB_MAX_OEM_PK_SIZE)) {
++    return EFI_NOT_FOUND;
++  }
++
++  *OutPkPtr = Vbm + AuxStart + PkOff;
++  *OutPkLen = (UINT32)PkSize;
++  return EFI_SUCCESS;
++}
++
++STATIC EFI_STATUS
++ReadPartitionRangeSafe (
++  IN  CONST CHAR16 *PartName,
++  IN  UINT64       Offset,
++  IN  UINT32       ReqSize,
++  OUT UINT8        *OutBuf,
++  OUT UINT32       *OutReadBytes
++  )
++{
++  EFI_STATUS            Status;
++  PartiSelectFilter     HandleFilter;
++  HandleInfo            HandleInfoList[2];
++  UINT32                MaxHandles;
++  UINT32                BlkIOAttrib;
++  EFI_BLOCK_IO_PROTOCOL *BlkIo;
++  UINT32                BlockSize;
++  UINT64                PartBytes;
++  UINT64                Avail;
++  UINT32                ToRead;
++
++  if ((PartName == NULL) || (PartName[0] == L'\0') ||
++      (ReqSize == 0) || (OutBuf == NULL) || (OutReadBytes == NULL)) {
++    return EFI_INVALID_PARAMETER;
++  }
++  *OutReadBytes = 0;
++
++  BlkIOAttrib = BLK_IO_SEL_PARTITIONED_MBR |
++                BLK_IO_SEL_PARTITIONED_GPT |
++                BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
++                BLK_IO_SEL_MATCH_PARTITION_LABEL;
++  ZeroMem (&HandleFilter, sizeof (HandleFilter));
++  HandleFilter.PartitionLabel = (CHAR16 *)PartName;
++  MaxHandles = ARRAY_SIZE (HandleInfoList);
++
++  Status = GetBlkIOHandles (BlkIOAttrib, &HandleFilter, HandleInfoList, &MaxHandles);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++  if (MaxHandles == 0) {
++    return EFI_NOT_FOUND;
++  }
++  if (MaxHandles != 1) {
++    return EFI_LOAD_ERROR;
++  }
++
++  BlkIo = HandleInfoList[0].BlkIo;
++  if ((BlkIo == NULL) || (BlkIo->Media == NULL) || (BlkIo->Media->BlockSize == 0)) {
++    return EFI_VOLUME_CORRUPTED;
++  }
++
++  BlockSize = BlkIo->Media->BlockSize;
++  if (BlkIo->Media->LastBlock > (MAX_UINT64 / (UINT64)BlockSize) - 1ULL) {
++    return EFI_BAD_BUFFER_SIZE;
++  }
++  PartBytes = (BlkIo->Media->LastBlock + 1ULL) * (UINT64)BlockSize;
++  if ((Offset >= PartBytes) || ((Offset % BlockSize) != 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  Avail = PartBytes - Offset;
++  ToRead = (Avail < (UINT64)ReqSize) ? (UINT32)Avail : ReqSize;
++  ToRead = (ToRead / BlockSize) * BlockSize;
++  if (ToRead < BlockSize) {
++    return EFI_BAD_BUFFER_SIZE;
++  }
++
++  Status = BlkIo->ReadBlocks (BlkIo,
++                              BlkIo->Media->MediaId,
++                              Offset / BlockSize,
++                              ToRead,
++                              OutBuf);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  *OutReadBytes = ToRead;
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
++ResolveNoAvbOemPublicKey (
++  OUT UINT8   *OutPkBuf OPTIONAL,
++  IN  UINTN   OutPkBufSize,
++  OUT UINT32  *OutPkLen,
++  OUT CHAR8   *OutSourceName,
++  IN  UINTN   OutSourceNameSize
++  )
++{
++  STATIC CONST CHAR16 * CONST CandidatesSlotA[] = {
++    L"vbmeta_system_a",
++    L"vbmeta_system_b",
++    L"vbmeta_a",
++    L"vbmeta_b",
++    L"vbmeta_system",
++    L"vbmeta",
++  };
++  STATIC CONST CHAR16 * CONST CandidatesSlotB[] = {
++    L"vbmeta_system_b",
++    L"vbmeta_system_a",
++    L"vbmeta_b",
++    L"vbmeta_a",
++    L"vbmeta_system",
++    L"vbmeta",
++  };
++  STATIC CONST CHAR16 * CONST CandidatesSingle[] = {
++    L"vbmeta_system",
++    L"vbmeta",
++    L"vbmeta_system_a",
++    L"vbmeta_system_b",
++    L"vbmeta_a",
++    L"vbmeta_b",
++  };
++  CONST CHAR16 * CONST *Candidates = CandidatesSingle;
++  UINTN        CandidateCount = ARRAY_SIZE (CandidatesSingle);
++  Slot         CurSlot = GetCurrentSlotSuffix ();
++  UINT8        *Buf;
++  UINTN        Idx;
++  EFI_STATUS   Status;
++
++  if (OutPkLen == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++  *OutPkLen = 0;
++  if ((OutSourceName != NULL) && (OutSourceNameSize > 0)) {
++    OutSourceName[0] = '\0';
++  }
++
++  if (StrCmp (CurSlot.Suffix, L"_a") == 0) {
++    Candidates = CandidatesSlotA;
++    CandidateCount = ARRAY_SIZE (CandidatesSlotA);
++  } else if (StrCmp (CurSlot.Suffix, L"_b") == 0) {
++    Candidates = CandidatesSlotB;
++    CandidateCount = ARRAY_SIZE (CandidatesSlotB);
++  }
++
++  Buf = AllocateZeroPool (NO_AVB_VBMETA_READ_SIZE);
++  if (Buf == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = EFI_NOT_FOUND;
++  for (Idx = 0; Idx < CandidateCount; Idx++) {
++    UINT32      ReadBytes = 0;
++    CONST UINT8 *PkPtr = NULL;
++    UINT32      PkLen = 0;
++
++    if (EFI_ERROR (ReadPartitionRangeSafe (Candidates[Idx], 0,
++                                           NO_AVB_VBMETA_READ_SIZE,
++                                           Buf, &ReadBytes))) {
++      continue;
++    }
++
++    if (EFI_ERROR (ExtractAvb0PublicKey (Buf, ReadBytes, &PkPtr, &PkLen))) {
++      continue;
++    }
++
++    if (OutPkBuf != NULL) {
++      if (OutPkBufSize < (UINTN)PkLen) {
++        Status = EFI_BUFFER_TOO_SMALL;
++        break;
++      }
++      CopyMem (OutPkBuf, PkPtr, PkLen);
++    }
++
++    *OutPkLen = PkLen;
++    if ((OutSourceName != NULL) && (OutSourceNameSize > 0)) {
++      UnicodeStrToAsciiStrS (Candidates[Idx], OutSourceName, OutSourceNameSize);
++    }
++    Status = EFI_SUCCESS;
++    break;
++  }
++
++  FreePool (Buf);
++  return Status;
++}
++
++STATIC VOID
++ComputePublicKeyAndRotSha256 (
++  IN  CONST UINT8 *PkPtr,
++  IN  UINT32      PkLen,
++  OUT UINT8       *OutPkSha256,
++  OUT UINT8       *OutRotSha256
++  )
++{
++  AvbSHA256Ctx Ctx;
++  UINT8        UnlockedFlag = 0;
++
++  if ((PkPtr == NULL) || (PkLen == 0)) {
++    if (OutPkSha256 != NULL) {
++      ZeroMem (OutPkSha256, AVB_SHA256_DIGEST_SIZE);
++    }
++    if (OutRotSha256 != NULL) {
++      ZeroMem (OutRotSha256, AVB_SHA256_DIGEST_SIZE);
++    }
++    return;
++  }
++
++  if (OutPkSha256 != NULL) {
++    avb_sha256_init (&Ctx);
++    avb_sha256_update (&Ctx, (CONST uint8_t *)PkPtr, (size_t)PkLen);
++    CopyMem (OutPkSha256, avb_sha256_final (&Ctx), AVB_SHA256_DIGEST_SIZE);
++  }
++
++  if (OutRotSha256 != NULL) {
++    avb_sha256_init (&Ctx);
++    avb_sha256_update (&Ctx, (CONST uint8_t *)PkPtr, (size_t)PkLen);
++    avb_sha256_update (&Ctx, &UnlockedFlag, sizeof (UnlockedFlag));
++    CopyMem (OutRotSha256, avb_sha256_final (&Ctx), AVB_SHA256_DIGEST_SIZE);
++  }
++}
++
++STATIC VOID
++ParseAvb0MetadataFromSlice (
++  IN  CONST UINT8 *Vbm,
++  IN  UINTN       VbmSize,
++  OUT UINT8       *OutPkBuf OPTIONAL,
++  IN  UINTN       OutPkBufSize,
++  OUT UINT32      *OutPkLen OPTIONAL,
++  OUT UINT8       *OutPkSha256 OPTIONAL,
++  OUT UINT32      *OutOsVer OPTIONAL,
++  OUT UINT32      *OutSpl OPTIONAL,
++  OUT UINT8       *OutVbhDigest OPTIONAL,
++  OUT UINT32      *OutVbmetaSize OPTIONAL
++  )
++{
++  CONST UINT8 *PkPtr = NULL;
++  UINT32      PkLen = 0;
++  CONST CHAR8 *PropVal = NULL;
++  size_t      PropSize = 0;
++
++  if ((Vbm == NULL) || (VbmSize < 256U) || (CompareMem (Vbm, "AVB0", 4) != 0)) {
++    return;
++  }
++
++  if (!EFI_ERROR (ExtractAvb0PublicKey (Vbm, VbmSize, &PkPtr, &PkLen))) {
++    if ((OutPkBuf != NULL) && (OutPkBufSize >= (UINTN)PkLen)) {
++      CopyMem (OutPkBuf, PkPtr, PkLen);
++    }
++    if (OutPkLen != NULL) {
++      *OutPkLen = PkLen;
++    }
++    if (OutPkSha256 != NULL) {
++      ComputePublicKeyAndRotSha256 (PkPtr, PkLen, OutPkSha256, NULL);
++    }
++  }
++
++  PropVal = avb_property_lookup ((CONST uint8_t *)Vbm,
++                                 (size_t)VbmSize,
++                                 "com.android.build.boot.os_version",
++                                 0,
++                                 &PropSize);
++  if ((PropVal != NULL) && (PropSize > 0) && (OutOsVer != NULL)) {
++    *OutOsVer = ParseFooterOsVersion (PropVal, PropSize);
++  }
++
++  PropVal = avb_property_lookup ((CONST uint8_t *)Vbm,
++                                 (size_t)VbmSize,
++                                 "com.android.build.boot.security_patch",
++                                 0,
++                                 &PropSize);
++  if ((PropVal != NULL) && (PropSize > 0) && (OutSpl != NULL)) {
++    *OutSpl = ParseFooterSecPatch (PropVal, PropSize);
++  }
++
++  if (OutVbhDigest != NULL) {
++    AvbSHA256Ctx VbhCtx;
++    avb_sha256_init (&VbhCtx);
++    avb_sha256_update (&VbhCtx, (CONST uint8_t *)Vbm, (size_t)VbmSize);
++    CopyMem (OutVbhDigest, avb_sha256_final (&VbhCtx), AVB_SHA256_DIGEST_SIZE);
++  }
++  if (OutVbmetaSize != NULL) {
++    *OutVbmetaSize = (UINT32)VbmSize;
++  }
++}
++
++STATIC VOID
++InspectBootBufferAvb (
++  IN  CONST VOID  *BootBuf,
++  IN  UINTN       BootSize,
++  OUT BOOLEAN     *OutHasAvbFtr,
++  OUT UINT8       *OutBootPkBuf OPTIONAL,
++  IN  UINTN       OutBootPkBufSize,
++  OUT UINT32      *OutBootPkLen,
++  OUT UINT8       *OutBootPkSha256,
++  OUT UINT32      *OutFtrOsVer,
++  OUT UINT32      *OutFtrSpl,
++  OUT UINT32      *OutHdrOsVer,
++  OUT UINT32      *OutHdrSpl,
++  OUT UINT8       *OutVbhDigest OPTIONAL,
++  OUT UINT32      *OutVbmetaSize OPTIONAL
++  )
++{
++  CONST UINT8 *Bytes = (CONST UINT8 *)BootBuf;
++
++  *OutHasAvbFtr = FALSE;
++  *OutBootPkLen = 0;
++  ZeroMem (OutBootPkSha256, AVB_SHA256_DIGEST_SIZE);
++  *OutFtrOsVer = 0;
++  *OutFtrSpl = 0;
++  *OutHdrOsVer = 0;
++  *OutHdrSpl = 0;
++
++  if ((Bytes == NULL) || (BootSize == 0)) {
++    return;
++  }
++
++  if ((BootSize >= sizeof (boot_img_hdr_v3)) &&
++      (((CONST boot_img_hdr *)Bytes)->header_version >= BOOT_HEADER_VERSION_THREE)) {
++    UINT32 OsVerRaw = ((CONST boot_img_hdr_v3 *)Bytes)->os_version;
++    if (OsVerRaw != 0) {
++      *OutHdrOsVer = (OsVerRaw >> 11) & 0x1FFFFFU;
++      *OutHdrSpl = OsVerRaw & 0x7FFU;
++    }
++  }
++
++  if (BootSize >= 64U) {
++    CONST UINT8 *Footer = Bytes + BootSize - 64U;
++    if (CompareMem (Footer, "AVBf", 4) == 0) {
++      UINT64 VbmetaOff = ReadBe64 (Footer + 20);
++      UINT64 VbmetaSize = ReadBe64 (Footer + 28);
++      if ((VbmetaOff < (UINT64)BootSize) &&
++          (VbmetaSize >= 256ULL) &&
++          (VbmetaSize <= ((UINT64)BootSize - VbmetaOff))) {
++        CONST UINT8 *Vbm = Bytes + VbmetaOff;
++        if (CompareMem (Vbm, "AVB0", 4) == 0) {
++          *OutHasAvbFtr = TRUE;
++          ParseAvb0MetadataFromSlice (Vbm,
++                                      (UINTN)VbmetaSize,
++                                      OutBootPkBuf,
++                                      OutBootPkBufSize,
++                                      OutBootPkLen,
++                                      OutBootPkSha256,
++                                      OutFtrOsVer,
++                                      OutFtrSpl,
++                                      OutVbhDigest,
++                                      OutVbmetaSize);
++        }
++      }
++    }
++  }
++}
++
++STATIC VOID
++InspectTrailingBootAvbOnDisk (
++  OUT BOOLEAN *OutHasAvbFtr,
++  OUT UINT8   *OutBootPkBuf OPTIONAL,
++  IN  UINTN   OutBootPkBufSize,
++  OUT UINT32  *OutBootPkLen,
++  OUT UINT8   *OutBootPkSha256,
++  OUT UINT32  *OutFtrOsVer,
++  OUT UINT32  *OutFtrSpl,
++  OUT UINT32  *OutHdrOsVer,
++  OUT UINT32  *OutHdrSpl
++  )
++{
++  CHAR16                  BootPartName[MAX_GPT_NAME_SIZE];
++  PABL_TRAILING_BOOT_META Meta;
++  UINT8                   *Buf;
++  UINT32                  ReadBytes = 0;
++  UINT64                  TailWinStart;
++  UINT64                  PayloadEnd;
++  UINT64                  FooterRelOff;
++
++  *OutHasAvbFtr = FALSE;
++  *OutBootPkLen = 0;
++  ZeroMem (OutBootPkSha256, AVB_SHA256_DIGEST_SIZE);
++  *OutFtrOsVer = 0;
++  *OutFtrSpl = 0;
++  *OutHdrOsVer = 0;
++  *OutHdrSpl = 0;
++
++  ZeroMem (BootPartName, sizeof (BootPartName));
++  if (EFI_ERROR (ResolveBootPartitionForSlot (NULL, BootPartName,
++                                              ARRAY_SIZE (BootPartName))) ||
++      EFI_ERROR (ReadTrailingBootMeta (BootPartName, &Meta)) ||
++      (Meta.PayloadSize < BOOT_IMG_MAX_PAGE_SIZE)) {
++    return;
++  }
++
++  Buf = AllocateZeroPool (NO_AVB_TAIL_READ_SIZE);
++  if (Buf == NULL) {
++    return;
++  }
++
++  if (!EFI_ERROR (ReadPartitionRangeSafe (BootPartName, Meta.PayloadOffset,
++                                          BOOT_IMG_MAX_PAGE_SIZE,
++                                          Buf, &ReadBytes)) &&
++      (ReadBytes >= sizeof (boot_img_hdr_v3)) &&
++      (((CONST boot_img_hdr *)Buf)->header_version >= BOOT_HEADER_VERSION_THREE)) {
++    UINT32 OsVerRaw = ((CONST boot_img_hdr_v3 *)Buf)->os_version;
++    if (OsVerRaw != 0) {
++      *OutHdrOsVer = (OsVerRaw >> 11) & 0x1FFFFFU;
++      *OutHdrSpl = OsVerRaw & 0x7FFU;
++    }
++  }
++
++  PayloadEnd = Meta.PayloadOffset + Meta.PayloadSize;
++  TailWinStart = (PayloadEnd > (UINT64)NO_AVB_TAIL_READ_SIZE)
++                     ? (PayloadEnd - (UINT64)NO_AVB_TAIL_READ_SIZE)
++                     : Meta.PayloadOffset;
++  TailWinStart &= ~((UINT64)BOOT_IMG_MAX_PAGE_SIZE - 1ULL);
++  if (TailWinStart < Meta.PayloadOffset) {
++    TailWinStart = Meta.PayloadOffset;
++  }
++
++  if (!EFI_ERROR (ReadPartitionRangeSafe (BootPartName, TailWinStart,
++                                          NO_AVB_TAIL_READ_SIZE,
++                                          Buf, &ReadBytes))) {
++    FooterRelOff = PayloadEnd - 64ULL - TailWinStart;
++    if ((FooterRelOff + 64ULL) <= (UINT64)ReadBytes) {
++      CONST UINT8 *Footer = Buf + FooterRelOff;
++      if (CompareMem (Footer, "AVBf", 4) == 0) {
++        UINT64 VbmetaOff = ReadBe64 (Footer + 20);
++        UINT64 VbmetaSize = ReadBe64 (Footer + 28);
++        if ((VbmetaOff < Meta.PayloadSize) &&
++            (VbmetaSize >= 256ULL) &&
++            (VbmetaSize <= (Meta.PayloadSize - VbmetaOff)) &&
++            (VbmetaSize <= (UINT64)NO_AVB_TAIL_READ_SIZE)) {
++          UINT64 VbmAbs = Meta.PayloadOffset + VbmetaOff;
++          if ((VbmAbs >= TailWinStart) &&
++              ((VbmAbs - TailWinStart + VbmetaSize) <= (UINT64)ReadBytes)) {
++            CONST UINT8 *Vbm = Buf + (VbmAbs - TailWinStart);
++            if (CompareMem (Vbm, "AVB0", 4) == 0) {
++              *OutHasAvbFtr = TRUE;
++              ParseAvb0MetadataFromSlice (Vbm,
++                                          (UINTN)VbmetaSize,
++                                          OutBootPkBuf,
++                                          OutBootPkBufSize,
++                                          OutBootPkLen,
++                                          OutBootPkSha256,
++                                          OutFtrOsVer,
++                                          OutFtrSpl,
++                                          NULL,
++                                          NULL);
++            }
++          } else {
++            UINT64 VbmAligned = VbmAbs & ~((UINT64)BOOT_IMG_MAX_PAGE_SIZE - 1ULL);
++            UINT64 Shift = VbmAbs - VbmAligned;
++            UINT32 Need = (UINT32)MIN ((UINT64)NO_AVB_TAIL_READ_SIZE,
++                                       ((Shift + VbmetaSize + 4095ULL) & ~4095ULL));
++            if (!EFI_ERROR (ReadPartitionRangeSafe (BootPartName, VbmAligned,
++                                                    Need, Buf, &ReadBytes)) &&
++                ((Shift + VbmetaSize) <= (UINT64)ReadBytes)) {
++              CONST UINT8 *Vbm = Buf + Shift;
++              if (CompareMem (Vbm, "AVB0", 4) == 0) {
++                *OutHasAvbFtr = TRUE;
++                ParseAvb0MetadataFromSlice (Vbm,
++                                            (UINTN)VbmetaSize,
++                                            OutBootPkBuf,
++                                            OutBootPkBufSize,
++                                            OutBootPkLen,
++                                            OutBootPkSha256,
++                                            OutFtrOsVer,
++                                            OutFtrSpl,
++                                            NULL,
++                                            NULL);
++              }
++            }
++          }
++        }
++      }
++    }
++  }
++
++  FreePool (Buf);
++}
++
++STATIC VOID
++SelectNoAvbOsVerAndSpl (
++  IN  BOOLEAN FromOemPartition,
++  IN  BOOLEAN BootPkMatchesOem,
++  IN  UINT32  FtrOsVer,
++  IN  UINT32  FtrSpl,
++  IN  UINT32  HdrOsVer,
++  IN  UINT32  HdrSpl,
++  OUT UINT32  *OutOsVer,
++  OUT UINT32  *OutSpl
++  )
++{
++  UINT32 OsVer = FtrOsVer;
++  UINT32 Spl = FtrSpl;
++
++  if ((OsVer == 0) || (Spl == 0)) {
++    if (!FromOemPartition || BootPkMatchesOem) {
++      if (OsVer == 0) {
++        OsVer = HdrOsVer;
++      }
++      if (Spl == 0) {
++        Spl = HdrSpl;
++      }
++    }
++    if (OsVer == 0) {
++      OsVer = NO_AVB_OEM_DEFAULT_OS_VER;
++    }
++    if (Spl == 0) {
++      Spl = NO_AVB_OEM_DEFAULT_SPL;
++    }
++  }
++
++  *OutOsVer = OsVer;
++  *OutSpl = Spl;
++}
++
++EFI_STATUS
++InspectNoAvbOemRot (
++  IN  CONST VOID          *BootBuf OPTIONAL,
++  IN  UINTN               BootSize,
++  OUT NO_AVB_OEM_ROT_INFO *OutInfo
++  )
++{
++  STATIC CONST UINT8 FallbackPk[32] = {
++    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
++    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
++    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A,
++    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A
++  };
++  UINT8   *OemPkBuf;
++  UINT8   *BootPkBuf;
++  UINT32  OemPkLen = 0;
++  UINT32  BootPkLen = 0;
++  UINT8   BootPkSha256[32];
++  BOOLEAN HasAvbFtr = FALSE;
++  UINT32  FtrOsVer = 0;
++  UINT32  FtrSpl = 0;
++  UINT32  HdrOsVer = 0;
++  UINT32  HdrSpl = 0;
++
++  if (OutInfo == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  ZeroMem (OutInfo, sizeof (*OutInfo));
++  OutInfo->IsUnlocked = IsUnlocked ();
++
++  OemPkBuf = AllocateZeroPool (NO_AVB_MAX_OEM_PK_SIZE);
++  BootPkBuf = AllocateZeroPool (NO_AVB_MAX_OEM_PK_SIZE);
++  if ((OemPkBuf == NULL) || (BootPkBuf == NULL)) {
++    if (OemPkBuf != NULL) {
++      FreePool (OemPkBuf);
++    }
++    if (BootPkBuf != NULL) {
++      FreePool (BootPkBuf);
++    }
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  if (!EFI_ERROR (ResolveNoAvbOemPublicKey (OemPkBuf, NO_AVB_MAX_OEM_PK_SIZE,
++                                            &OemPkLen, OutInfo->SourceName,
++                                            sizeof (OutInfo->SourceName))) &&
++      (OemPkLen > 0)) {
++    OutInfo->FromOemPartition = TRUE;
++    OutInfo->HasPublicKey = TRUE;
++    OutInfo->PublicKeyLen = OemPkLen;
++    ComputePublicKeyAndRotSha256 (OemPkBuf, OemPkLen,
++                                  OutInfo->PublicKeySha256,
++                                  OutInfo->RotDigestSha256);
++  }
++
++  if ((BootBuf != NULL) && (BootSize > 0)) {
++    InspectBootBufferAvb (BootBuf, BootSize, &HasAvbFtr,
++                          BootPkBuf, NO_AVB_MAX_OEM_PK_SIZE, &BootPkLen,
++                          BootPkSha256, &FtrOsVer, &FtrSpl,
++                          &HdrOsVer, &HdrSpl, NULL, NULL);
++  } else {
++    InspectTrailingBootAvbOnDisk (&HasAvbFtr,
++                                  BootPkBuf, NO_AVB_MAX_OEM_PK_SIZE, &BootPkLen,
++                                  BootPkSha256, &FtrOsVer, &FtrSpl,
++                                  &HdrOsVer, &HdrSpl);
++  }
++
++  OutInfo->HasTrailingBootAvb = HasAvbFtr;
++  OutInfo->TrailingBootPkLen = BootPkLen;
++  CopyMem (OutInfo->TrailingBootPkSha256, BootPkSha256, sizeof (BootPkSha256));
++
++  if (OutInfo->FromOemPartition && (BootPkLen > 0) &&
++      (CompareMem (OutInfo->PublicKeySha256, BootPkSha256, 32) == 0)) {
++    OutInfo->TrailingBootPkMatchesOem = TRUE;
++  }
++
++  if (!OutInfo->HasPublicKey) {
++    if (BootPkLen > 0) {
++      OutInfo->HasPublicKey = TRUE;
++      OutInfo->PublicKeyLen = BootPkLen;
++      AsciiStrCpyS (OutInfo->SourceName, sizeof (OutInfo->SourceName),
++                    "boot-fallback");
++      ComputePublicKeyAndRotSha256 (BootPkBuf, BootPkLen,
++                                    OutInfo->PublicKeySha256,
++                                    OutInfo->RotDigestSha256);
++    } else {
++      OutInfo->HasPublicKey = TRUE;
++      OutInfo->PublicKeyLen = sizeof (FallbackPk);
++      AsciiStrCpyS (OutInfo->SourceName, sizeof (OutInfo->SourceName),
++                    "static-fallback");
++      ComputePublicKeyAndRotSha256 (FallbackPk, sizeof (FallbackPk),
++                                    OutInfo->PublicKeySha256,
++                                    OutInfo->RotDigestSha256);
++    }
++  }
++
++  SelectNoAvbOsVerAndSpl (OutInfo->FromOemPartition,
++                          OutInfo->TrailingBootPkMatchesOem,
++                          FtrOsVer, FtrSpl, HdrOsVer, HdrSpl,
++                          &OutInfo->SystemVersion,
++                          &OutInfo->SystemSecurityLevel);
++
++  FreePool (OemPkBuf);
++  FreePool (BootPkBuf);
++  return EFI_SUCCESS;
++}
++
 +STATIC VOID
 +ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
 +{
@@ -13658,106 +14577,84 @@
 +    0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A
 +  };
 +  KMRotAndBootState Data;
-+  UINT8 VbhDigest[AVB_SHA256_DIGEST_SIZE];
++  UINT8        VbhDigest[AVB_SHA256_DIGEST_SIZE];
 +  AvbSHA256Ctx VbhCtx;
-+  BOOLEAN HaveVbh = FALSE;
-+  BOOLEAN HaveAvbFtr = FALSE;
-+  EFI_STATUS KmStatus;
-+  EFI_STATUS VbhStatus;
++  BOOLEAN      HaveVbh = FALSE;
++  BOOLEAN      HaveAvbFtr = FALSE;
++  BOOLEAN      FromOemPartition = FALSE;
++  BOOLEAN      BootPkMatchesOem = FALSE;
++  UINT8        *OemPkBuf = NULL;
++  UINT8        *BootPkBuf = NULL;
++  UINT32       OemPkLen = 0;
++  UINT32       BootPkLen = 0;
++  CHAR8        PkSource[NO_AVB_ROT_SRC_MAX_LEN];
++  UINT8        OemPkSha256[AVB_SHA256_DIGEST_SIZE];
++  UINT8        BootPkSha256[AVB_SHA256_DIGEST_SIZE];
++  UINT8        RotSha256[AVB_SHA256_DIGEST_SIZE];
++  CHAR8        PkHex[65];
++  CHAR8        RotHex[65];
++  UINT32       FtrOsVer = 0;
++  UINT32       FtrSpl = 0;
++  UINT32       HdrOsVer = 0;
++  UINT32       HdrSpl = 0;
++  UINT32       VbmSize = 0;
++  EFI_STATUS   KmStatus;
++  EFI_STATUS   VbhStatus;
 +
 +  ZeroMem (&Data, sizeof (Data));
 +  ZeroMem (VbhDigest, sizeof (VbhDigest));
++  ZeroMem (OemPkSha256, sizeof (OemPkSha256));
++  ZeroMem (BootPkSha256, sizeof (BootPkSha256));
++  ZeroMem (RotSha256, sizeof (RotSha256));
++  PkSource[0] = '\0';
 +  mNoAvbVbhValid = FALSE;
 +  mNoAvbVbmetaSize = 0;
 +  /* Never pass Color != GREEN to avoid triggering SetFuse in KeyMasterSetRotAndBootState. */
 +  Data.Color = GREEN;
 +  Data.IsUnlocked = FALSE;
 +
-+  if (OrigBootBuf != NULL && OrigBootSize >= 64) {
-+    CONST UINT8 *Footer = (CONST UINT8 *)OrigBootBuf + OrigBootSize - 64;
-+    if (CompareMem (Footer, "AVBf", 4) == 0) {
-+      UINT64 VbmetaOff = ReadBe64 (Footer + 20);
-+      UINT64 VbmetaSize = ReadBe64 (Footer + 28);
-+      if (VbmetaOff < (UINT64)OrigBootSize &&
-+          VbmetaSize >= 256 &&
-+          VbmetaSize <= (UINT64)OrigBootSize - VbmetaOff) {
-+        CONST UINT8 *Vbm = (CONST UINT8 *)OrigBootBuf + VbmetaOff;
-+        if (CompareMem (Vbm, "AVB0", 4) == 0) {
-+          UINT64 AuthSize = ReadBe64 (Vbm + 12);
-+          UINT64 AuxSize = ReadBe64 (Vbm + 20);
-+          UINT64 PkOff = ReadBe64 (Vbm + 64);
-+          UINT64 PkSize = ReadBe64 (Vbm + 72);
-+          UINT64 AuxStart = 256 + AuthSize;
-+          CONST CHAR8 *PropVal = NULL;
-+          size_t PropSize = 0;
++  OemPkBuf = AllocateZeroPool (NO_AVB_MAX_OEM_PK_SIZE);
++  BootPkBuf = AllocateZeroPool (NO_AVB_MAX_OEM_PK_SIZE);
 +
-+          if (AuthSize <= VbmetaSize - 256 &&
-+              AuxStart <= VbmetaSize &&
-+              AuxSize <= VbmetaSize - AuxStart &&
-+              PkOff <= AuxSize &&
-+              PkSize <= AuxSize - PkOff &&
-+              PkSize > 0) {
-+            Data.PublicKey = (CONST CHAR8 *)(Vbm + AuxStart + PkOff);
-+            Data.PublicKeyLength = (UINT32)PkSize;
-+          }
-+
-+          PropVal = avb_property_lookup ((CONST uint8_t *)Vbm,
-+                                         (size_t)VbmetaSize,
-+                                         "com.android.build.boot.os_version",
-+                                         0,
-+                                         &PropSize);
-+          if (PropVal != NULL && PropSize > 0) {
-+            Data.SystemVersion = ParseFooterOsVersion (PropVal, PropSize);
-+          }
-+
-+          PropVal = avb_property_lookup ((CONST uint8_t *)Vbm,
-+                                         (size_t)VbmetaSize,
-+                                         "com.android.build.boot.security_patch",
-+                                         0,
-+                                         &PropSize);
-+          if (PropVal != NULL && PropSize > 0) {
-+            Data.SystemSecurityLevel = ParseFooterSecPatch (PropVal, PropSize);
-+          }
-+
-+          avb_sha256_init (&VbhCtx);
-+          avb_sha256_update (&VbhCtx, (CONST uint8_t *)Vbm, (size_t)VbmetaSize);
-+          CopyMem (VbhDigest, avb_sha256_final (&VbhCtx), AVB_SHA256_DIGEST_SIZE);
-+          mNoAvbVbmetaSize = (UINT32)VbmetaSize;
-+          HaveVbh = TRUE;
-+          HaveAvbFtr = TRUE;
-+        }
-+      }
-+    }
++  if ((OemPkBuf != NULL) &&
++      !EFI_ERROR (ResolveNoAvbOemPublicKey (OemPkBuf, NO_AVB_MAX_OEM_PK_SIZE,
++                                            &OemPkLen, PkSource,
++                                            sizeof (PkSource))) &&
++      (OemPkLen > 0)) {
++    FromOemPartition = TRUE;
++    Data.PublicKey = (CONST CHAR8 *)OemPkBuf;
++    Data.PublicKeyLength = OemPkLen;
++    ComputePublicKeyAndRotSha256 (OemPkBuf, OemPkLen, OemPkSha256, NULL);
 +  }
 +
-+  if (Data.SystemVersion == 0 || Data.SystemSecurityLevel == 0) {
-+    if (Info->Images[0].ImageBuffer != NULL &&
-+        Info->Images[0].ImageSize >= sizeof (boot_img_hdr_v3) &&
-+        ((boot_img_hdr *)(Info->Images[0].ImageBuffer))->header_version >=
-+            BOOT_HEADER_VERSION_THREE) {
-+      UINT32 OsVerRaw =
-+          ((boot_img_hdr_v3 *)(Info->Images[0].ImageBuffer))->os_version;
-+      if (OsVerRaw != 0) {
-+        if (Data.SystemVersion == 0) {
-+          Data.SystemVersion = (OsVerRaw >> 11) & 0x1FFFFF;
-+        }
-+        if (Data.SystemSecurityLevel == 0) {
-+          Data.SystemSecurityLevel = OsVerRaw & 0x7FF;
-+        }
-+      }
-+    }
-+    if (Data.SystemVersion == 0) {
-+      Data.SystemVersion = (15U << 14);
-+    }
-+    if (Data.SystemSecurityLevel == 0) {
-+      Data.SystemSecurityLevel = (5U << 11) | ((2025U - 2000U) << 4) | 6U;
-+    }
++  InspectBootBufferAvb (OrigBootBuf, OrigBootSize, &HaveAvbFtr,
++                        BootPkBuf, (BootPkBuf != NULL) ? NO_AVB_MAX_OEM_PK_SIZE : 0,
++                        &BootPkLen, BootPkSha256,
++                        &FtrOsVer, &FtrSpl, &HdrOsVer, &HdrSpl,
++                        VbhDigest, &VbmSize);
++  if (HaveAvbFtr && (VbmSize > 0)) {
++    mNoAvbVbmetaSize = VbmSize;
++    HaveVbh = TRUE;
 +  }
 +
-+  if (Data.PublicKey == NULL || Data.PublicKeyLength == 0) {
-+    Data.PublicKey = (CONST CHAR8 *)FallbackPk;
-+    Data.PublicKeyLength = sizeof (FallbackPk);
++  if (!FromOemPartition) {
++    if ((BootPkBuf != NULL) && (BootPkLen > 0)) {
++      Data.PublicKey = (CONST CHAR8 *)BootPkBuf;
++      Data.PublicKeyLength = BootPkLen;
++      AsciiStrCpyS (PkSource, sizeof (PkSource), "boot-fallback");
++    } else {
++      Data.PublicKey = (CONST CHAR8 *)FallbackPk;
++      Data.PublicKeyLength = sizeof (FallbackPk);
++      AsciiStrCpyS (PkSource, sizeof (PkSource), "static-fallback");
++    }
++  } else if ((BootPkLen > 0) &&
++             (CompareMem (OemPkSha256, BootPkSha256, AVB_SHA256_DIGEST_SIZE) == 0)) {
++    BootPkMatchesOem = TRUE;
 +  }
++
++  SelectNoAvbOsVerAndSpl (FromOemPartition, BootPkMatchesOem,
++                          FtrOsVer, FtrSpl, HdrOsVer, HdrSpl,
++                          &Data.SystemVersion, &Data.SystemSecurityLevel);
 +
 +  if (!HaveVbh && Info->Images[0].ImageBuffer != NULL && Info->Images[0].ImageSize > 0) {
 +    UINTN HashLen = (Info->Images[0].ImageSize < 4096U)
@@ -13777,16 +14674,33 @@
 +    mNoAvbVbhValid = TRUE;
 +  }
 +
++  ComputePublicKeyAndRotSha256 ((CONST UINT8 *)Data.PublicKey,
++                                Data.PublicKeyLength,
++                                OemPkSha256,
++                                RotSha256);
++  BytesToHexLower (OemPkSha256, sizeof (OemPkSha256), PkHex, sizeof (PkHex));
++  BytesToHexLower (RotSha256, sizeof (RotSha256), RotHex, sizeof (RotHex));
++
 +  DEBUG ((EFI_D_ERROR,
-+          "NoAVB KeyMint: setting RoT/BootState/VBH (Color=%u Unlocked=%u PkLen=%u OsVer=0x%x SPL=0x%x HaveAvbFtr=%u)\n",
-+          Data.Color, Data.IsUnlocked, Data.PublicKeyLength,
-+          Data.SystemVersion, Data.SystemSecurityLevel, HaveAvbFtr));
++          "NoAVB KeyMint: setting RoT/BootState/VBH (Color=%u Unlocked=%u PkLen=%u PkSrc=%a OsVer=0x%x SPL=0x%x HaveAvbFtr=%u BootPkMatch=%u)\n",
++          Data.Color, Data.IsUnlocked, Data.PublicKeyLength, PkSource,
++          Data.SystemVersion, Data.SystemSecurityLevel, HaveAvbFtr,
++          BootPkMatchesOem));
++  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: PkSha256=%a\n", PkHex));
++  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: RotSha256=%a\n", RotHex));
 +
 +  KmStatus = KeyMasterSetRotAndBootState (&Data);
 +  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterSetRotAndBootState -> %r\n", KmStatus));
 +
 +  VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
 +  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
++
++  if (OemPkBuf != NULL) {
++    FreePool (OemPkBuf);
++  }
++  if (BootPkBuf != NULL) {
++    FreePool (BootPkBuf);
++  }
 +}
 +
 +BOOLEAN
@@ -13820,7 +14734,7 @@
  
     if (!IsDynamicPartitionSupport () &&
          !IsRootCmdLineUpdated (Info)) {
-@@ -753,7 +932,7 @@
+@@ -753,7 +1617,7 @@
  
    AsciiStrnCpyS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), "/",
                   AsciiStrLen ("/"));
@@ -13829,7 +14743,7 @@
    if (Info->MultiSlotBoot) {
      AsciiStrnCatS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), PnameAscii,
                     AsciiStrLen (PnameAscii) - (MAX_SLOT_SUFFIX_SZ - 1));
-@@ -1410,7 +1589,7 @@
+@@ -1410,7 +2274,7 @@
    UserData->IsMultiSlot = Info->MultiSlotBoot;
  
    if (Info->MultiSlotBoot) {

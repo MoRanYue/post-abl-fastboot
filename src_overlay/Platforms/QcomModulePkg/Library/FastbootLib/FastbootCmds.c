@@ -184,6 +184,13 @@ STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
 STATIC CHAR8 RecordEarlyKlogStr[8] = "no";
 STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
 STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
+STATIC CHAR8 OemRotStatusStr[32] = "unknown";
+STATIC CHAR8 OemRotSourceStr[NO_AVB_ROT_SRC_MAX_LEN] = "none";
+STATIC CHAR8 OemRotPkLenStr[16] = "0";
+STATIC CHAR8 OemRotPkSha256Str[65] = "";
+STATIC CHAR8 OemRotDigestSha256Str[65] = "";
+STATIC CHAR8 OemRotOsVerStr[16] = "0x0";
+STATIC CHAR8 OemRotSplStr[16] = "0x0";
 STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
 
 struct GetVarSlotInfo {
@@ -2724,6 +2731,73 @@ FatalErrorNotify (IN EFI_EVENT Event, IN VOID *Context)
 }
 
 STATIC VOID
+OemRotBytesToHex (
+  IN  CONST UINT8 *In,
+  IN  UINTN       InLen,
+  OUT CHAR8       *Out,
+  IN  UINTN       OutSize
+  )
+{
+  STATIC CONST CHAR8 HexDigits[] = "0123456789abcdef";
+  UINTN Idx;
+
+  if ((Out == NULL) || (OutSize == 0)) {
+    return;
+  }
+
+  Out[0] = '\0';
+  if ((In == NULL) || (OutSize < ((InLen * 2U) + 1U))) {
+    return;
+  }
+
+  for (Idx = 0; Idx < InLen; Idx++) {
+    Out[Idx * 2U] = HexDigits[(In[Idx] >> 4) & 0x0FU];
+    Out[Idx * 2U + 1U] = HexDigits[In[Idx] & 0x0FU];
+  }
+  Out[InLen * 2U] = '\0';
+}
+
+STATIC VOID
+RefreshOemRotVars (VOID)
+{
+  NO_AVB_OEM_ROT_INFO RotInfo;
+  EFI_STATUS          Status;
+
+  ZeroMem (&RotInfo, sizeof (RotInfo));
+  Status = InspectNoAvbOemRot (NULL, 0, &RotInfo);
+  if (EFI_ERROR (Status) || !RotInfo.HasPublicKey) {
+    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "error");
+    AsciiStrCpyS (OemRotSourceStr, sizeof (OemRotSourceStr), "none");
+    AsciiStrCpyS (OemRotPkLenStr, sizeof (OemRotPkLenStr), "0");
+    OemRotPkSha256Str[0] = '\0';
+    OemRotDigestSha256Str[0] = '\0';
+    AsciiStrCpyS (OemRotOsVerStr, sizeof (OemRotOsVerStr), "0x0");
+    AsciiStrCpyS (OemRotSplStr, sizeof (OemRotSplStr), "0x0");
+    return;
+  }
+
+  if (!RotInfo.FromOemPartition) {
+    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "fallback");
+  } else if (RotInfo.IsUnlocked) {
+    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "unlocked");
+  } else {
+    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "ok");
+  }
+
+  AsciiStrCpyS (OemRotSourceStr, sizeof (OemRotSourceStr),
+                (RotInfo.SourceName[0] != '\0') ? RotInfo.SourceName : "unknown");
+  AsciiSPrint (OemRotPkLenStr, sizeof (OemRotPkLenStr), "%u", RotInfo.PublicKeyLen);
+  OemRotBytesToHex (RotInfo.PublicKeySha256, sizeof (RotInfo.PublicKeySha256),
+                    OemRotPkSha256Str, sizeof (OemRotPkSha256Str));
+  OemRotBytesToHex (RotInfo.RotDigestSha256, sizeof (RotInfo.RotDigestSha256),
+                    OemRotDigestSha256Str, sizeof (OemRotDigestSha256Str));
+  AsciiSPrint (OemRotOsVerStr, sizeof (OemRotOsVerStr), "0x%x",
+               RotInfo.SystemVersion);
+  AsciiSPrint (OemRotSplStr, sizeof (OemRotSplStr), "0x%x",
+               RotInfo.SystemSecurityLevel);
+}
+
+STATIC VOID
 RefreshTrailingBootVars (VOID)
 {
   EFI_STATUS              Status;
@@ -2768,6 +2842,8 @@ RefreshTrailingBootVars (VOID)
     AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
                  "corrupt (slot=%a)", BootPartAscii);
   }
+
+  RefreshOemRotVars ();
 }
 
 STATIC BOOLEAN
@@ -4187,6 +4263,109 @@ CmdOemOwnInfoGet (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 }
 
 STATIC VOID
+SendFastbootInfoLine (
+  IN CONST CHAR8 *Line
+  )
+{
+  FastbootInfo (Line);
+  WaitForTransferComplete ();
+}
+
+STATIC VOID
+CmdOemVerifyOemRot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  NO_AVB_OEM_ROT_INFO RotInfo;
+  EFI_STATUS          Status;
+  Slot                CurSlot;
+  CHAR8               SlotAscii[MAX_SLOT_SUFFIX_SZ];
+  CHAR8               Line[FASTBOOT_RSP_BUF_SIZE];
+  CHAR8               PkHex[65];
+  CHAR8               RotHex[65];
+  CHAR8               BootPkHex[65];
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  RefreshOemRotVars ();
+  ZeroMem (&RotInfo, sizeof (RotInfo));
+  Status = InspectNoAvbOemRot (NULL, 0, &RotInfo);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("InspectNoAvbOemRot failed");
+    return;
+  }
+
+  CurSlot = GetCurrentSlotSuffix ();
+  ZeroMem (SlotAscii, sizeof (SlotAscii));
+  UnicodeStrToAsciiStrS (CurSlot.Suffix, SlotAscii, sizeof (SlotAscii));
+
+  OemRotBytesToHex (RotInfo.PublicKeySha256, sizeof (RotInfo.PublicKeySha256),
+                    PkHex, sizeof (PkHex));
+  OemRotBytesToHex (RotInfo.RotDigestSha256, sizeof (RotInfo.RotDigestSha256),
+                    RotHex, sizeof (RotHex));
+  OemRotBytesToHex (RotInfo.TrailingBootPkSha256,
+                    sizeof (RotInfo.TrailingBootPkSha256),
+                    BootPkHex, sizeof (BootPkHex));
+
+  AsciiSPrint (Line, sizeof (Line), "slot: %a",
+               (SlotAscii[0] != '\0') ? SlotAscii : "none");
+  SendFastbootInfoLine (Line);
+
+  AsciiSPrint (Line, sizeof (Line), "device_state: %a (noavb_color=green)",
+               RotInfo.IsUnlocked ? "unlocked" : "locked");
+  SendFastbootInfoLine (Line);
+
+  AsciiSPrint (Line, sizeof (Line), "oem_pk_source: %a",
+               (RotInfo.SourceName[0] != '\0') ? RotInfo.SourceName : "none");
+  SendFastbootInfoLine (Line);
+
+  AsciiSPrint (Line, sizeof (Line), "oem_pk_len: %u", RotInfo.PublicKeyLen);
+  SendFastbootInfoLine (Line);
+
+  AsciiSPrint (Line, sizeof (Line), "oem_pk_sha256: %a", PkHex);
+  SendFastbootInfoLine (Line);
+
+  AsciiSPrint (Line, sizeof (Line), "rot_digest_sha256: %a", RotHex);
+  SendFastbootInfoLine (Line);
+
+  AsciiSPrint (Line, sizeof (Line), "boot_os_ver: 0x%x spl: 0x%x",
+               RotInfo.SystemVersion, RotInfo.SystemSecurityLevel);
+  SendFastbootInfoLine (Line);
+
+  if (!RotInfo.HasTrailingBootAvb || (RotInfo.TrailingBootPkLen == 0)) {
+    SendFastbootInfoLine ("trailing_boot_pk: absent");
+  } else if (RotInfo.TrailingBootPkMatchesOem) {
+    SendFastbootInfoLine ("trailing_boot_pk: matches-oem");
+  } else {
+    BootPkHex[16] = '\0';
+    AsciiSPrint (Line, sizeof (Line),
+                 "trailing_boot_pk: differs-overridden (%a..., len=%u)",
+                 BootPkHex, RotInfo.TrailingBootPkLen);
+    SendFastbootInfoLine (Line);
+  }
+
+  if (!RotInfo.HasPublicKey) {
+    SendFastbootInfoLine ("result: FAIL (no public key available)");
+    FastbootFail ("No OEM public key found");
+    return;
+  }
+  if (!RotInfo.FromOemPartition) {
+    SendFastbootInfoLine ("result: FAIL (using non-OEM fallback key)");
+    FastbootFail ("OEM vbmeta partition key not found");
+    return;
+  }
+  if (RotInfo.IsUnlocked) {
+    SendFastbootInfoLine ("result: FAIL (device unlocked)");
+    FastbootFail ("Device is unlocked; KeyMint RoT will not match locked stock");
+    return;
+  }
+
+  SendFastbootInfoLine ("result: PASS (OEM RoT active)");
+  FastbootOkay ("OEM RoT PASS");
+}
+
+STATIC VOID
 CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
   DEBUG ((EFI_D_INFO, "Rebooting the device into bootloader mode\n"));
@@ -5376,6 +5555,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem clearindex", CmdOemClearIndex},
       {"oem toggle-region", CmdOemToggleRegion},
       {"oem oemowninfo-get", CmdOemOwnInfoGet},
+      {"oem verify-oem-rot", CmdOemVerifyOemRot},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
 #endif
@@ -5413,6 +5593,13 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   RefreshTrailingBootVars ();
   FastbootPublishVar ("trailing-boot", TrailingBootVarStr);
   FastbootPublishVar ("primary-boot-os", PrimaryBootOsVarStr);
+  FastbootPublishVar ("oem-rot-status", OemRotStatusStr);
+  FastbootPublishVar ("oem-rot-source", OemRotSourceStr);
+  FastbootPublishVar ("oem-rot-pk-len", OemRotPkLenStr);
+  FastbootPublishVar ("oem-rot-pk-sha256", OemRotPkSha256Str);
+  FastbootPublishVar ("oem-rot-digest-sha256", OemRotDigestSha256Str);
+  FastbootPublishVar ("oem-rot-os-ver", OemRotOsVerStr);
+  FastbootPublishVar ("oem-rot-spl", OemRotSplStr);
   if (MultiSlotBoot) {
     FastbootPublishVar ("has-slot:kernel_boot", "yes");
     FastbootPublishVar ("partition-type:kernel_boot_a", "raw");

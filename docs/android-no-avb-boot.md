@@ -37,7 +37,8 @@
 在 `VerifiedBoot.c` 的 `LoadImageNoAuthWrapper()` 中：
 
 - 在调用 `LoadImageNoAuth()` 覆写 `Info->Images[0].ImageSize` 为纯内核大小之前，先保存原始启动镜像缓冲区指针与完整大小 `OrigBootBuf` / `OrigBootSize`。
-- 在加载完成启动镜像后调用 `ProvisionKeyMintForNoAvb()`，从原始镜像末尾读取 64 字节 `AVBf` footer 及指向的 `AVB0` 元数据块，提取 OEM 公钥、`com.android.build.boot.os_version`、`com.android.build.boot.security_patch` 与 VBMeta SHA-256 摘要；若镜像未附带 `AVBf` footer，则依次回退至 `boot_img_hdr_v3.os_version`、预设版本号与镜像头部摘要，同时通过 `GetNoAvbProvisionedVbmetaDigest()` 导出摘要与大小。
+- 在加载完成启动镜像后调用 `ProvisionKeyMintForNoAvb()`，优先调用 `ResolveNoAvbOemPublicKey()` 从活动槽位及同盘可用的 `vbmeta_system_<slot>` / `vbmeta_<slot>` 分区读取原厂 OEM `AVB0` 公钥作为 Root of Trust 公钥，不再直接绑定到 `boot` / `kernel_boot` 内核尾部自带的签名密钥。仅当全部 `vbmeta_system` / `vbmeta` 分区均缺失或无有效 `AVB0` 公钥时，才依次回退到 `OrigBootBuf` 尾部公钥（`boot-fallback`）与静态占位公钥（`static-fallback`）。
+- 针对未携带 `com.android.build.boot.os_version` / `com.android.build.boot.security_patch` 属性、且签名密钥与 OEM 公钥不一致的第三方/GKI 内核，屏蔽其 `boot_img_hdr_v3.os_version` 对 `SystemVersion` / `SystemSecurityLevel` 的改写，统一沿用原厂兼容基线（`0x3C000` / `0x2996`），防止第三方内核补丁日期推高 `BOOT_PATCHLEVEL` 或造成 KeyMint 上下文漂移；同时从 `OrigBootBuf` 提取 VBMeta SHA-256 摘要（或镜像头部摘要作为回退），通过 `GetNoAvbProvisionedVbmetaDigest()` 对外导出并在启动日志写入 `PkSrc`、`PkSha256` 与 `RotSha256`。
 - 固定以 `Data.Color = GREEN` 与 `Data.IsUnlocked = FALSE` 调用 `KeyMasterSetRotAndBootState()` 与 `SetVerifiedBootHash()`，向 TEE Keymaster TA 注入 Root of Trust、BootState 与 VerifiedBootHash，并由 `KeymasterClient.c` 自动通过 `ShareKeyMintInfoWithSPU()`（`SPSSDxe_ShareKeyMintInfo()`）同步共享给 SPU 驱动。
 
 > [!CAUTION]
@@ -64,4 +65,10 @@
 2. 依赖 `init_boot` 二进制字符串特征与特定挂载体：`PatchFirstStageInitExecv()` 需要在一阶段 `init`（或 `ksu-lkm` 模式下的 `init.real`）内匹配 `"/system/bin/init\0"` 以串接 Stage 2；若使用高度定制且不含该路径字面量的一阶段 `init`，则会自动退化为仅覆盖一阶段 `fstab`。此外 Stage 1/2 借用 `/data` 挂载临时 `tmpfs` 与只读 `erofs` 后备文件（挂载成功后对上层不可见，但 `loop29` 的 `backing_file` 内核属性仍会触发一次无害的 `vold` `getattr` SELinux 审计日志）。
 3. 保护虚拟机（pVM / AVF）在 Post-ABL 阶段不可用：原厂前期 UEFI/ABL 在移交控制权之前已推进 Gunyah Resource Manager 里程碑，Post-ABL EDK2 阶段不再注册 `RmVmProtocol`，且当前分区布局无 `pvmfw` 分区。
 4. 硬件密钥证明（Key Attestation）仍反映底层硬件熔丝与早期引导链：尽管用户空间只读属性与 TEE KeyMint 已统一为 `green` / `locked` 且摘要一致，但依赖服务端校验原厂签名链或硬件锁态熔丝的高级别远程证明仍受设备实际解锁硬件状态约束。
-5. 跨 AVB 状态切换需重建用户数据加密：由于 `NO_AVB` 路径注入给 KeyMint 的 BootState / VBH 摘要与原厂完整 `vbmeta` 链存在差异，两套状态之间的 `/data` FBE 密钥通常不互通，首次从原厂环境切入或回退时需重新清空并初始化 `metadata` 与 `userdata`。
+5. 首次跨密钥切换仍需重建用户数据加密：由于当前设备已启用 `vbmeta_system` 原厂 OEM 公钥固定化，若已有 `/data` 是在 GKI 内核公钥（或旧占位密钥）下首次初始化并封装的 `keymaster_key_blob`，切换为原厂 OEM 公钥后仍需清空重建一次 `metadata` 与 `userdata`；一旦在 OEM 公钥下初始化完成，后续在 `PABL-FB` 内更换内核（GKI / 原厂 / 自编译）或恢复原厂 `boot` 时，Root of Trust 公钥均保持一致（若与原厂 `GREEN/Locked/AVB2` 之间存在其它校验参数差异，可通过 `fastboot oem verify-oem-rot` 与 `scripts/verify_oem_rot.py` 核验当前生效的 RoT 与密钥链状态）。
+
+## OEM RoT 一致性验证方法
+
+在 Post-ABL Fastboot 下可直接执行 `fastboot oem verify-oem-rot` 与 `fastboot getvar oem-rot-status` / `oem-rot-pk-sha256` / `oem-rot-digest-sha256` 检查实际将送入 KeyMint 的公钥来源、SHA-256 指纹、RoT 摘要以及尾随内核公钥是否被正确覆写为 OEM 公钥。
+
+进入 Android 系统或连接调试环境后，可运行 `python scripts/verify_oem_rot.py`（支持 `--mode fastboot`、`--mode adb`、`--mode auto` 及可选 `--stock-vbmeta <img_path>`），离线与在线校验 `ro.boot.*` 属性、设备侧 `vbmeta_system_<slot>` 的 `AVB0` 公钥、`logfs` 内最新 `FBLOG*.TXT` 的 `NoAVB KeyMint:` 注入结果，并在具备 root 权限时解码 `/metadata/vold/metadata_encryption/key/keymaster_key_blob` 的 `KMKD` 版本标签。

@@ -689,6 +689,18 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"/soc/qcom_ramoops\x00",
             b"Flash %s success\x00",
             "_ab".encode("utf-16le"),
+            b"oem verify-oem-rot\x00",
+            b"oem-rot-status\x00",
+            b"oem-rot-source\x00",
+            b"oem-rot-pk-len\x00",
+            b"oem-rot-pk-sha256\x00",
+            b"oem-rot-digest-sha256\x00",
+            b"oem-rot-os-ver\x00",
+            b"oem-rot-spl\x00",
+            b"OEM RoT PASS\x00",
+            b"NoAVB KeyMint: PkSha256=%a\n\x00",
+            b"NoAVB KeyMint: RotSha256=%a\n\x00",
+            "vbmeta_system_a".encode("utf-16le"),
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing fetch/dangerous-cmd string {s!r}"

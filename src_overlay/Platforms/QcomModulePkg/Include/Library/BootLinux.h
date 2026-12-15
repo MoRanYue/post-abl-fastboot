@@ -333,4 +333,39 @@ BOOLEAN IsStockAblRecoveryHandoff (VOID);
 CONST CHAR8 *GetStockAblCmdLine (VOID);
 CONST CHAR8 *GetStockAblBootConfig (OUT UINT32 *Len OPTIONAL);
 UINT64 GetStockAblFdtAddr (VOID);
+
+#define NO_AVB_ROT_SRC_MAX_LEN 32
+#define NO_AVB_MAX_OEM_PK_SIZE 2048
+
+typedef struct {
+  BOOLEAN FromOemPartition;
+  BOOLEAN HasPublicKey;
+  BOOLEAN IsUnlocked;
+  BOOLEAN HasTrailingBootAvb;
+  BOOLEAN TrailingBootPkMatchesOem;
+  CHAR8   SourceName[NO_AVB_ROT_SRC_MAX_LEN];
+  UINT32  PublicKeyLen;
+  UINT8   PublicKeySha256[32];
+  UINT8   RotDigestSha256[32];
+  UINT8   TrailingBootPkSha256[32];
+  UINT32  TrailingBootPkLen;
+  UINT32  SystemVersion;
+  UINT32  SystemSecurityLevel;
+} NO_AVB_OEM_ROT_INFO;
+
+EFI_STATUS
+ResolveNoAvbOemPublicKey (
+  OUT UINT8   *OutPkBuf OPTIONAL,
+  IN  UINTN   OutPkBufSize,
+  OUT UINT32  *OutPkLen,
+  OUT CHAR8   *OutSourceName,
+  IN  UINTN   OutSourceNameSize
+  );
+
+EFI_STATUS
+InspectNoAvbOemRot (
+  IN  CONST VOID          *BootBuf OPTIONAL,
+  IN  UINTN               BootSize,
+  OUT NO_AVB_OEM_ROT_INFO *OutInfo
+  );
 #endif
