@@ -49,6 +49,19 @@ extern "C" {
 #define PABL_LAST_ERR_FILE          "/data/adb/pabl_ota/last_error.txt"
 #define PABL_DEFAULT_MODULE_PROP    "/data/adb/modules/pabl_ota_bridge/module.prop"
 
+#define PABL_UPD_MISC_OFFSET        0x2000ULL
+#define PABL_UPD_MISC_BLOCK_SIZE    4096ULL
+#define PABL_UPD_MISC_MAGIC         0x55424150U /* 'PABU' */
+#define PABL_UPD_MISC_VERSION       1U
+#define PABL_UPD_FLAG_ENABLED       0x0001U
+#define PABL_UPD_FLAG_MODULE_UPD    0x0002U
+#define PABL_DEFAULT_UPDATE_JSON_URL \
+    "https://raw.githubusercontent.com/WASDDestroy/tb522fu-edk2-bootloader/main/update.json"
+
+#define PABL_HINT_STATE_CORRUPT     -1
+#define PABL_HINT_STATE_EMPTY       0
+#define PABL_HINT_STATE_VALID       1
+
 #define PABL_BYNAME_DIR_A           "/dev/block/by-name"
 #define PABL_BYNAME_DIR_B           "/dev/block/platform/soc/1d84000.ufshc/by-name"
 #define PABL_LUN4_DEV               "/dev/block/sde"
@@ -75,6 +88,25 @@ typedef struct __attribute__((packed)) {
 
 #ifndef __cplusplus
 _Static_assert(sizeof(pabl_trailing_boot_meta_t) == 64, "pabl_trailing_boot_meta_t must be 64 bytes");
+#endif
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t struct_version;
+    uint16_t flags;
+    uint32_t latest_pabl_ver_code;
+    uint32_t dismissed_ver_code;
+    uint32_t latest_mod_ver_code;
+    uint32_t checked_unix_time;
+    char     latest_pabl_ver_name[32];
+    char     latest_mod_ver_name[32];
+    uint8_t  reserved[36];
+    uint32_t crc32;
+} pabl_update_hint_t;
+
+#ifndef __cplusplus
+_Static_assert(sizeof(pabl_update_hint_t) == 128, "pabl_update_hint_t must be 128 bytes");
+_Static_assert(offsetof(pabl_update_hint_t, crc32) == 124, "pabl_update_hint_t crc32 offset must be 124");
 #endif
 
 typedef struct {
@@ -136,6 +168,15 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
                                      const uint8_t *expected_pk_sha256,
                                      uint8_t out_reconstructed_sha256[32],
                                      char *err, size_t err_sz);
+
+/* misc_hint.c */
+int pabl_validate_ver_name(const char *s, int allow_empty);
+void pabl_sanitize_ver_name(char *s, size_t sz);
+int pabl_read_update_hint_fd(int fd, pabl_update_hint_t *out_hint, int *out_state,
+                             char *err, size_t err_sz);
+int pabl_write_update_hint_fd(int fd, const pabl_update_hint_t *hint_in,
+                              char *err, size_t err_sz);
+int pabl_clear_update_hint_fd(int fd, char *err, size_t err_sz);
 
 #ifdef __cplusplus
 }

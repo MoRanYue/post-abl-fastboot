@@ -36,6 +36,31 @@
 #define POST_ABL_PRIMARY_BOOT_ESP       1U
 #define POST_ABL_PRIMARY_BOOT_ANDROID   2U
 
+#define PABL_UPD_MISC_OFFSET            0x2000U
+#define PABL_UPD_MISC_MAGIC             0x55424150U /* 'PABU' */
+#define PABL_UPD_MISC_VERSION           1U
+#define PABL_UPD_FLAG_ENABLED           0x0001U
+#define PABL_UPD_FLAG_MODULE_UPD        0x0002U
+
+#define PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT 1
+#define PABL_FB_UPDATE_BANNER_Y_PCT     76U
+
+#pragma pack(1)
+typedef struct {
+  UINT32 Magic;
+  UINT16 StructVersion;
+  UINT16 Flags;
+  UINT32 LatestPablVerCode;
+  UINT32 DismissedVerCode;
+  UINT32 LatestModVerCode;
+  UINT32 CheckedUnixTime;
+  CHAR8  LatestPablVerName[32];
+  CHAR8  LatestModVerName[32];
+  UINT8  Reserved[36];
+  UINT32 Crc32;
+} PABL_UPDATE_HINT;
+#pragma pack()
+
 VOID DisplayFastbootMenu (VOID);
 VOID RefreshFastbootDeviceInfo (VOID);
 EFI_STATUS
@@ -60,4 +85,9 @@ BOOLEAN IsRecordEarlyKlogEnabled (VOID);
 EFI_STATUS SetRecordEarlyKlogEnabled (IN BOOLEAN Enabled);
 EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 VOID RebootToPostAblFastboot (VOID);
+EFI_STATUS ReadPostAblUpdateHint (OUT PABL_UPDATE_HINT *OutHint);
+BOOLEAN IsPostAblUpdateAvailable (OUT CHAR8 *OutVerName OPTIONAL,
+                                    IN UINTN OutVerNameSize,
+                                    OUT UINT32 *OutVerCode OPTIONAL);
+VOID DisplayBootUpdateHintOverlay (VOID);
 #endif

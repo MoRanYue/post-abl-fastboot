@@ -46,6 +46,30 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 - 启动行为：当默认启动目标设为 `UEFI ESP` 或 `Android (Trailing Boot)` 时，正常开机或执行 `fastboot reboot` 将自动引导对应目标；通过菜单 `Reboot to Post-ABL Fastboot`、`fastboot oem reboot-post-abl` 或开机按住 `Vol Down` 可停留在 Fastboot 菜单；选择菜单 `START`、`Boot to ESP`、`Boot to Android`、`Recovery mode` 或执行 `fastboot continue` / `fastboot oem boot-android` / `fastboot oem boot-recovery` 可立即引导目标系统。
 - Recovery 判定与接力规则：由于原厂 ABL 在启动时会消费并清零 `PM_PON_SOFT_SPARE` 中的重启原因，Post-ABL Fastboot 除解析 `misc` 偏移 `0` 的 BCB（`RecoveryInit()`）外，还通过 `IsStockAblRecoveryHandoff()` 检测原厂 ABL 传递的 `/chosen` bootconfig / cmdline（未包含 `androidboot.force_normal_boot=` 且非 `androidboot.mode=charger` 时判定为 Recovery 启动）。只要检测到进入 Recovery 且未按住 `Vol Down` 或触发 `oem reboot-post-abl`，无论 `primary-boot-os` 当前是否为 `fastboot`，均自动清理 `BootIntoFastboot` 并直接通过 `BootFromTrailingKernel(IntoRecovery=TRUE)` 引导（在 `BootImg` v3/v4 无独立内核时自动拼接 `vendor_boot` 与 `recovery` 分区 ramdisk），失败时退回 Fastboot UI；在 Fastboot 菜单中选择 `Recovery mode` 或执行 `fastboot oem boot-recovery` 亦可免重启直接拉起上述流程。
 
+## `misc`（`+0x2000` 更新提示块）、版本透传与开机提示横幅
+
+在 UFS `misc` 分区偏移 `0x2000`（LBA 2，与 `0x0000` BCB、`0x1000` `POST_ABL_MISC_CFG` 及 `0x8000` Virtual A/B 物理隔离）存放 128 字节 `PABL_UPDATE_HINT` 结构体，由 Android 侧 `pabl_otad` 写入、PABL-FB 启动阶段严格只读解析：
+
+- 结构体布局（小端，共 128 字节）：
+  - `+0x00`（4 B）：`Magic`（`'PABU'` / `0x55424150`）
+  - `+0x04`（2 B）：`StructVersion`（当前为 `1`）
+  - `+0x06`（2 B）：`Flags`（`bit 0` 为 `PABL_UPD_FLAG_ENABLED`，`bit 1` 为 `PABL_UPD_FLAG_MODULE_UPD`）
+  - `+0x08`（4 B）：`LatestPablVerCode`（远端最新 PABL-FB 线性提交计数版本号）
+  - `+0x0C`（4 B）：`DismissedVerCode`（用户已忽略的版本号）
+  - `+0x10`（4 B）：`LatestModVerCode`（远端模块版本号）
+  - `+0x14`（4 B）：`CheckedUnixTime`（检查时间戳）
+  - `+0x18`（32 B）：`LatestPablVerName`（NUL 结尾 ASCII 字符串）
+  - `+0x38`（32 B）：`LatestModVerName`（NUL 结尾 ASCII 字符串）
+  - `+0x58`（36 B）：`Reserved`
+  - `+0x7C`（4 B）：`Crc32`（对前 124 字节计算的 IEEE CRC32）
+- 版本号与版本名生成规则：版本名读取仓库根目录 `VERSION`（强制匹配 `vx.y.z[-rc1|-rc2|-dev|-beta]`），整数版本号取线性提交计数 `git rev-list --count HEAD`（要求完整仓库历史，禁止浅克隆或 squash merge），由 `scripts/build_pakala.sh` 写入 `FastbootVersionInfo.h`。
+- 跨层版本透传：
+  - `UpdateCmdLine.c` 在引导内核时注入 `androidboot.pabl_fb.ver_code=<u32>` 与 `androidboot.pabl_fb.ver_name=<str>`（v4+ 写入 bootconfig，兼容 StockABL 透传合并；v0–v3 写入 cmdline）。
+  - Fastboot 模式发布只读变量 `pabl-fb-version` 与 `pabl-fb-version-code`，并在检测到有效更新时于 Fastboot 菜单 `PABL-FB Version -` 行以黄色追加 `[Update: <ver> (#<code>)]`。
+- 开机启动画面居中提示横幅：
+  - 当 `ReadPostAblUpdateHint()` 校验通过、`PABL_UPD_FLAG_ENABLED` 置位且 `LatestPablVerCode > PABL_FB_VERSION_CODE` 且 `DismissedVerCode < LatestPablVerCode` 时，在 `BootFromTrailingKernel()` 正常启动 Android（非 Recovery）恢复开机 Logo 后、进入内核前，调用 `DrawCenteredBootBannerAtPct()` 在屏幕底部 Android 小机器人上方约 76% 高度（`PABL_FB_UPDATE_BANNER_Y_PCT = 76U`）居中绘制黄色 ASCII 提示 `PABL-FB update available: <ver> (#<code>)`。
+  - 当前版本在 `FastbootMenu.h` 中默认启用实机位置校准开关 `PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT = 1`：即使尚未检测到新版本，正常开机也会在该位置常显当前版本占位横幅（附带 `[Y=76%]` 标记），便于直接确认与微调提示位置；校准完成后可将其置 `0` 切回仅在检测到更新时显示。
+
 ## 持久化尾随内核容器布局（`boot_a` / `boot_b` 双段存储）
 
 为在不修改 GPT 分区表的前提下实现 Post-ABL Fastboot 与 Android/Linux 内核在同一 `boot_<slot>` 分区中共存并持久化引导，96 MiB 物理 `boot_a` / `boot_b` 分区采用固定分界布局（`TrailingBoot.h` / `TrailingBoot.c`）：

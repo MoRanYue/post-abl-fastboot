@@ -63,6 +63,13 @@
  */
 
 #include "AutoGen.h"
+#include "FastbootVersionInfo.h"
+#ifndef PABL_FB_VERSION_CODE
+#define PABL_FB_VERSION_CODE 0U
+#endif
+#ifndef PABL_FB_VERSION_NAME
+#define PABL_FB_VERSION_NAME "v0.0.0-dev"
+#endif
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/Debug.h>
@@ -114,6 +121,8 @@ typedef struct {
 } POST_ABL_MISC_CFG;
 
 STATIC_ASSERT (sizeof (POST_ABL_MISC_CFG) == 32, "POST_ABL_MISC_CFG size mismatch");
+STATIC_ASSERT (sizeof (PABL_UPDATE_HINT) == 128, "PABL_UPDATE_HINT size mismatch");
+STATIC_ASSERT (OFFSET_OF (PABL_UPDATE_HINT, Crc32) == 124, "PABL_UPDATE_HINT Crc32 offset mismatch");
 
 STATIC VOID
 ApplyScreenLogDisplaySetting (
@@ -538,6 +547,178 @@ SetRecordEarlyKlogEnabled (
   }
 
   return EFI_SUCCESS;
+}
+
+STATIC VOID
+SanitizeAsciiString (
+  IN OUT CHAR8 *Str,
+  IN UINTN      Size
+  )
+{
+  UINTN i;
+
+  if (Str == NULL || Size == 0) {
+    return;
+  }
+  for (i = 0; i < Size - 1U; i++) {
+    UINT8 Ch = (UINT8)Str[i];
+    if (Ch == 0U) {
+      break;
+    }
+    if (Ch < 0x20U || Ch > 0x7EU) {
+      Str[i] = '\0';
+      break;
+    }
+  }
+  Str[Size - 1U] = '\0';
+}
+
+EFI_STATUS
+ReadPostAblUpdateHint (
+  OUT PABL_UPDATE_HINT *OutHint
+  )
+{
+  EFI_STATUS            Status;
+  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+  UINT32                BlockSize;
+  EFI_LBA               Lba;
+  UINTN                 OffsetInBlock;
+  UINT8                 *Buf = NULL;
+  PABL_UPDATE_HINT      Hint;
+  UINT32                CalcCrc = 0;
+
+  if (OutHint == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  ZeroMem (OutHint, sizeof (*OutHint));
+
+  Status = LocateMiscPartitionBlkIo (&BlkIo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  Lba = PABL_UPD_MISC_OFFSET / BlockSize;
+  OffsetInBlock = PABL_UPD_MISC_OFFSET % BlockSize;
+  if (OffsetInBlock + sizeof (PABL_UPDATE_HINT) > BlockSize ||
+      Lba > BlkIo->Media->LastBlock) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Buf = AllocateZeroPool (BlockSize);
+  if (Buf == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+  if (EFI_ERROR (Status)) {
+    FreePool (Buf);
+    return Status;
+  }
+
+  CopyMem (&Hint, Buf + OffsetInBlock, sizeof (Hint));
+  FreePool (Buf);
+
+  if (Hint.Magic != PABL_UPD_MISC_MAGIC ||
+      Hint.StructVersion != PABL_UPD_MISC_VERSION) {
+    return EFI_NOT_FOUND;
+  }
+
+  Status = gBS->CalculateCrc32 (&Hint, OFFSET_OF (PABL_UPDATE_HINT, Crc32), &CalcCrc);
+  if (EFI_ERROR (Status) || CalcCrc != Hint.Crc32) {
+    DEBUG ((EFI_D_ERROR,
+            "Post-ABL update hint CRC mismatch (got 0x%08x, expected 0x%08x)\n",
+            CalcCrc,
+            Hint.Crc32));
+    return EFI_CRC_ERROR;
+  }
+
+  SanitizeAsciiString (Hint.LatestPablVerName, sizeof (Hint.LatestPablVerName));
+  SanitizeAsciiString (Hint.LatestModVerName, sizeof (Hint.LatestModVerName));
+  CopyMem (OutHint, &Hint, sizeof (Hint));
+  return EFI_SUCCESS;
+}
+
+BOOLEAN
+IsPostAblUpdateAvailable (
+  OUT CHAR8  *OutVerName OPTIONAL,
+  IN  UINTN   OutVerNameSize,
+  OUT UINT32 *OutVerCode OPTIONAL
+  )
+{
+  PABL_UPDATE_HINT Hint;
+
+  if (OutVerName != NULL && OutVerNameSize > 0) {
+    OutVerName[0] = '\0';
+  }
+  if (OutVerCode != NULL) {
+    *OutVerCode = 0U;
+  }
+
+  if (EFI_ERROR (ReadPostAblUpdateHint (&Hint))) {
+    return FALSE;
+  }
+
+  if ((Hint.Flags & PABL_UPD_FLAG_ENABLED) == 0U) {
+    return FALSE;
+  }
+
+  if ((Hint.LatestPablVerCode <= PABL_FB_VERSION_CODE) ||
+      (Hint.DismissedVerCode >= Hint.LatestPablVerCode)) {
+    return FALSE;
+  }
+
+  if (OutVerName != NULL && OutVerNameSize > 0) {
+    if (Hint.LatestPablVerName[0] != '\0') {
+      AsciiStrCpyS (OutVerName, OutVerNameSize, Hint.LatestPablVerName);
+    } else {
+      AsciiSPrint (OutVerName, OutVerNameSize, "#%u", Hint.LatestPablVerCode);
+    }
+  }
+  if (OutVerCode != NULL) {
+    *OutVerCode = Hint.LatestPablVerCode;
+  }
+  return TRUE;
+}
+
+VOID
+DisplayBootUpdateHintOverlay (VOID)
+{
+  CHAR8  VerName[32] = "";
+  UINT32 VerCode = 0U;
+  CHAR8  BannerMsg[MAX_MSG_SIZE] = "";
+  UINT32 ActualY = 0U;
+  EFI_STATUS Status;
+
+  if (IsPostAblUpdateAvailable (VerName, sizeof (VerName), &VerCode)) {
+    AsciiSPrint (BannerMsg, sizeof (BannerMsg),
+                 "PABL-FB update available: %a (#%u)",
+                 VerName, VerCode);
+  } else if (PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT) {
+    AsciiSPrint (BannerMsg, sizeof (BannerMsg),
+                 "PABL-FB update available: %a (#%u) [Y=%u%%]",
+                 PABL_FB_VERSION_NAME,
+                 (UINT32)PABL_FB_VERSION_CODE,
+                 (UINT32)PABL_FB_UPDATE_BANNER_Y_PCT);
+  } else {
+    return;
+  }
+
+  Status = DrawCenteredBootBannerAtPct (BannerMsg,
+                                        COMMON_FACTOR,
+                                        BGR_YELLOW,
+                                        BGR_BLACK,
+                                        PABL_FB_UPDATE_BANNER_Y_PCT,
+                                        &ActualY);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "BootUpdateHint: failed to draw banner (%r): %a\n",
+            Status, BannerMsg));
+  } else {
+    DEBUG ((EFI_D_WARN,
+            "BootUpdateHint: drew banner at Y=%u (%u%%): %a\n",
+            ActualY, PABL_FB_UPDATE_BANNER_Y_PCT, BannerMsg));
+  }
 }
 
 STATIC VOID

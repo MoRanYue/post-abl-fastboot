@@ -748,6 +748,130 @@ DrawMenuWithGradient (MENU_MSG_INFO *TargetMenu,
 }
 
 /**
+  Draw a horizontally centered single-line ASCII banner directly on screen.
+  Does not modify LogoBlt backup buffer.
+**/
+EFI_STATUS
+DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
+                        IN UINT32 ScaleFactorType,
+                        IN UINT32 FgColor,
+                        IN UINT32 BgColor,
+                        IN UINT32 PosY)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  EFI_FONT_DISPLAY_INFO *FontDisplayInfo = NULL;
+  EFI_IMAGE_OUTPUT *BltBuffer = NULL;
+  EFI_IMAGE_OUTPUT *GlyphBlt = NULL;
+  CHAR16 FontMessage[MAX_MSG_SIZE];
+  CHAR16 *FontName = NULL;
+  UINT32 Width = GetResolutionWidth ();
+  UINT32 Height = GetResolutionHeight ();
+  UINTN MsgLen = 0;
+  UINTN GlyphWidth = EFI_GLYPH_WIDTH * 3U;
+  UINTN TextWidth = 0;
+  UINTN BltX = 0;
+
+  if (Msg == NULL || Msg[0] == '\0' || Width == 0 || Height == 0 || PosY >= Height) {
+    return EFI_INVALID_PARAMETER;
+  }
+  if (FgColor >= ARRAY_SIZE (mColors) || BgColor >= ARRAY_SIZE (mColors)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
+                                (VOID **)&gHiiFont);
+  if (EFI_ERROR (Status) || gHiiFont == NULL) {
+    return EFI_ERROR (Status) ? Status : EFI_NOT_FOUND;
+  }
+
+  BltBuffer = AllocateZeroPool (sizeof (EFI_IMAGE_OUTPUT));
+  FontDisplayInfo = AllocateZeroPool (sizeof (EFI_FONT_DISPLAY_INFO) + 100);
+  if (BltBuffer == NULL || FontDisplayInfo == NULL) {
+    Status = EFI_OUT_OF_RESOURCES;
+    goto Exit;
+  }
+
+  SetBltBuffer (BltBuffer);
+
+  FontDisplayInfo->ForegroundColor.Blue = mColors[FgColor].Blue;
+  FontDisplayInfo->ForegroundColor.Green = mColors[FgColor].Green;
+  FontDisplayInfo->ForegroundColor.Red = mColors[FgColor].Red;
+  FontDisplayInfo->BackgroundColor.Blue = mColors[BgColor].Blue;
+  FontDisplayInfo->BackgroundColor.Green = mColors[BgColor].Green;
+  FontDisplayInfo->BackgroundColor.Red = mColors[BgColor].Red;
+  FontDisplayInfo->FontInfoMask =
+      EFI_FONT_INFO_ANY_SIZE | EFI_FONT_INFO_ANY_STYLE;
+
+  if ((GetDisplayMode () == HORIZONTAL_MODE) && (Width >= 2560U) &&
+      (ScaleFactorType == COMMON_FACTOR)) {
+    FontName = (CHAR16 *)SYSFONT_3x;
+  } else {
+    FontName = GetFontFactorName (ScaleFactorType);
+  }
+  gBS->CopyMem (&FontDisplayInfo->FontInfo.FontName, FontName, StrSize (FontName));
+
+  AsciiStrToUnicodeStrS (Msg, FontMessage, MAX_MSG_SIZE);
+  MsgLen = StrLen (FontMessage);
+
+  Status = gHiiFont->GetGlyph (gHiiFont, L'A', FontDisplayInfo, &GlyphBlt, NULL);
+  if (!EFI_ERROR (Status) && GlyphBlt != NULL) {
+    if (GlyphBlt->Width > 0) {
+      GlyphWidth = GlyphBlt->Width;
+    }
+    if (GlyphBlt->Image.Bitmap != NULL) {
+      FreePool (GlyphBlt->Image.Bitmap);
+    }
+    FreePool (GlyphBlt);
+    GlyphBlt = NULL;
+  }
+
+  TextWidth = MsgLen * GlyphWidth;
+  BltX = (Width > TextWidth) ? ((Width - TextWidth) / 2U) : 0U;
+
+  Status = gHiiFont->StringToImage (
+      gHiiFont,
+      EFI_HII_DIRECT_TO_SCREEN,
+      FontMessage,
+      FontDisplayInfo,
+      &BltBuffer,
+      BltX,
+      PosY,
+      NULL,
+      NULL,
+      NULL);
+
+Exit:
+  if (BltBuffer != NULL) {
+    FreePool (BltBuffer);
+  }
+  if (FontDisplayInfo != NULL) {
+    FreePool (FontDisplayInfo);
+  }
+  return Status;
+}
+
+EFI_STATUS
+DrawCenteredBootBannerAtPct (IN CONST CHAR8 *Msg,
+                             IN UINT32 ScaleFactorType,
+                             IN UINT32 FgColor,
+                             IN UINT32 BgColor,
+                             IN UINT32 PosYPct,
+                             OUT UINT32 *OutPosY OPTIONAL)
+{
+  UINT32 Height = GetResolutionHeight ();
+  UINT32 PosY;
+
+  if (Height == 0 || PosYPct >= 100U) {
+    return EFI_INVALID_PARAMETER;
+  }
+  PosY = (UINT32)(((UINT64)Height * PosYPct) / 100ULL);
+  if (OutPosY != NULL) {
+    *OutPosY = PosY;
+  }
+  return DrawCenteredBootBanner (Msg, ScaleFactorType, FgColor, BgColor, PosY);
+}
+
+/**
   Set the message info
   @param[in]  Msg              Message.
   @param[in]  ScaleFactorType  The scale factor type of the message.

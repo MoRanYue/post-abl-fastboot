@@ -221,6 +221,19 @@ DrawMenuWithGradient (MENU_MSG_INFO *TargetMenu,
                       UINT32 EndRgb,
                       UINT32 *Height);
 EFI_STATUS
+DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
+                        IN UINT32 ScaleFactorType,
+                        IN UINT32 FgColor,
+                        IN UINT32 BgColor,
+                        IN UINT32 PosY);
+EFI_STATUS
+DrawCenteredBootBannerAtPct (IN CONST CHAR8 *Msg,
+                             IN UINT32 ScaleFactorType,
+                             IN UINT32 FgColor,
+                             IN UINT32 BgColor,
+                             IN UINT32 PosYPct,
+                             OUT UINT32 *OutPosY OPTIONAL);
+EFI_STATUS
 UpdateMsgBackground (MENU_MSG_INFO *MenuMsgInfo, UINT32 NewBgColor);
 EFI_STATUS BackUpBootLogoBltBuffer (VOID);
 VOID RestoreBootLogoBitBuffer (VOID);

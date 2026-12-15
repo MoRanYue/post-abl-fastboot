@@ -47,6 +47,7 @@ typedef struct {
     int               use_pinned_pabl_fb;
     int               ksud_patch_ota;
     char              ksud_kmi[64];
+    char              update_manifest_url[512];
 } otad_config_t;
 
 typedef struct {
@@ -193,13 +194,15 @@ static void load_config(void)
     g_cfg.use_pinned_pabl_fb = 0;
     g_cfg.ksud_patch_ota = 1;
     snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "auto");
+    snprintf(g_cfg.update_manifest_url, sizeof(g_cfg.update_manifest_url),
+             "%s", PABL_DEFAULT_UPDATE_JSON_URL);
 
     FILE *fp = fopen(PABL_CONFIG_PATH, "r");
     if (!fp) {
         return;
     }
 
-    char line[512];
+    char line[1024];
     while (fgets(line, sizeof(line), fp)) {
         char *s = trim_ws(line);
         if (*s == '\0' || *s == '#') continue;
@@ -232,6 +235,10 @@ static void load_config(void)
         } else if (strcmp(k, "ksud_kmi") == 0) {
             if (*v) {
                 snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "%s", v);
+            }
+        } else if (strcmp(k, "update_manifest_url") == 0) {
+            if (*v) {
+                snprintf(g_cfg.update_manifest_url, sizeof(g_cfg.update_manifest_url), "%s", v);
             }
         }
     }
@@ -2571,6 +2578,575 @@ static int cmd_init_baseline(int argc, char **argv)
     return 0;
 }
 
+static int cmd_status(void);
+
+static void read_android_prop_or_fallback(const char *prop_name, char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+#ifdef __ANDROID__
+    if (__system_property_get(prop_name, out) > 0 && out[0]) {
+        return;
+    }
+#endif
+    char cmd[160];
+    snprintf(cmd, sizeof(cmd), "getprop %s 2>/dev/null", prop_name);
+    FILE *fp = popen(cmd, "r");
+    if (fp) {
+        char buf[256] = {0};
+        if (fgets(buf, sizeof(buf), fp)) {
+            char *t = trim_ws(buf);
+            if (*t) snprintf(out, out_sz, "%s", t);
+        }
+        pclose(fp);
+    }
+}
+
+static int parse_proc_kv_token(const char *buf, const char *key_bc, const char *key_cmd,
+                               char *out, size_t out_sz)
+{
+    const char *p = strstr(buf, key_bc);
+    if (p) {
+        p += strlen(key_bc);
+        while (*p && (*p == ' ' || *p == '=' || *p == '"')) p++;
+        size_t i = 0;
+        while (*p && *p != '"' && *p != '\n' && *p != '\r' && i + 1 < out_sz) {
+            out[i++] = *p++;
+        }
+        out[i] = '\0';
+        if (i > 0) return 0;
+    }
+    p = strstr(buf, key_cmd);
+    if (p) {
+        p += strlen(key_cmd);
+        size_t i = 0;
+        while (*p && !isspace((unsigned char)*p) && i + 1 < out_sz) {
+            out[i++] = *p++;
+        }
+        out[i] = '\0';
+        if (i > 0) return 0;
+    }
+    return -1;
+}
+
+static void detect_running_pabl_version(uint32_t *out_code, char *out_name, size_t name_sz)
+{
+    uint32_t code = 0;
+    char code_buf[64] = {0};
+    char name_buf[64] = {0};
+
+    read_android_prop_or_fallback("ro.boot.pabl_fb.ver_code", code_buf, sizeof(code_buf));
+    read_android_prop_or_fallback("ro.boot.pabl_fb.ver_name", name_buf, sizeof(name_buf));
+
+    if (!code_buf[0] || !name_buf[0]) {
+        const char *proc_paths[] = { "/proc/bootconfig", "/proc/cmdline" };
+        for (size_t i = 0; i < 2; i++) {
+            int fd = open(proc_paths[i], O_RDONLY | O_CLOEXEC);
+            if (fd < 0) continue;
+            char buf[8192];
+            ssize_t n = read(fd, buf, sizeof(buf) - 1);
+            close(fd);
+            if (n <= 0) continue;
+            buf[n] = '\0';
+            if (!code_buf[0]) {
+                (void)parse_proc_kv_token(buf, "androidboot.pabl_fb.ver_code",
+                                          "androidboot.pabl_fb.ver_code=",
+                                          code_buf, sizeof(code_buf));
+            }
+            if (!name_buf[0]) {
+                (void)parse_proc_kv_token(buf, "androidboot.pabl_fb.ver_name",
+                                          "androidboot.pabl_fb.ver_name=",
+                                          name_buf, sizeof(name_buf));
+            }
+        }
+    }
+
+    if (code_buf[0]) {
+        char *endp = NULL;
+        unsigned long v = strtoul(code_buf, &endp, 10);
+        if (endp != code_buf) {
+            code = (uint32_t)v;
+        }
+    }
+    if (out_code) *out_code = code;
+    if (out_name && name_sz > 0) {
+        snprintf(out_name, name_sz, "%s", name_buf[0] ? name_buf : "unknown");
+    }
+}
+
+static void read_module_prop_meta(char *out_ver, size_t ver_sz,
+                                  uint32_t *out_ver_code,
+                                  char *out_update_json, size_t uj_sz)
+{
+    if (out_ver && ver_sz > 0) snprintf(out_ver, ver_sz, "unknown");
+    if (out_ver_code) *out_ver_code = 0;
+    if (out_update_json && uj_sz > 0) out_update_json[0] = '\0';
+
+    const char *prop_path = getenv("PABL_MODULE_PROP");
+    if (!prop_path || !prop_path[0]) {
+        prop_path = PABL_DEFAULT_MODULE_PROP;
+    }
+    FILE *fp = fopen(prop_path, "r");
+    if (!fp) return;
+
+    char line[1024];
+    while (fgets(line, sizeof(line), fp)) {
+        char *s = trim_ws(line);
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = trim_ws(s);
+        char *v = trim_ws(eq + 1);
+        if (strcmp(k, "version") == 0 && out_ver && ver_sz > 0) {
+            snprintf(out_ver, ver_sz, "%s", v);
+        } else if (strcmp(k, "versionCode") == 0 && out_ver_code) {
+            *out_ver_code = (uint32_t)strtoul(v, NULL, 10);
+        } else if (strcmp(k, "updateJson") == 0 && out_update_json && uj_sz > 0) {
+            snprintf(out_update_json, uj_sz, "%s", v);
+        }
+    }
+    fclose(fp);
+}
+
+static int resolve_misc_target(const char *override_path, char *out_path, size_t out_sz)
+{
+    if (override_path && override_path[0]) {
+        snprintf(out_path, out_sz, "%s", override_path);
+        return 0;
+    }
+    return resolve_real_part_dev("misc", out_path, out_sz);
+}
+
+static int read_misc_update_hint_path(const char *misc_override, pabl_update_hint_t *out_hint,
+                                      int *out_state, char *err, size_t err_sz)
+{
+    char path[PATH_MAX];
+    if (resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "open %s failed: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (get_fd_byte_size(fd, &sz) != 0 || sz < PABL_UPD_MISC_OFFSET + PABL_UPD_MISC_BLOCK_SIZE) {
+        close(fd);
+        if (err && err_sz) snprintf(err, err_sz, "%s too small for misc+0x2000", path);
+        return -1;
+    }
+    int rc = pabl_read_update_hint_fd(fd, out_hint, out_state, err, err_sz);
+    close(fd);
+    return rc;
+}
+
+static int write_misc_update_hint_path(const char *misc_override, const pabl_update_hint_t *hint,
+                                       char *err, size_t err_sz)
+{
+    char path[PATH_MAX];
+    if (resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    struct stat st;
+    int is_blk = (stat(path, &st) == 0 && S_ISBLK(st.st_mode));
+    int had_fro = 0, old_fro = 0, old_blkro = 0;
+    if (is_blk) {
+        prepare_block_rw(path, &had_fro, &old_fro, &old_blkro);
+    }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        if (is_blk) restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "open %s R/W failed: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (get_fd_byte_size(fd, &sz) != 0 || sz < PABL_UPD_MISC_OFFSET + PABL_UPD_MISC_BLOCK_SIZE) {
+        close(fd);
+        if (is_blk) restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "%s too small for misc+0x2000", path);
+        return -1;
+    }
+    int rc = pabl_write_update_hint_fd(fd, hint, err, err_sz);
+    close(fd);
+    if (is_blk) {
+        restore_block_ro(path, had_fro, old_fro, old_blkro);
+    }
+    return rc;
+}
+
+static int clear_misc_update_hint_path(const char *misc_override, char *err, size_t err_sz)
+{
+    char path[PATH_MAX];
+    if (resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    struct stat st;
+    int is_blk = (stat(path, &st) == 0 && S_ISBLK(st.st_mode));
+    int had_fro = 0, old_fro = 0, old_blkro = 0;
+    if (is_blk) {
+        prepare_block_rw(path, &had_fro, &old_fro, &old_blkro);
+    }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        if (is_blk) restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "open %s R/W failed: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (get_fd_byte_size(fd, &sz) != 0 || sz < PABL_UPD_MISC_OFFSET + PABL_UPD_MISC_BLOCK_SIZE) {
+        close(fd);
+        if (is_blk) restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "%s too small for misc+0x2000", path);
+        return -1;
+    }
+    int rc = pabl_clear_update_hint_fd(fd, err, err_sz);
+    close(fd);
+    if (is_blk) {
+        restore_block_ro(path, had_fro, old_fro, old_blkro);
+    }
+    return rc;
+}
+
+static void print_json_escaped(const char *s)
+{
+    putchar('"');
+    if (s) {
+        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+            if (*p == '"' || *p == '\\') {
+                putchar('\\');
+                putchar((int)*p);
+            } else if (*p == '\n') {
+                fputs("\\n", stdout);
+            } else if (*p == '\r') {
+                fputs("\\r", stdout);
+            } else if (*p == '\t') {
+                fputs("\\t", stdout);
+            } else if (*p < 0x20) {
+                printf("\\u%04x", *p);
+            } else {
+                putchar((int)*p);
+            }
+        }
+    }
+    putchar('"');
+}
+
+static int cmd_update_hint_get(int argc, char **argv)
+{
+    int json_out = 0;
+    const char *misc_override = NULL;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) {
+            json_out = 1;
+        } else if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
+            misc_override = argv[++i];
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+
+    load_config();
+    uint32_t run_pabl_code = 0;
+    char run_pabl_name[64] = {0};
+    detect_running_pabl_version(&run_pabl_code, run_pabl_name, sizeof(run_pabl_name));
+
+    char mod_ver[64] = {0}, mod_uj[512] = {0};
+    uint32_t mod_code = 0;
+    read_module_prop_meta(mod_ver, sizeof(mod_ver), &mod_code, mod_uj, sizeof(mod_uj));
+
+    pabl_update_hint_t hint;
+    memset(&hint, 0, sizeof(hint));
+    int state = PABL_HINT_STATE_EMPTY;
+    char err[256] = {0};
+    int io_rc = read_misc_update_hint_path(misc_override, &hint, &state, err, sizeof(err));
+
+    int valid = (io_rc == 0 && state == PABL_HINT_STATE_VALID);
+    int update_active = (valid &&
+                         (hint.flags & PABL_UPD_FLAG_ENABLED) != 0U &&
+                         hint.latest_pabl_ver_code > run_pabl_code &&
+                         hint.dismissed_ver_code < hint.latest_pabl_ver_code);
+
+    if (json_out) {
+        printf("{");
+        printf("\"io_ok\":%s,", (io_rc == 0) ? "true" : "false");
+        printf("\"state\":%d,", state);
+        printf("\"valid\":%s,", valid ? "true" : "false");
+        printf("\"update_active\":%s,", update_active ? "true" : "false");
+        printf("\"error\":"); print_json_escaped(err); printf(",");
+        printf("\"manifest_url\":"); print_json_escaped(g_cfg.update_manifest_url); printf(",");
+        printf("\"running_pabl_code\":%u,", run_pabl_code);
+        printf("\"running_pabl_name\":"); print_json_escaped(run_pabl_name); printf(",");
+        printf("\"module_version\":"); print_json_escaped(mod_ver); printf(",");
+        printf("\"module_version_code\":%u,", mod_code);
+        printf("\"module_update_json\":"); print_json_escaped(mod_uj); printf(",");
+        printf("\"flags\":%u,", valid ? hint.flags : 0U);
+        printf("\"latest_pabl_code\":%u,", valid ? hint.latest_pabl_ver_code : 0U);
+        printf("\"latest_pabl_name\":"); print_json_escaped(valid ? hint.latest_pabl_ver_name : ""); printf(",");
+        printf("\"dismissed_code\":%u,", valid ? hint.dismissed_ver_code : 0U);
+        printf("\"latest_mod_code\":%u,", valid ? hint.latest_mod_ver_code : 0U);
+        printf("\"latest_mod_name\":"); print_json_escaped(valid ? hint.latest_mod_ver_name : ""); printf(",");
+        printf("\"checked_unix_time\":%u", valid ? hint.checked_unix_time : 0U);
+        printf("}\n");
+        return (io_rc == 0) ? 0 : 1;
+    }
+
+    printf("Module Version    : %s (#%u)\n", mod_ver, mod_code);
+    printf("Running PABL-FB   : %s (#%u)\n", run_pabl_name, run_pabl_code);
+    printf("Manifest URL      : %s\n", g_cfg.update_manifest_url);
+    if (io_rc != 0) {
+        fprintf(stderr, "misc+0x2000 Error : %s\n", err);
+        return 1;
+    }
+    if (state == PABL_HINT_STATE_EMPTY) {
+        printf("misc+0x2000 State : EMPTY (no PABU hint)\n");
+    } else if (state == PABL_HINT_STATE_CORRUPT) {
+        printf("misc+0x2000 State : CORRUPT (%s)\n", err);
+    } else {
+        printf("misc+0x2000 State : VALID (flags=0x%04x, active=%s)\n",
+               hint.flags, update_active ? "YES" : "NO");
+        printf("  Latest PABL-FB  : %s (#%u)\n", hint.latest_pabl_ver_name, hint.latest_pabl_ver_code);
+        printf("  Dismissed Code  : %u\n", hint.dismissed_ver_code);
+        printf("  Latest Module   : %s (#%u)\n", hint.latest_mod_ver_name, hint.latest_mod_ver_code);
+        printf("  Checked Time    : %u\n", hint.checked_unix_time);
+    }
+    return 0;
+}
+
+static int cmd_update_hint_set(int argc, char **argv)
+{
+    uint32_t pabl_code = 0;
+    int has_pabl_code = 0;
+    const char *pabl_name = NULL;
+    uint32_t mod_code = 0;
+    int has_mod_code = 0;
+    const char *mod_name = NULL;
+    int module_upd = -1;
+    int enabled = 1;
+    int reset_dismiss = 0;
+    const char *misc_override = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--pabl-code") == 0 && i + 1 < argc) {
+            pabl_code = (uint32_t)strtoul(argv[++i], NULL, 10);
+            has_pabl_code = 1;
+        } else if (strcmp(argv[i], "--pabl-name") == 0 && i + 1 < argc) {
+            pabl_name = argv[++i];
+        } else if (strcmp(argv[i], "--mod-code") == 0 && i + 1 < argc) {
+            mod_code = (uint32_t)strtoul(argv[++i], NULL, 10);
+            has_mod_code = 1;
+        } else if (strcmp(argv[i], "--mod-name") == 0 && i + 1 < argc) {
+            mod_name = argv[++i];
+        } else if (strcmp(argv[i], "--module-upd") == 0 && i + 1 < argc) {
+            module_upd = (atoi(argv[++i]) != 0) ? 1 : 0;
+        } else if (strcmp(argv[i], "--enabled") == 0 && i + 1 < argc) {
+            enabled = (atoi(argv[++i]) != 0) ? 1 : 0;
+        } else if (strcmp(argv[i], "--reset-dismiss") == 0) {
+            reset_dismiss = 1;
+        } else if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
+            misc_override = argv[++i];
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+
+    if (!has_pabl_code || !pabl_name || pabl_validate_ver_name(pabl_name, 0) != 0) {
+        fprintf(stderr, "update-hint-set requires valid --pabl-code <u32> and --pabl-name <str>\n");
+        return 1;
+    }
+    if (mod_name && pabl_validate_ver_name(mod_name, 1) != 0) {
+        fprintf(stderr, "update-hint-set: invalid --mod-name\n");
+        return 1;
+    }
+
+    pabl_update_hint_t prev;
+    memset(&prev, 0, sizeof(prev));
+    int prev_state = PABL_HINT_STATE_EMPTY;
+    char err[256] = {0};
+    if (read_misc_update_hint_path(misc_override, &prev, &prev_state, err, sizeof(err)) != 0) {
+        fprintf(stderr, "update-hint-set: %s\n", err);
+        return 1;
+    }
+
+    pabl_update_hint_t next;
+    memset(&next, 0, sizeof(next));
+    if (prev_state == PABL_HINT_STATE_VALID && !reset_dismiss) {
+        next.dismissed_ver_code = prev.dismissed_ver_code;
+        next.latest_mod_ver_code = prev.latest_mod_ver_code;
+        snprintf(next.latest_mod_ver_name, sizeof(next.latest_mod_ver_name),
+                 "%s", prev.latest_mod_ver_name);
+    }
+
+    next.flags = enabled ? PABL_UPD_FLAG_ENABLED : 0U;
+    if (module_upd > 0 || (module_upd < 0 && prev_state == PABL_HINT_STATE_VALID &&
+                           (prev.flags & PABL_UPD_FLAG_MODULE_UPD) != 0U)) {
+        next.flags |= PABL_UPD_FLAG_MODULE_UPD;
+    }
+    next.latest_pabl_ver_code = pabl_code;
+    snprintf(next.latest_pabl_ver_name, sizeof(next.latest_pabl_ver_name), "%s", pabl_name);
+    if (has_mod_code) {
+        next.latest_mod_ver_code = mod_code;
+    }
+    if (mod_name) {
+        snprintf(next.latest_mod_ver_name, sizeof(next.latest_mod_ver_name), "%s", mod_name);
+    }
+    time_t now = time(NULL);
+    next.checked_unix_time = (now > 0) ? (uint32_t)now : 0U;
+
+    if (write_misc_update_hint_path(misc_override, &next, err, sizeof(err)) != 0) {
+        fprintf(stderr, "update-hint-set write failed: %s\n", err);
+        return 1;
+    }
+
+    log_msg("INFO", "Updated misc+0x2000 hint: pabl=%s (#%u), mod=%s (#%u), flags=0x%04x, dismissed=%u",
+            next.latest_pabl_ver_name, next.latest_pabl_ver_code,
+            next.latest_mod_ver_name, next.latest_mod_ver_code,
+            next.flags, next.dismissed_ver_code);
+    printf("OK: wrote misc+0x2000 hint pabl=%s (#%u)\n",
+           next.latest_pabl_ver_name, next.latest_pabl_ver_code);
+    return 0;
+}
+
+static int cmd_update_hint_dismiss(int argc, char **argv)
+{
+    uint32_t pabl_code = 0;
+    int has_pabl_code = 0;
+    const char *misc_override = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--pabl-code") == 0 && i + 1 < argc) {
+            pabl_code = (uint32_t)strtoul(argv[++i], NULL, 10);
+            has_pabl_code = 1;
+        } else if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
+            misc_override = argv[++i];
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+
+    pabl_update_hint_t hint;
+    int state = PABL_HINT_STATE_EMPTY;
+    char err[256] = {0};
+    if (read_misc_update_hint_path(misc_override, &hint, &state, err, sizeof(err)) != 0) {
+        fprintf(stderr, "update-hint-dismiss: %s\n", err);
+        return 1;
+    }
+    if (state != PABL_HINT_STATE_VALID) {
+        if (!has_pabl_code) {
+            fprintf(stderr, "update-hint-dismiss: no valid hint present (pass --pabl-code <u32>)\n");
+            return 1;
+        }
+        memset(&hint, 0, sizeof(hint));
+        hint.flags = PABL_UPD_FLAG_ENABLED;
+        hint.latest_pabl_ver_code = pabl_code;
+        snprintf(hint.latest_pabl_ver_name, sizeof(hint.latest_pabl_ver_name), "#%u", pabl_code);
+    }
+
+    uint32_t target_code = has_pabl_code ? pabl_code : hint.latest_pabl_ver_code;
+    if (target_code > hint.dismissed_ver_code) {
+        hint.dismissed_ver_code = target_code;
+    }
+    if (write_misc_update_hint_path(misc_override, &hint, err, sizeof(err)) != 0) {
+        fprintf(stderr, "update-hint-dismiss write failed: %s\n", err);
+        return 1;
+    }
+    log_msg("INFO", "Dismissed misc+0x2000 PABL-FB update up to #%u", hint.dismissed_ver_code);
+    printf("OK: dismissed PABL-FB update #%u\n", hint.dismissed_ver_code);
+    return 0;
+}
+
+static int cmd_update_hint_clear(int argc, char **argv)
+{
+    const char *misc_override = NULL;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
+            misc_override = argv[++i];
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+    char err[256] = {0};
+    if (clear_misc_update_hint_path(misc_override, err, sizeof(err)) != 0) {
+        fprintf(stderr, "update-hint-clear failed: %s\n", err);
+        return 1;
+    }
+    log_msg("INFO", "Cleared misc+0x2000 update hint");
+    printf("OK: cleared misc+0x2000 update hint\n");
+    return 0;
+}
+
+static int cmd_config_set_url(const char *url)
+{
+    if (!url || (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)) {
+        fprintf(stderr, "config-set-url: URL must start with https:// or http://\n");
+        return 1;
+    }
+    size_t len = strlen(url);
+    if (len >= 500) {
+        fprintf(stderr, "config-set-url: URL too long\n");
+        return 1;
+    }
+    for (size_t i = 0; i < len; i++) {
+        uint8_t c = (uint8_t)url[i];
+        if (c <= 0x20U || c > 0x7EU || c == '"' || c == '\'' || c == '\\') {
+            fprintf(stderr, "config-set-url: URL contains invalid character\n");
+            return 1;
+        }
+    }
+
+    ensure_dirs();
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", PABL_CONFIG_PATH);
+    int out_fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (out_fd < 0) {
+        fprintf(stderr, "config-set-url: failed to open %s: %s\n", tmp, strerror(errno));
+        return 1;
+    }
+
+    int replaced = 0;
+    FILE *in = fopen(PABL_CONFIG_PATH, "r");
+    if (in) {
+        char line[1024];
+        while (fgets(line, sizeof(line), in)) {
+            char copy[1024];
+            snprintf(copy, sizeof(copy), "%s", line);
+            char *s = trim_ws(copy);
+            if (strncmp(s, "update_manifest_url", 19) == 0 &&
+                (s[19] == '=' || isspace((unsigned char)s[19]))) {
+                if (!replaced) {
+                    dprintf(out_fd, "update_manifest_url=%s\n", url);
+                    replaced = 1;
+                }
+            } else {
+                size_t llen = strlen(line);
+                (void)write(out_fd, line, llen);
+                if (llen > 0 && line[llen - 1] != '\n') {
+                    (void)write(out_fd, "\n", 1);
+                }
+            }
+        }
+        fclose(in);
+    }
+    if (!replaced) {
+        dprintf(out_fd, "update_manifest_url=%s\n", url);
+    }
+    fsync(out_fd);
+    close(out_fd);
+    if (rename(tmp, PABL_CONFIG_PATH) != 0) {
+        unlink(tmp);
+        fprintf(stderr, "config-set-url: rename failed: %s\n", strerror(errno));
+        return 1;
+    }
+    printf("OK: update_manifest_url=%s\n", url);
+    return 0;
+}
+
 static int cmd_status(void)
 {
     load_config();
@@ -2635,6 +3211,29 @@ static int cmd_status(void)
     inspect_active_boot_state(slot, NULL, &boot_ok, &boot_desc);
     printf("Active Boot State : %s\n", boot_desc);
 
+    uint32_t run_pabl_code = 0;
+    char run_pabl_name[64] = {0};
+    detect_running_pabl_version(&run_pabl_code, run_pabl_name, sizeof(run_pabl_name));
+    printf("Running PABL-FB   : %s (#%u)\n", run_pabl_name, run_pabl_code);
+
+    pabl_update_hint_t hint;
+    int hint_state = PABL_HINT_STATE_EMPTY;
+    char hint_err[128] = {0};
+    if (read_misc_update_hint_path(NULL, &hint, &hint_state, hint_err, sizeof(hint_err)) != 0) {
+        printf("Update Hint (misc): UNAVAILABLE (%s)\n", hint_err);
+    } else if (hint_state == PABL_HINT_STATE_EMPTY) {
+        printf("Update Hint (misc): NONE\n");
+    } else if (hint_state == PABL_HINT_STATE_CORRUPT) {
+        printf("Update Hint (misc): CORRUPT (%s)\n", hint_err);
+    } else {
+        int active = ((hint.flags & PABL_UPD_FLAG_ENABLED) != 0U &&
+                      hint.latest_pabl_ver_code > run_pabl_code &&
+                      hint.dismissed_ver_code < hint.latest_pabl_ver_code);
+        printf("Update Hint (misc): %s (#%u, dismissed=#%u, active=%s)\n",
+               hint.latest_pabl_ver_name, hint.latest_pabl_ver_code,
+               hint.dismissed_ver_code, active ? "YES" : "NO");
+    }
+
     if (!g_cfg.ksud_patch_ota) {
         printf("KernelSU OTA Patch: DISABLED\n");
     } else {
@@ -2685,7 +3284,11 @@ static int cmd_status(void)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <daemon|status|capture-pinned [--force]|update-prop|clear-error|verify-boot <path>|init-baseline ...>\n", argv[0]);
+        fprintf(stderr,
+                "Usage: %s <daemon|status|capture-pinned [--force]|update-prop|clear-error|"
+                "verify-boot <path>|init-baseline ...|update-hint-get|update-hint-set|"
+                "update-hint-dismiss|update-hint-clear|config-set-url <url>>\n",
+                argv[0]);
         return 1;
     }
     if (strcmp(argv[1], "daemon") == 0) return run_daemon();
@@ -2707,6 +3310,11 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[1], "verify-boot") == 0 && argc >= 3) return cmd_verify_boot(argv[2]);
     if (strcmp(argv[1], "init-baseline") == 0) return cmd_init_baseline(argc, argv);
+    if (strcmp(argv[1], "update-hint-get") == 0) return cmd_update_hint_get(argc, argv);
+    if (strcmp(argv[1], "update-hint-set") == 0) return cmd_update_hint_set(argc, argv);
+    if (strcmp(argv[1], "update-hint-dismiss") == 0) return cmd_update_hint_dismiss(argc, argv);
+    if (strcmp(argv[1], "update-hint-clear") == 0) return cmd_update_hint_clear(argc, argv);
+    if (strcmp(argv[1], "config-set-url") == 0 && argc >= 3) return cmd_config_set_url(argv[2]);
     fprintf(stderr, "Unknown subcommand: %s\n", argv[1]);
     return 1;
 }

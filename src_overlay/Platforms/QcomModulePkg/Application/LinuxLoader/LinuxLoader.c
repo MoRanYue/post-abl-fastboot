@@ -383,6 +383,9 @@ BootFromTrailingKernel (
   }
 
   RestoreBootLogoBitBuffer ();
+  if (!IntoRecovery) {
+    DisplayBootUpdateHintOverlay ();
+  }
   Status = BootLinux (&Info);
   DEBUG ((EFI_D_ERROR,
           "BootFromTrailingKernel: BootLinux returned %r\n",

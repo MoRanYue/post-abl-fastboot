@@ -419,9 +419,22 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                    "Variant - %a %a", StrTemp, StrTemp1);
       break;
     case 4:
-      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "PABL-FB Version - %a", PABL_FB_VERSION_STR);
+      {
+        CHAR8  UpdVerName[32] = "";
+        UINT32 UpdVerCode = 0U;
+        if (IsPostAblUpdateAvailable (UpdVerName, sizeof (UpdVerName), &UpdVerCode)) {
+          AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
+                       sizeof (mFastbootCommonMsgInfo[i].Msg),
+                       "PABL-FB Version - %a [Update: %a (#%u)]",
+                       PABL_FB_VERSION_STR, UpdVerName, UpdVerCode);
+          mFastbootCommonMsgInfo[i].FgColor = BGR_YELLOW;
+        } else {
+          AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
+                       sizeof (mFastbootCommonMsgInfo[i].Msg),
+                       "PABL-FB Version - %a", PABL_FB_VERSION_STR);
+          mFastbootCommonMsgInfo[i].FgColor = BGR_WHITE;
+        }
+      }
       break;
     case 5:
       ZeroMem (VersionTemp, sizeof (VersionTemp));

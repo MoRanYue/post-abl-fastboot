@@ -101,4 +101,20 @@ bash android_ota/build_module.sh
 - 手动刷新与错误清理：可执行 `pabl_otad update-prop` 立即重新计算描述状态；若需清除持久化错误提示（`/data/adb/pabl_ota/last_error.txt`），可执行 `pabl_otad clear-error`。
 - 启动与守护进程日志：`/data/adb/pabl_ota/logs/otad.log`、`/data/adb/pabl_ota/logs/service.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`
 - 最近一次迁移与错误摘要：`/data/adb/pabl_ota/last_migration.txt`、`/data/adb/pabl_ota/last_error.txt`
-- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_patch_ota`、`ksud_kmi`）
+- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_patch_ota`、`ksud_kmi`、`update_manifest_url`）
+
+## 模块自更新、极简 WebUI 与 `misc+0x2000` 更新联动
+
+模块通过 `module.prop` 中的 `updateJson` 对接 KernelSU 原生更新检查，并内置极简单页 WebUI（`webroot/index.html`，无 `action.sh`），通过 `ksu.exec()` 调用 `pabl_otad` 管理模块与 PABL-FB 的版本检测及状态同步：
+
+- 统一清单 `update.json`：仓库根目录 `update.json` 同时包含 KernelSU 标准字段（`version`、`versionCode`、`zipUrl`、`changelog`）与扩展对象 `pabl_fb`（`version`、`versionCode`、`imgUrl`、`sha256`、`changelog`）。模块与 PABL-FB 的整数版本号（`versionCode`）均由 `git rev-list --count HEAD` 生成，版本名读取根目录 `VERSION`（格式 `vx.y.z[-rc1|-rc2|-dev|-beta]`）。
+- WebUI 功能（KernelSU 管理器内打开）：
+  - 读取并展示当前模块版本、正在运行的 PABL-FB 版本（来自 `ro.boot.pabl_fb.ver_code` / `ro.boot.pabl_fb.ver_name`，或 `/proc/bootconfig` / `/proc/cmdline`）以及 `misc` 分区偏移 `0x2000` 处保存的更新提示状态。
+  - 支持在界面编辑并保存 `update_manifest_url`（默认指向仓库 `main` 分支 `update.json`），通过 WebView `fetch()` 拉取远端清单比对模块与 PABL-FB 更新，并将结果写入 `misc+0x2000`（`PABL_UPDATE_HINT`）。
+  - 支持手动写入测试版本号、忽略当前远端版本（`dismissed_ver_code`）或清除 `misc+0x2000` 提示，以及刷新 `pabl_otad status`。
+- 新增 `pabl_otad` 更新联动子命令：
+  - `pabl_otad update-hint-get [--json] [--misc-file <path>]`：读取当前运行版本、模块版本与 `misc+0x2000` 提示状态。
+  - `pabl_otad update-hint-set --pabl-code <u32> --pabl-name <str> [--mod-code <u32>] [--mod-name <str>] [--module-upd <0|1>] [--enabled <0|1>] [--reset-dismiss] [--misc-file <path>]`：在 `misc+0x2000` 写入带 IEEE CRC32 校验的更新提示并回读验证，不触碰 `0x0000` BCB、`0x1000` 启动配置及 `0x8000` Virtual A/B 区域。
+  - `pabl_otad update-hint-dismiss [--pabl-code <u32>] [--misc-file <path>]`：记录已忽略版本号，抑制 PABL-FB 重复提示直到出现更高版本。
+  - `pabl_otad update-hint-clear [--misc-file <path>]`：清零 `misc+0x2000` 更新提示结构体并回读验证。
+  - `pabl_otad config-set-url <url>`：校验并原子更新 `config.conf` 中的 `update_manifest_url`。

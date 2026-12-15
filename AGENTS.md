@@ -55,6 +55,7 @@
 
    - 若本次交付的代码尚不能完全正常工作，须在 commit message 中如实标注（如 `wip` 或在提交说明中注明当前验证状态与未解决问题），以便后续追溯与回滚。
    - 提交前务必确认 `git status --short` 中**不包含** `TB522_Readback_+2/`、`ramdump_900e/`、`extracted_*`、`unpacked_*`、`output/` 或 `uefi_app.img`。
+   - **严禁 Squash Merge 与改写主干历史**：`main` 分支（及所有发布分支）**严禁使用 `git merge --squash`、GitHub Squash Merge、rebase 压缩或历史改写**。PABL-FB 与 Android 模块的整数版本号（`versionCode`）均直接来源于线性提交计数（`git rev-list --count HEAD`），压缩提交会导致版本号倒退或冲突。
    - **不要推送（`git push`）或发布 Release**，除非用户明确指令要求推送（未明确授权前仅保留本地提交）。
 
 ## 3. 文档维护规范

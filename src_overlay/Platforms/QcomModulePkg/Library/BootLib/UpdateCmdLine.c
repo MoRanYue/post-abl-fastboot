@@ -80,6 +80,13 @@
 #include <Library/PartialGoods.h>
 
 #include "AutoGen.h"
+#include "FastbootVersionInfo.h"
+#ifndef PABL_FB_VERSION_CODE_STR
+#define PABL_FB_VERSION_CODE_STR "0"
+#endif
+#ifndef PABL_FB_VERSION_NAME
+#define PABL_FB_VERSION_NAME "v0.0.0-dev"
+#endif
 #include "DeviceInfo.h"
 #include "UpdateCmdLine.h"
 #include "Recovery.h"
@@ -130,6 +137,16 @@ STATIC CONST LENOVO_BOOT_PARAM_ENTRY mLenovoBootParams[] = {
     {" androidboot.lenovo.wifiaddr=", mLenovoWifiAddrBuf,    sizeof (mLenovoWifiAddrBuf),    BoardReadLenovoWifiMac},
     {" androidboot.lenovo.btaddr=",   mLenovoBtAddrBuf,      sizeof (mLenovoBtAddrBuf),      BoardReadLenovoBtMac},
     {" androidboot.countrycode=",     mLenovoCountryCodeBuf, sizeof (mLenovoCountryCodeBuf), BoardReadLenovoCountryCode},
+};
+
+typedef struct {
+  CONST CHAR8 *Key;
+  CONST CHAR8 *Val;
+} PABL_STATIC_BOOT_PARAM;
+
+STATIC CONST PABL_STATIC_BOOT_PARAM mPablStaticBootParams[] = {
+    {" androidboot.pabl_fb.ver_code=", PABL_FB_VERSION_CODE_STR},
+    {" androidboot.pabl_fb.ver_name=", PABL_FB_VERSION_NAME},
 };
 STATIC CONST CHAR8 *AndroidBootMode = " androidboot.mode=";
 STATIC CONST CHAR8 *LogLevel = " quite";
@@ -841,6 +858,16 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
         AsciiStrCatS (Dst, MaxCmdLineLen, Val);
       }
     }
+
+    for (i = 0; i < ARRAY_SIZE (mPablStaticBootParams); i++) {
+      CONST CHAR8 *Key = mPablStaticBootParams[i].Key;
+      CONST CHAR8 *Val = mPablStaticBootParams[i].Val;
+      if ((Val[0] != '\0') &&
+          (AsciiStrLen (Dst) + AsciiStrLen (Key) + AsciiStrLen (Val) < MaxCmdLineLen)) {
+        AsciiStrCatS (Dst, MaxCmdLineLen, Key);
+        AsciiStrCatS (Dst, MaxCmdLineLen, Val);
+      }
+    }
   }
   if (Param->FfbmStr &&
       (Param->FfbmStr[0] != '\0')) {
@@ -1486,6 +1513,14 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
       } else {
         mLenovoBootParams[i].Buf[0] = '\0';
       }
+    }
+
+    for (i = 0; i < ARRAY_SIZE (mPablStaticBootParams); i++) {
+      AddLenovoBootParam (mPablStaticBootParams[i].Key,
+                          mPablStaticBootParams[i].Val,
+                          HeaderVersion,
+                          &CmdLineLen,
+                          &BootConfigLen);
     }
   }
 

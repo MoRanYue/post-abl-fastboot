@@ -869,10 +869,22 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"boot-linux-exit",
             b"fastboot-init",
             b"pending OTA verification (Successful=0",
+            b"androidboot.pabl_fb.ver_code=",
+            b"androidboot.pabl_fb.ver_name=",
+            b"pabl-fb-version",
+            b"pabl-fb-version-code",
+            b"PABL-FB update available:",
+            b"BootUpdateHint:",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing trailing boot symbol {s!r}"
             )
+        assert (
+            has_le_u32(ll_pe, 0x55424150)
+            or has_arm64_movz_imm16(ll_pe, 0x4150)
+        ), (
+            f"{img_path.name}: LinuxLoader missing update hint magic 'PABU' (0x55424150)"
+        )
         assert has_le_u32(ll_pe, 0x444C534D) or has_arm64_movz_imm16(ll_pe, 0x534D), (
             f"{img_path.name}: LinuxLoader missing LIVE_RING seal magic 'MSLD'"
         )

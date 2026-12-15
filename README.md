@@ -41,6 +41,7 @@
 - 分级安全门控：常规 `flash`、`erase`、`boot`、`fetch`、`set_active` 与 `snapshot-update cancel` 默认放行；关键底层与校准分区以及单端 GPT 分区表写操作受标准 `flashing unlock_critical` 保护；RPMB 写操作通过 `oem allow-rpmb-operations` 易失开关单独门控
 - 和 Android 内核共存：支持引导存放在同一分区内的内核、单独升级内核或 PABL-FB，并与原厂系统对齐底层加密密钥上下文，支持在原厂 Android 与 PABL-FB 之间双向保数据切换（即使 OTA 意外覆盖 PABL-FB 也可保留用户数据）。
 - Virtual A/B 切槽保护与 OTA 兼容：自动保护待验证 OTA 槽位状态，并提供 KernelSU MetaMount Android 端桥接模块以适配官方增量/全量 OTA。
+- 更新检测与启动画面联动：Android 桥接模块支持 `update.json` 自更新与极简 WebUI 检查更新，并可通过共享状态在 PABL-FB 启动画面及 Fastboot 菜单提示可用更新。
 
 ## 快速开始（刷入）
 

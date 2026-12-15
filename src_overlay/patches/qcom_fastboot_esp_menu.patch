@@ -83,7 +83,7 @@
  BOOLEAN IsABRetryCountUpdateRequired (VOID)
  {
   BOOLEAN BatteryStatus;
-@@ -248,28 +207,223 @@
+@@ -248,28 +207,226 @@
  
   **/
  
@@ -263,6 +263,9 @@
 +  }
 +
 +  RestoreBootLogoBitBuffer ();
++  if (!IntoRecovery) {
++    DisplayBootUpdateHintOverlay ();
++  }
 +  Status = BootLinux (&Info);
 +  DEBUG ((EFI_D_ERROR,
 +          "BootFromTrailingKernel: BootLinux returned %r\n",
@@ -320,7 +323,7 @@
  
    BootStatsSetInitTimeStamp ();
  
-@@ -278,66 +432,62 @@
+@@ -278,66 +435,62 @@
    if (Status != EFI_SUCCESS) {
      DEBUG ((EFI_D_ERROR, "Unable to Allocate memory for Unsafe Stack: %r\n",
              Status));
@@ -422,7 +425,7 @@
    }
  
    switch (BootReason) {
-@@ -346,34 +496,38 @@
+@@ -346,34 +499,38 @@
      break;
    case RECOVERY_MODE:
      BootIntoRecovery = TRUE;
@@ -471,7 +474,7 @@
      }
      break;
    case SILENT_MODE:
-@@ -391,7 +545,7 @@
+@@ -391,7 +548,7 @@
    default:
      if (BootReason != NORMAL_MODE) {
        DEBUG ((EFI_D_ERROR,
@@ -480,7 +483,7 @@
               BootReason));
      }
      break;
-@@ -401,84 +555,102 @@
+@@ -401,84 +558,102 @@
    if (Status != EFI_SUCCESS)
      DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
  
@@ -1058,7 +1061,7 @@
  VOID
  SetMenuMsgInfo (MENU_MSG_INFO *MenuMsgInfo,
                  CHAR8 *Msg,
-@@ -198,6 +210,17 @@
+@@ -198,6 +210,30 @@
  EFI_STATUS
  DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *Height);
  EFI_STATUS
@@ -1073,12 +1076,25 @@
 +                      UINT32 EndRgb,
 +                      UINT32 *Height);
 +EFI_STATUS
++DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
++                        IN UINT32 ScaleFactorType,
++                        IN UINT32 FgColor,
++                        IN UINT32 BgColor,
++                        IN UINT32 PosY);
++EFI_STATUS
++DrawCenteredBootBannerAtPct (IN CONST CHAR8 *Msg,
++                             IN UINT32 ScaleFactorType,
++                             IN UINT32 FgColor,
++                             IN UINT32 BgColor,
++                             IN UINT32 PosYPct,
++                             OUT UINT32 *OutPosY OPTIONAL);
++EFI_STATUS
  UpdateMsgBackground (MENU_MSG_INFO *MenuMsgInfo, UINT32 NewBgColor);
  EFI_STATUS BackUpBootLogoBltBuffer (VOID);
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,35 @@
+@@ -29,7 +29,65 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -1088,6 +1104,31 @@
 +#define POST_ABL_PRIMARY_BOOT_FASTBOOT  0U
 +#define POST_ABL_PRIMARY_BOOT_ESP       1U
 +#define POST_ABL_PRIMARY_BOOT_ANDROID   2U
++
++#define PABL_UPD_MISC_OFFSET            0x2000U
++#define PABL_UPD_MISC_MAGIC             0x55424150U /* 'PABU' */
++#define PABL_UPD_MISC_VERSION           1U
++#define PABL_UPD_FLAG_ENABLED           0x0001U
++#define PABL_UPD_FLAG_MODULE_UPD        0x0002U
++
++#define PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT 1
++#define PABL_FB_UPDATE_BANNER_Y_PCT     76U
++
++#pragma pack(1)
++typedef struct {
++  UINT32 Magic;
++  UINT16 StructVersion;
++  UINT16 Flags;
++  UINT32 LatestPablVerCode;
++  UINT32 DismissedVerCode;
++  UINT32 LatestModVerCode;
++  UINT32 CheckedUnixTime;
++  CHAR8  LatestPablVerName[32];
++  CHAR8  LatestModVerName[32];
++  UINT8  Reserved[36];
++  UINT32 Crc32;
++} PABL_UPDATE_HINT;
++#pragma pack()
 +
  VOID DisplayFastbootMenu (VOID);
 +VOID RefreshFastbootDeviceInfo (VOID);
@@ -1113,6 +1154,11 @@
 +EFI_STATUS SetRecordEarlyKlogEnabled (IN BOOLEAN Enabled);
 +EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 +VOID RebootToPostAblFastboot (VOID);
++EFI_STATUS ReadPostAblUpdateHint (OUT PABL_UPDATE_HINT *OutHint);
++BOOLEAN IsPostAblUpdateAvailable (OUT CHAR8 *OutVerName OPTIONAL,
++                                    IN UINTN OutVerNameSize,
++                                    OUT UINT32 *OutVerCode OPTIONAL);
++VOID DisplayBootUpdateHintOverlay (VOID);
  #endif
 --- a/QcomModulePkg/Include/Library/FdtRw.h
 +++ b/QcomModulePkg/Include/Library/FdtRw.h
@@ -5445,7 +5491,7 @@
    if (RowInfoArray) {
      FreePool (RowInfoArray);
      RowInfoArray = NULL;
-@@ -577,6 +692,62 @@
+@@ -577,6 +692,186 @@
  }
  
  /**
@@ -5502,6 +5548,130 @@
 +  Span.StartRgb = StartRgb;
 +  Span.EndRgb = EndRgb;
 +  return DrawMenuInternal (TargetMenu, &Span, 1, pHeight);
++}
++
++/**
++  Draw a horizontally centered single-line ASCII banner directly on screen.
++  Does not modify LogoBlt backup buffer.
++**/
++EFI_STATUS
++DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
++                        IN UINT32 ScaleFactorType,
++                        IN UINT32 FgColor,
++                        IN UINT32 BgColor,
++                        IN UINT32 PosY)
++{
++  EFI_STATUS Status = EFI_SUCCESS;
++  EFI_FONT_DISPLAY_INFO *FontDisplayInfo = NULL;
++  EFI_IMAGE_OUTPUT *BltBuffer = NULL;
++  EFI_IMAGE_OUTPUT *GlyphBlt = NULL;
++  CHAR16 FontMessage[MAX_MSG_SIZE];
++  CHAR16 *FontName = NULL;
++  UINT32 Width = GetResolutionWidth ();
++  UINT32 Height = GetResolutionHeight ();
++  UINTN MsgLen = 0;
++  UINTN GlyphWidth = EFI_GLYPH_WIDTH * 3U;
++  UINTN TextWidth = 0;
++  UINTN BltX = 0;
++
++  if (Msg == NULL || Msg[0] == '\0' || Width == 0 || Height == 0 || PosY >= Height) {
++    return EFI_INVALID_PARAMETER;
++  }
++  if (FgColor >= ARRAY_SIZE (mColors) || BgColor >= ARRAY_SIZE (mColors)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
++                                (VOID **)&gHiiFont);
++  if (EFI_ERROR (Status) || gHiiFont == NULL) {
++    return EFI_ERROR (Status) ? Status : EFI_NOT_FOUND;
++  }
++
++  BltBuffer = AllocateZeroPool (sizeof (EFI_IMAGE_OUTPUT));
++  FontDisplayInfo = AllocateZeroPool (sizeof (EFI_FONT_DISPLAY_INFO) + 100);
++  if (BltBuffer == NULL || FontDisplayInfo == NULL) {
++    Status = EFI_OUT_OF_RESOURCES;
++    goto Exit;
++  }
++
++  SetBltBuffer (BltBuffer);
++
++  FontDisplayInfo->ForegroundColor.Blue = mColors[FgColor].Blue;
++  FontDisplayInfo->ForegroundColor.Green = mColors[FgColor].Green;
++  FontDisplayInfo->ForegroundColor.Red = mColors[FgColor].Red;
++  FontDisplayInfo->BackgroundColor.Blue = mColors[BgColor].Blue;
++  FontDisplayInfo->BackgroundColor.Green = mColors[BgColor].Green;
++  FontDisplayInfo->BackgroundColor.Red = mColors[BgColor].Red;
++  FontDisplayInfo->FontInfoMask =
++      EFI_FONT_INFO_ANY_SIZE | EFI_FONT_INFO_ANY_STYLE;
++
++  if ((GetDisplayMode () == HORIZONTAL_MODE) && (Width >= 2560U) &&
++      (ScaleFactorType == COMMON_FACTOR)) {
++    FontName = (CHAR16 *)SYSFONT_3x;
++  } else {
++    FontName = GetFontFactorName (ScaleFactorType);
++  }
++  gBS->CopyMem (&FontDisplayInfo->FontInfo.FontName, FontName, StrSize (FontName));
++
++  AsciiStrToUnicodeStrS (Msg, FontMessage, MAX_MSG_SIZE);
++  MsgLen = StrLen (FontMessage);
++
++  Status = gHiiFont->GetGlyph (gHiiFont, L'A', FontDisplayInfo, &GlyphBlt, NULL);
++  if (!EFI_ERROR (Status) && GlyphBlt != NULL) {
++    if (GlyphBlt->Width > 0) {
++      GlyphWidth = GlyphBlt->Width;
++    }
++    if (GlyphBlt->Image.Bitmap != NULL) {
++      FreePool (GlyphBlt->Image.Bitmap);
++    }
++    FreePool (GlyphBlt);
++    GlyphBlt = NULL;
++  }
++
++  TextWidth = MsgLen * GlyphWidth;
++  BltX = (Width > TextWidth) ? ((Width - TextWidth) / 2U) : 0U;
++
++  Status = gHiiFont->StringToImage (
++      gHiiFont,
++      EFI_HII_DIRECT_TO_SCREEN,
++      FontMessage,
++      FontDisplayInfo,
++      &BltBuffer,
++      BltX,
++      PosY,
++      NULL,
++      NULL,
++      NULL);
++
++Exit:
++  if (BltBuffer != NULL) {
++    FreePool (BltBuffer);
++  }
++  if (FontDisplayInfo != NULL) {
++    FreePool (FontDisplayInfo);
++  }
++  return Status;
++}
++
++EFI_STATUS
++DrawCenteredBootBannerAtPct (IN CONST CHAR8 *Msg,
++                             IN UINT32 ScaleFactorType,
++                             IN UINT32 FgColor,
++                             IN UINT32 BgColor,
++                             IN UINT32 PosYPct,
++                             OUT UINT32 *OutPosY OPTIONAL)
++{
++  UINT32 Height = GetResolutionHeight ();
++  UINT32 PosY;
++
++  if (Height == 0 || PosYPct >= 100U) {
++    return EFI_INVALID_PARAMETER;
++  }
++  PosY = (UINT32)(((UINT64)Height * PosYPct) / 100ULL);
++  if (OutPosY != NULL) {
++    *OutPosY = PosY;
++  }
++  return DrawCenteredBootBanner (Msg, ScaleFactorType, FgColor, BgColor, PosY);
 +}
 +
 +/**
@@ -5929,7 +6099,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,85 +398,178 @@
+@@ -356,85 +398,191 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -5979,9 +6149,22 @@
        break;
      case 4:
 -      /* Get baseband version */
-+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "PABL-FB Version - %a", PABL_FB_VERSION_STR);
++      {
++        CHAR8  UpdVerName[32] = "";
++        UINT32 UpdVerCode = 0U;
++        if (IsPostAblUpdateAvailable (UpdVerName, sizeof (UpdVerName), &UpdVerCode)) {
++          AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                       sizeof (mFastbootCommonMsgInfo[i].Msg),
++                       "PABL-FB Version - %a [Update: %a (#%u)]",
++                       PABL_FB_VERSION_STR, UpdVerName, UpdVerCode);
++          mFastbootCommonMsgInfo[i].FgColor = BGR_YELLOW;
++        } else {
++          AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                       sizeof (mFastbootCommonMsgInfo[i].Msg),
++                       "PABL-FB Version - %a", PABL_FB_VERSION_STR);
++          mFastbootCommonMsgInfo[i].FgColor = BGR_WHITE;
++        }
++      }
 +      break;
 +    case 5:
        ZeroMem (VersionTemp, sizeof (VersionTemp));
@@ -6156,7 +6339,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +578,7 @@
+@@ -443,6 +591,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -6164,7 +6347,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +590,5 @@
+@@ -454,7 +603,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -6174,12 +6357,17 @@
  }
 --- a/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h
 +++ b/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,12 @@
 +/* Auto-generated by scripts/build_pakala.sh - DO NOT EDIT BY HAND */
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "1f2281b (2026-12-16)"
++#define PABL_FB_VERSION_CODE     81U
++#define PABL_FB_VERSION_CODE_STR "81"
++#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
++#define PABL_FB_GIT_SHA1         "282dfa4"
++#define PABL_FB_BUILD_DATE       "2026-12-16"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#81, 282dfa4, 2026-12-16)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -7426,10 +7614,17 @@
  
 --- a/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
 +++ b/QcomModulePkg/Library/BootLib/MenuKeysDetection.c
-@@ -63,12 +63,14 @@
+@@ -63,12 +63,21 @@
   */
  
  #include "AutoGen.h"
++#include "FastbootVersionInfo.h"
++#ifndef PABL_FB_VERSION_CODE
++#define PABL_FB_VERSION_CODE 0U
++#endif
++#ifndef PABL_FB_VERSION_NAME
++#define PABL_FB_VERSION_NAME "v0.0.0-dev"
++#endif
 +#include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
  #include <Library/Debug.h>
@@ -7442,7 +7637,7 @@
  #include <Library/KeyPad.h>
  #include <Library/LinuxLoaderLib.h>
  #include <Library/MenuKeysDetection.h>
-@@ -79,12 +81,518 @@
+@@ -79,12 +88,692 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
@@ -7479,6 +7674,8 @@
 +} POST_ABL_MISC_CFG;
 +
 +STATIC_ASSERT (sizeof (POST_ABL_MISC_CFG) == 32, "POST_ABL_MISC_CFG size mismatch");
++STATIC_ASSERT (sizeof (PABL_UPDATE_HINT) == 128, "PABL_UPDATE_HINT size mismatch");
++STATIC_ASSERT (OFFSET_OF (PABL_UPDATE_HINT, Crc32) == 124, "PABL_UPDATE_HINT Crc32 offset mismatch");
 +
 +STATIC VOID
 +ApplyScreenLogDisplaySetting (
@@ -7906,6 +8103,178 @@
 +}
 +
 +STATIC VOID
++SanitizeAsciiString (
++  IN OUT CHAR8 *Str,
++  IN UINTN      Size
++  )
++{
++  UINTN i;
++
++  if (Str == NULL || Size == 0) {
++    return;
++  }
++  for (i = 0; i < Size - 1U; i++) {
++    UINT8 Ch = (UINT8)Str[i];
++    if (Ch == 0U) {
++      break;
++    }
++    if (Ch < 0x20U || Ch > 0x7EU) {
++      Str[i] = '\0';
++      break;
++    }
++  }
++  Str[Size - 1U] = '\0';
++}
++
++EFI_STATUS
++ReadPostAblUpdateHint (
++  OUT PABL_UPDATE_HINT *OutHint
++  )
++{
++  EFI_STATUS            Status;
++  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
++  UINT32                BlockSize;
++  EFI_LBA               Lba;
++  UINTN                 OffsetInBlock;
++  UINT8                 *Buf = NULL;
++  PABL_UPDATE_HINT      Hint;
++  UINT32                CalcCrc = 0;
++
++  if (OutHint == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++  ZeroMem (OutHint, sizeof (*OutHint));
++
++  Status = LocateMiscPartitionBlkIo (&BlkIo);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  BlockSize = BlkIo->Media->BlockSize;
++  Lba = PABL_UPD_MISC_OFFSET / BlockSize;
++  OffsetInBlock = PABL_UPD_MISC_OFFSET % BlockSize;
++  if (OffsetInBlock + sizeof (PABL_UPDATE_HINT) > BlockSize ||
++      Lba > BlkIo->Media->LastBlock) {
++    return EFI_BAD_BUFFER_SIZE;
++  }
++
++  Buf = AllocateZeroPool (BlockSize);
++  if (Buf == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
++  if (EFI_ERROR (Status)) {
++    FreePool (Buf);
++    return Status;
++  }
++
++  CopyMem (&Hint, Buf + OffsetInBlock, sizeof (Hint));
++  FreePool (Buf);
++
++  if (Hint.Magic != PABL_UPD_MISC_MAGIC ||
++      Hint.StructVersion != PABL_UPD_MISC_VERSION) {
++    return EFI_NOT_FOUND;
++  }
++
++  Status = gBS->CalculateCrc32 (&Hint, OFFSET_OF (PABL_UPDATE_HINT, Crc32), &CalcCrc);
++  if (EFI_ERROR (Status) || CalcCrc != Hint.Crc32) {
++    DEBUG ((EFI_D_ERROR,
++            "Post-ABL update hint CRC mismatch (got 0x%08x, expected 0x%08x)\n",
++            CalcCrc,
++            Hint.Crc32));
++    return EFI_CRC_ERROR;
++  }
++
++  SanitizeAsciiString (Hint.LatestPablVerName, sizeof (Hint.LatestPablVerName));
++  SanitizeAsciiString (Hint.LatestModVerName, sizeof (Hint.LatestModVerName));
++  CopyMem (OutHint, &Hint, sizeof (Hint));
++  return EFI_SUCCESS;
++}
++
++BOOLEAN
++IsPostAblUpdateAvailable (
++  OUT CHAR8  *OutVerName OPTIONAL,
++  IN  UINTN   OutVerNameSize,
++  OUT UINT32 *OutVerCode OPTIONAL
++  )
++{
++  PABL_UPDATE_HINT Hint;
++
++  if (OutVerName != NULL && OutVerNameSize > 0) {
++    OutVerName[0] = '\0';
++  }
++  if (OutVerCode != NULL) {
++    *OutVerCode = 0U;
++  }
++
++  if (EFI_ERROR (ReadPostAblUpdateHint (&Hint))) {
++    return FALSE;
++  }
++
++  if ((Hint.Flags & PABL_UPD_FLAG_ENABLED) == 0U) {
++    return FALSE;
++  }
++
++  if ((Hint.LatestPablVerCode <= PABL_FB_VERSION_CODE) ||
++      (Hint.DismissedVerCode >= Hint.LatestPablVerCode)) {
++    return FALSE;
++  }
++
++  if (OutVerName != NULL && OutVerNameSize > 0) {
++    if (Hint.LatestPablVerName[0] != '\0') {
++      AsciiStrCpyS (OutVerName, OutVerNameSize, Hint.LatestPablVerName);
++    } else {
++      AsciiSPrint (OutVerName, OutVerNameSize, "#%u", Hint.LatestPablVerCode);
++    }
++  }
++  if (OutVerCode != NULL) {
++    *OutVerCode = Hint.LatestPablVerCode;
++  }
++  return TRUE;
++}
++
++VOID
++DisplayBootUpdateHintOverlay (VOID)
++{
++  CHAR8  VerName[32] = "";
++  UINT32 VerCode = 0U;
++  CHAR8  BannerMsg[MAX_MSG_SIZE] = "";
++  UINT32 ActualY = 0U;
++  EFI_STATUS Status;
++
++  if (IsPostAblUpdateAvailable (VerName, sizeof (VerName), &VerCode)) {
++    AsciiSPrint (BannerMsg, sizeof (BannerMsg),
++                 "PABL-FB update available: %a (#%u)",
++                 VerName, VerCode);
++  } else if (PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT) {
++    AsciiSPrint (BannerMsg, sizeof (BannerMsg),
++                 "PABL-FB update available: %a (#%u) [Y=%u%%]",
++                 PABL_FB_VERSION_NAME,
++                 (UINT32)PABL_FB_VERSION_CODE,
++                 (UINT32)PABL_FB_UPDATE_BANNER_Y_PCT);
++  } else {
++    return;
++  }
++
++  Status = DrawCenteredBootBannerAtPct (BannerMsg,
++                                        COMMON_FACTOR,
++                                        BGR_YELLOW,
++                                        BGR_BLACK,
++                                        PABL_FB_UPDATE_BANNER_Y_PCT,
++                                        &ActualY);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "BootUpdateHint: failed to draw banner (%r): %a\n",
++            Status, BannerMsg));
++  } else {
++    DEBUG ((EFI_D_WARN,
++            "BootUpdateHint: drew banner at Y=%u (%u%%): %a\n",
++            ActualY, PABL_FB_UPDATE_BANNER_Y_PCT, BannerMsg));
++  }
++}
++
++STATIC VOID
 +TogglePrimaryBootOs (VOID)
 +{
 +  EFI_STATUS Status;
@@ -7961,7 +8330,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -154,13 +662,26 @@
+@@ -154,13 +843,26 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -7992,7 +8361,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +689,12 @@
+@@ -168,6 +870,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -8005,7 +8374,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +729,21 @@
+@@ -202,6 +910,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -11743,7 +12112,21 @@
  #include <Library/PartitionTableUpdate.h>
  #include <Library/PrintLib.h>
  #include <Library/FdtRw.h>
-@@ -107,6 +108,29 @@
+@@ -79,6 +80,13 @@
+ #include <Library/PartialGoods.h>
+ 
+ #include "AutoGen.h"
++#include "FastbootVersionInfo.h"
++#ifndef PABL_FB_VERSION_CODE_STR
++#define PABL_FB_VERSION_CODE_STR "0"
++#endif
++#ifndef PABL_FB_VERSION_NAME
++#define PABL_FB_VERSION_NAME "v0.0.0-dev"
++#endif
+ #include "DeviceInfo.h"
+ #include "UpdateCmdLine.h"
+ #include "Recovery.h"
+@@ -107,6 +115,39 @@
  STATIC CONST CHAR8 *BootDeviceCmdLine = " androidboot.bootdevice=";
  
  STATIC CONST CHAR8 *UsbSerialCmdLine = " androidboot.serialno=";
@@ -11770,10 +12153,20 @@
 +    {" androidboot.lenovo.btaddr=",   mLenovoBtAddrBuf,      sizeof (mLenovoBtAddrBuf),      BoardReadLenovoBtMac},
 +    {" androidboot.countrycode=",     mLenovoCountryCodeBuf, sizeof (mLenovoCountryCodeBuf), BoardReadLenovoCountryCode},
 +};
++
++typedef struct {
++  CONST CHAR8 *Key;
++  CONST CHAR8 *Val;
++} PABL_STATIC_BOOT_PARAM;
++
++STATIC CONST PABL_STATIC_BOOT_PARAM mPablStaticBootParams[] = {
++    {" androidboot.pabl_fb.ver_code=", PABL_FB_VERSION_CODE_STR},
++    {" androidboot.pabl_fb.ver_name=", PABL_FB_VERSION_NAME},
++};
  STATIC CONST CHAR8 *AndroidBootMode = " androidboot.mode=";
  STATIC CONST CHAR8 *LogLevel = " quite";
  STATIC CONST CHAR8 *BatteryChgPause = " androidboot.mode=charger";
-@@ -129,6 +153,10 @@
+@@ -129,6 +170,10 @@
  STATIC CHAR8 *AndroidSlotSuffix = " androidboot.slot_suffix=";
  STATIC CHAR8 *RootCmdLine = " rootwait ro init=";
  STATIC CHAR8 *InitCmdline = INIT_BIN;
@@ -11784,7 +12177,7 @@
  STATIC CHAR8 *SkipRamFs = " skip_initramfs";
  
  STATIC CHAR8 IPv4AddrBufCmdLine[MAX_IP_ADDR_BUF];
-@@ -350,8 +378,10 @@
+@@ -350,8 +395,10 @@
        if (Status == EFI_UNSUPPORTED)
          return TRUE;
  
@@ -11797,7 +12190,7 @@
      }
  
      *BatteryVoltage = FlashInfo.BattCurrVoltage;
-@@ -795,10 +825,22 @@
+@@ -795,10 +842,32 @@
    }
  
    if (Param->HeaderVersion <= BOOT_HEADER_VERSION_THREE) {
@@ -11817,10 +12210,20 @@
 +        AsciiStrCatS (Dst, MaxCmdLineLen, Val);
 +      }
 +    }
++
++    for (i = 0; i < ARRAY_SIZE (mPablStaticBootParams); i++) {
++      CONST CHAR8 *Key = mPablStaticBootParams[i].Key;
++      CONST CHAR8 *Val = mPablStaticBootParams[i].Val;
++      if ((Val[0] != '\0') &&
++          (AsciiStrLen (Dst) + AsciiStrLen (Key) + AsciiStrLen (Val) < MaxCmdLineLen)) {
++        AsciiStrCatS (Dst, MaxCmdLineLen, Key);
++        AsciiStrCatS (Dst, MaxCmdLineLen, Val);
++      }
++    }
    }
    if (Param->FfbmStr &&
        (Param->FfbmStr[0] != '\0')) {
-@@ -854,8 +896,8 @@
+@@ -854,8 +923,8 @@
  
    if (Param->MultiSlotBoot &&
       !IsBootDevImage ()) {
@@ -11831,7 +12234,7 @@
          if (IsLEVariant () &&
            !IsLVBootslotEnabled ()) {
            INT32 StrLen = 0;
-@@ -998,6 +1040,13 @@
+@@ -998,6 +1067,13 @@
      }
    }
  
@@ -11845,7 +12248,7 @@
    return EFI_SUCCESS;
  }
  CHAR8* RemoveSpace (CHAR8* param, UINT32 ParamLen)
-@@ -1260,6 +1309,29 @@
+@@ -1260,6 +1336,29 @@
    return EFI_SUCCESS;
  }
  #endif
@@ -11875,7 +12278,7 @@
  /*Update command line: appends boot information to the original commandline
   *that is taken from boot image header*/
  EFI_STATUS
-@@ -1398,6 +1470,25 @@
+@@ -1398,6 +1497,33 @@
    ADD_PARAM_LEN (BootConfigFlag, AsciiStrLen (StrSerialNum), CmdLineLen,
                                         BootConfigLen);
  
@@ -11896,12 +12299,20 @@
 +        mLenovoBootParams[i].Buf[0] = '\0';
 +      }
 +    }
++
++    for (i = 0; i < ARRAY_SIZE (mPablStaticBootParams); i++) {
++      AddLenovoBootParam (mPablStaticBootParams[i].Key,
++                          mPablStaticBootParams[i].Val,
++                          HeaderVersion,
++                          &CmdLineLen,
++                          &BootConfigLen);
++    }
 +  }
 +
    /* Ignore the EFI_STATUS return value as the default Battery Status = 0 and is
     * not fatal */
    TargetPauseForBatteryCharge (&BatteryStatus);
-@@ -1737,14 +1828,20 @@
+@@ -1737,14 +1863,20 @@
      Param.BootCpuCmdLine = BootCpuCmdLine;
    }
  
@@ -11927,7 +12338,21 @@
    Param.AlarmBoot = AlarmBoot;
 --- a/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 +++ b/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
-@@ -119,6 +119,8 @@
+@@ -98,6 +98,13 @@
+ #include <Library/UefiApplicationEntryPoint.h>
+ #include <Library/UefiBootServicesTableLib.h>
+ #include <Library/UefiLib.h>
++#include "../BootLib/FastbootVersionInfo.h"
++#ifndef PABL_FB_VERSION_NAME
++#define PABL_FB_VERSION_NAME "v0.0.0-dev"
++#endif
++#ifndef PABL_FB_VERSION_CODE_STR
++#define PABL_FB_VERSION_CODE_STR "0"
++#endif
+ #include <Library/UefiRuntimeServicesTableLib.h>
+ #include <Library/UnlockMenu.h>
+ #include <Library/BootLinux.h>
+@@ -119,6 +126,8 @@
  #include "BootStats.h"
  #include "FastbootCmds.h"
  #include "FastbootMain.h"
@@ -11936,7 +12361,7 @@
  #include "LinuxLoaderLib.h"
  #include "MetaFormat.h"
  #include "SparseFormat.h"
-@@ -126,7 +128,7 @@
+@@ -126,7 +135,7 @@
  
  STATIC struct GetVarPartitionInfo part_info[] = {
      {"system", "partition-size:", "partition-type:", "", "ext4"},
@@ -11945,7 +12370,7 @@
      {"cache", "partition-size:", "partition-type:", "", "ext4"},
  };
  
-@@ -134,10 +136,13 @@
+@@ -134,10 +143,13 @@
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
  STATIC CONST CHAR16 *CriticalPartitions[] = {
@@ -11963,7 +12388,7 @@
  
  STATIC BOOLEAN
  IsCriticalPartition (CHAR16 *PartitionName);
-@@ -149,9 +154,22 @@
+@@ -149,9 +161,22 @@
  CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
  #endif
  
@@ -11986,7 +12411,7 @@
  STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
  STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
  STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
-@@ -162,6 +180,20 @@
+@@ -162,6 +187,20 @@
  STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
@@ -12007,7 +12432,7 @@
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -229,13 +261,50 @@
+@@ -229,13 +268,50 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -12058,7 +12483,7 @@
  
  #define NAND_PAGES_PER_BLOCK 64
  
-@@ -351,8 +420,8 @@
+@@ -351,8 +427,8 @@
    if (Reason == NULL)
      Reason = "";
  
@@ -12069,7 +12494,7 @@
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
        ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
        GetFastbootDeviceData ()->gTxBuffer);
-@@ -465,8 +534,8 @@
+@@ -465,8 +541,8 @@
    GetPartitionCount (&PartitionCount);
    /*Scan through partition entries, populate the attributes*/
    for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
@@ -12080,7 +12505,7 @@
  
      if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
        Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
-@@ -514,7 +583,7 @@
+@@ -514,7 +590,7 @@
      }
    }
    FastbootPublishVar ("has-slot:boot", "yes");
@@ -12089,7 +12514,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -546,8 +615,8 @@
+@@ -546,8 +622,8 @@
    if (!InitialPopulate) {
      /*Traverse through partition entries,count matching slots with boot */
      for (i = 0; i < PartitionCount; i++) {
@@ -12100,7 +12525,7 @@
        if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
          SlotCount++;
          Suffix = PartitionNameAscii + AsciiStrLen ("boot");
-@@ -701,7 +770,11 @@
+@@ -701,7 +777,11 @@
    UINT32 *FillBuf = NULL;
    UINT32 FillVal;
    EFI_STATUS Status = EFI_SUCCESS;
@@ -12113,7 +12538,7 @@
  
    if (sparse_header == NULL ||
        chunk_header == NULL ||
-@@ -717,40 +790,54 @@
+@@ -717,40 +797,54 @@
      return EFI_INVALID_PARAMETER;
    }
  
@@ -12153,14 +12578,13 @@
 +  BatchBlocks = MIN (chunk_header->chunk_sz, MaxBatchBlocks);
 +  if (BatchBlocks == 0U) {
 +    return EFI_SUCCESS;
-   }
- 
--  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
++  }
++
 +  FillBuf = AllocateZeroPool ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz);
 +  if (!FillBuf && (BatchBlocks > 1U)) {
 +    BatchBlocks = 1U;
 +    FillBuf = AllocateZeroPool (sparse_header->blk_sz);
-+  }
+   }
 +  if (!FillBuf) {
 +    DEBUG ((EFI_D_ERROR, "Malloc failed for: CHUNK_TYPE_FILL\n"));
 +    return EFI_OUT_OF_RESOURCES;
@@ -12175,7 +12599,8 @@
 +  while (Remaining > 0U) {
 +    UINT32 WriteBlocks = MIN (Remaining, BatchBlocks);
 +    UINT64 WriteBytes = (UINT64)WriteBlocks * (UINT64)sparse_header->blk_sz;
-+
+ 
+-  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
      /* Make sure the data does not exceed the partition size */
      if ((UINT64)SparseImgData->TotalBlocks *
           (UINT64)sparse_header->blk_sz +
@@ -12184,7 +12609,7 @@
           SparseImgData->PartitionSize) {
        DEBUG ((EFI_D_ERROR, "Chunk data size for fill type "
                              "exceeds partition size\n"));
-@@ -764,23 +851,23 @@
+@@ -764,23 +858,23 @@
      Status = WriteToDisk (SparseImgData->BlockIo,
                            SparseImgData->Handle,
                            (VOID *)FillBuf,
@@ -12216,7 +12641,7 @@
  }
  
  STATIC EFI_STATUS
-@@ -1037,7 +1124,7 @@
+@@ -1037,7 +1131,7 @@
    INT32 Index;
    CHAR16 PartName[MAX_GPT_NAME_SIZE];
    CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -12225,7 +12650,7 @@
  
    StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
              (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
-@@ -1096,7 +1183,7 @@
+@@ -1096,7 +1190,7 @@
      return Status;
    }
  
@@ -12234,7 +12659,7 @@
    Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1251,7 +1338,7 @@
+@@ -1251,7 +1345,7 @@
      return Status;
    }
  
@@ -12243,7 +12668,7 @@
    Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1360,7 +1447,7 @@
+@@ -1360,7 +1454,7 @@
        DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
        return EFI_INVALID_PARAMETER;
      }
@@ -12252,7 +12677,7 @@
  
      if (!IsUnlockCritical () &&
          IsCriticalPartition (PartitionNameFromMeta)) {
-@@ -1411,10 +1498,16 @@
+@@ -1411,10 +1505,16 @@
      return Status;
    }
  
@@ -12272,7 +12697,7 @@
  }
  
  INT32 __attribute__ ( (no_sanitize ("safe-stack")))
-@@ -1475,10 +1568,7 @@
+@@ -1475,10 +1575,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -12284,7 +12709,7 @@
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1509,17 +1599,9 @@
+@@ -1509,17 +1606,9 @@
      return;
    }
  
@@ -12304,7 +12729,7 @@
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1528,9 +1610,8 @@
+@@ -1528,9 +1617,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -12316,7 +12741,7 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1540,6 +1621,7 @@
+@@ -1540,6 +1628,7 @@
  {
  }
  
@@ -12324,7 +12749,7 @@
  STATIC VOID
  UsbTimerHandler (IN EFI_EVENT Event, IN VOID *Context)
  {
-@@ -1565,6 +1647,7 @@
+@@ -1565,6 +1654,7 @@
  
    return Status;
  }
@@ -12332,7 +12757,7 @@
  
  STATIC VOID StopUsbTimer (VOID)
  {
-@@ -1779,29 +1862,212 @@
+@@ -1779,29 +1869,212 @@
  }
  
  
@@ -12551,12 +12976,13 @@
  
    ExchangeFlashAndUsbDataBuf ();
    if (mFlashDataBuffer == NULL) {
-@@ -1814,20 +2080,11 @@
+@@ -1814,20 +2087,11 @@
      FastbootFail ("Invalid partition name");
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
--
++  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
+ 
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
 -      (TargetBuildVariantUser ()))) {
@@ -12564,8 +12990,7 @@
 -      FastbootFail ("Flashing is not allowed in Lock State");
 -      return;
 -    }
-+  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
+-
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Flashing is not allowed for Critical Partitions\n");
 -      return;
@@ -12576,7 +13001,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -1860,6 +2117,10 @@
+@@ -1860,6 +2124,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -12587,7 +13012,7 @@
      DEBUG ((EFI_D_INFO, "flashing avb_custom_key\n"));
      Status = StoreUserKey (data, sz);
      if (Status != EFI_SUCCESS) {
-@@ -1870,6 +2131,225 @@
+@@ -1870,6 +2138,225 @@
      return;
    }
  
@@ -12813,7 +13238,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1919,8 +2399,35 @@
+@@ -1919,8 +2406,35 @@
                          mFlashDataBuffer, mFlashNumDataBytes);
      }
      else {
@@ -12850,7 +13275,7 @@
      }
      /* Signal the Block IO to update and reenumerate the parition table */
      if (Status == EFI_SUCCESS)  {
-@@ -1934,126 +2441,45 @@
+@@ -1934,126 +2448,45 @@
      goto out;
    }
  
@@ -13009,13 +13434,13 @@
    }
  
  out:
-@@ -2089,21 +2515,12 @@
+@@ -2089,21 +2522,12 @@
      FastbootFail ("Invalid partition name");
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
+-
 +  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
  
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
@@ -13024,7 +13449,7 @@
 -      FastbootFail ("Erase is not allowed in Lock State");
 -      return;
 -    }
--
+ 
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Erase is not allowed for Critical Partitions\n");
 -      return;
@@ -13035,7 +13460,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -2136,6 +2553,10 @@
+@@ -2136,6 +2560,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -13046,7 +13471,7 @@
      DEBUG ((EFI_D_INFO, "erasing avb_custom_key\n"));
      Status = EraseUserKey ();
      if (Status != EFI_SUCCESS) {
-@@ -2146,6 +2567,107 @@
+@@ -2146,6 +2574,107 @@
      return;
    }
  
@@ -13154,7 +13579,7 @@
    /* In A/B to have backward compatibility user can still give fastboot flash
     * boot/system/modem etc
     * based on current slot Suffix try to look for "partition"_a/b if not found
-@@ -2168,6 +2690,12 @@
+@@ -2168,6 +2697,12 @@
      if (MultiSlotBoot && HasSlot &&
          !(StrnCmp (PartitionName, L"boot", StrLen (L"boot"))))
        FastbootUpdateAttr (SlotSuffix);
@@ -13167,7 +13592,7 @@
      FastbootOkay ("");
    }
  }
-@@ -2193,11 +2721,6 @@
+@@ -2193,11 +2728,6 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -13179,7 +13604,7 @@
    if (!MultiSlotBoot) {
      FastbootFail ("This Command not supported");
      return;
-@@ -2224,12 +2747,12 @@
+@@ -2224,12 +2754,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -13194,7 +13619,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2782,7 @@
+@@ -2259,7 +2789,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -13203,7 +13628,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2335,7 +2858,7 @@
+@@ -2335,7 +2865,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -13212,7 +13637,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2877,10 @@
+@@ -2354,10 +2884,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -13226,7 +13651,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2895,7 @@
+@@ -2372,7 +2902,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -13235,7 +13660,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2923,257 @@
+@@ -2400,10 +2930,257 @@
    Finished = TRUE;
  }
  
@@ -13494,7 +13919,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +3183,22 @@
+@@ -2413,17 +3190,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -13520,7 +13945,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3376,11 @@
+@@ -2601,6 +3383,11 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -13532,7 +13957,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,11 +3539,6 @@
+@@ -2759,11 +3546,6 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -13544,7 +13969,7 @@
        Status = SetSnapshotMergeStatus (CANCELLED);
        if (Status != EFI_SUCCESS) {
          FastbootFail ("Failed to update snapshot state to cancel");
-@@ -2785,31 +3560,38 @@
+@@ -2785,31 +3567,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -13603,7 +14028,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3608,71 @@
+@@ -2826,37 +3615,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -13683,7 +14108,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3688,10 @@
+@@ -2872,8 +3695,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -13695,7 +14120,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3700,16 @@
+@@ -2882,8 +3707,16 @@
      return;
    }
  
@@ -13713,7 +14138,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3717,89 @@
+@@ -2891,26 +3724,89 @@
          return;
        }
  
@@ -13810,7 +14235,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,11 +3831,6 @@
+@@ -2942,11 +3838,6 @@
        return;
      }
    }
@@ -13822,7 +14247,7 @@
    if (Size < sizeof (boot_img_hdr)) {
      FastbootFail ("Invalid Boot image Header");
      return;
-@@ -2958,6 +3842,10 @@
+@@ -2958,6 +3849,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -13833,7 +14258,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3887,681 @@
+@@ -2999,20 +3894,681 @@
      goto out;
    }
  
@@ -14516,7 +14941,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4573,186 @@
+@@ -3024,6 +4580,186 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -14703,7 +15128,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +5187,11 @@
+@@ -3458,6 +5194,11 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -14715,7 +15140,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5262,10 @@
+@@ -3528,6 +5269,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -14726,7 +15151,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5480,7 @@
+@@ -3742,7 +5487,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -14735,7 +15160,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +5533,7 @@
+@@ -3795,7 +5540,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -14744,7 +15169,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +5564,25 @@
+@@ -3826,15 +5571,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -14775,7 +15200,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5597,12 @@
+@@ -3849,10 +5604,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -14791,7 +15216,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +5736,17 @@
+@@ -3986,6 +5743,17 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -14809,7 +15234,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +5755,7 @@
+@@ -3994,6 +5762,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -14817,7 +15242,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +5770,112 @@
+@@ -4008,14 +5777,112 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -14933,7 +15358,16 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4126,3 +5986,9 @@
+@@ -4050,6 +5917,8 @@
+   GetDevInfo (&DevInfoPtr);
+   FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
+   FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
++  FastbootPublishVar ("pabl-fb-version", PABL_FB_VERSION_NAME);
++  FastbootPublishVar ("pabl-fb-version-code", PABL_FB_VERSION_CODE_STR);
+   BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
+   AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
+                BatteryVoltage);
+@@ -4126,3 +5995,9 @@
  {
    return mState;
  }

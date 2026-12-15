@@ -27,6 +27,8 @@ use_pinned_pabl_fb=0
 ksud_patch_ota=1
 # KMI version passed to ksud boot-patch (`auto` uses `ksud boot-info current-kmi` / uname, e.g. android15-6.6).
 ksud_kmi=auto
+# Update manifest JSON URL checked by the minimal WebUI.
+update_manifest_url=https://raw.githubusercontent.com/WASDDestroy/tb522fu-edk2-bootloader/main/update.json
 EOF
 fi
 
