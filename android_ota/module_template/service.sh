@@ -8,6 +8,7 @@ done
 
 mkdir -p /data/adb/pabl_ota/logs
 "$MODDIR/bin/pabl_otad" update-prop >/dev/null 2>&1 || true
+"$MODDIR/bin/pabl_otad" sync-rtc-anchor >/dev/null 2>&1 || true
 {
     date
     "$MODDIR/bin/pabl_otad" status

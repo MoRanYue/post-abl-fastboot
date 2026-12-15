@@ -70,6 +70,22 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
   - 当 `ReadPostAblUpdateHint()` 校验通过、`PABL_UPD_FLAG_ENABLED` 置位且 `LatestPablVerCode > PABL_FB_VERSION_CODE` 且 `DismissedVerCode < LatestPablVerCode` 时，在 `BootFromTrailingKernel()` 正常启动 Android（非 Recovery）恢复开机 Logo 后、进入内核前，调用 `DrawCenteredBootBannerAtPct()` 在屏幕底部 Android 小机器人上方约 76% 高度（`PABL_FB_UPDATE_BANNER_Y_PCT = 76U`）居中绘制黄色 ASCII 提示 `PABL-FB update available: <ver> (#<code>)`。
   - `FastbootMenu.h` 中的实机位置校准开关 `PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT` 默认为 `0`（仅当 `misc+0x2000` 检测到更高版本且未忽略时显示）；若后续调整 `PABL_FB_UPDATE_BANNER_Y_PCT` 需重新校准横幅位置，可临时将其设为 `1` 以在正常开机时常显带 `[Y=76%]` 标记的占位横幅。
 
+## `misc`（`+0x2100` 本地时间锚点）与 Fastboot 深夜刷机提示
+
+由于 `RealTimeClockRuntimeDxe` 链接了虚拟时钟库，且高通 `PmicDxe` 的 `EFI_QCOM_PMIC_RTC_PROTOCOL`（GUID `1b596d0d-481f-cb9b-a305-34826d76c153`）只暴露原始单调秒计数器（不存储时区与 Unix 纪元偏移），在 UFS `misc` 分区偏移 `0x2100`（与 `+0x2000` 更新提示块位于同一 4096 字节扇区内且相互物理隔离、互不覆盖）预留 64 字节 `PABL_RTC_ANCHOR` 结构体，由 Android 侧 `pabl_otad` 在系统时钟就绪后同步、由 PABL-FB 严格只读解析：
+
+- 结构体布局（小端，共 64 字节）：
+  - `+0x00`（4 B）：`Magic`（`'PABR'` / `0x52424150`）
+  - `+0x04`（2 B）：`StructVersion`（当前为 `1`）
+  - `+0x06`（2 B）：`Flags`（`bit 0` 为 `PABL_RTC_FLAG_VALID`）
+  - `+0x08`（4 B）：`AnchorRtcRaw`（抓取时刻 PMIC RTC 原始秒数，须非零）
+  - `+0x0C`（4 B）：`TzOffsetSec`（抓取时刻系统本地时区相对 UTC 的偏移秒数，合法区间 `[-43200, +50400]`）
+  - `+0x10`（8 B）：`AnchorUtcSec`（抓取时刻 Unix UTC 秒数，合法下限 `1700000000`）
+  - `+0x18`（36 B）：`Reserved`
+  - `+0x3C`（4 B）：`Crc32`（对前 60 字节计算的 IEEE CRC32）
+- 推算与安全跳过逻辑：进入 Fastboot 菜单时，PABL-FB 通过 `ReadPostAblRtcAnchor()` 读取并缓存锚点，随后调用 `EFI_QCOM_PMIC_RTC_PROTOCOL.GetTimeValueRaw(0, &CurRtcSec)` 读取硬件 PMIC RTC 实时计数，按 `CurLocalSec = AnchorUtcSec + (CurRtcSec - AnchorRtcRaw) + TzOffsetSec` 计算本地时间。若未检测到有效锚点、CRC 校验失败、RTC 协议不可用、硬件 RTC 读数为 `0`（掉电归零）或发生倒退/跨度异常，则静默跳过，不会显示或误报该提示行。
+- 深夜动态提示行为：当推算出的本地小时处于 `00:00` 至 `05:59`（`LocalHour < 6`）时，会在 Fastboot 菜单 `Battery Voltage -` 行下方动态追加一行亮蓝色（`BGR_LIGHTBLUE`，RGB `#4FBFFF`）提示 `Late-night Tip (<HH>:<MM>) - Avoid flashing between 00:00 and 06:00!`，并在主循环每 30 秒设备状态刷新周期内同步更新时间或于跨过 `06:00` 后自动擦除。
+
 ## 持久化尾随内核容器布局（`boot_a` / `boot_b` 双段存储）
 
 为在不修改 GPT 分区表的前提下实现 Post-ABL Fastboot 与 Android/Linux 内核在同一 `boot_<slot>` 分区中共存并持久化引导，96 MiB 物理 `boot_a` / `boot_b` 分区采用固定分界布局（`TrailingBoot.h` / `TrailingBoot.c`）：
@@ -155,6 +171,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
   - 若支持 `EFI_CHARGER_EX_PROTOCOL.IsPowerOk`：显示 `Battery Voltage - <curr> mV (Critical: <req> mV, OK)`（绿色）或 `Battery Voltage - <curr> mV (Critical: <req> mV, LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately)`（红色）。
   - 若回退至 `GetBatteryVoltage`：显示 `Battery Voltage - <curr> mV`（白色）。
   - 若协议不可用或读取失败：显示 `Battery Voltage - unavailable`（黄色）；`TargetBatterySocOk()` 在遇到读错时会记录告警并放行刷入，避免因只读传感器读错意外阻断 Fastboot 刷机恢复。
+- `Late-night Tip (<HH>:<MM>) - ...`（仅当有效 RTC 锚点与 PMIC RTC 推算出的本地时间处于 `00:00` 至 `05:59` 时动态追加）：位于 `Battery Voltage -` 行下方，以亮蓝色提示用户避免在深夜疲劳时段刷机，并在每 30 秒刷新周期内动态更新或跨过 `06:00` 时自动隐藏；未写入锚点或硬件 RTC 归零时静默跳过。
 
 > [!CAUTION]
 > Fastboot 界面的 `Battery Voltage` 与 `OK` / `LOW` 状态仅反映基于只读 I2C 电量计的电压阈值判断（`3150 mV`）；由于 `QcomChargerDxeLA.efi` 在 Post-ABL 环境下跳过 `BATT_THERM` ADC 查询并恒定返回 `25` °C，UEFI 阶段不具备软件电池过温/低温监测与保护能力。**请勿在高温、低温、散热受阻或无人值守状态下长时间停留在 Post-ABL Fastboot / UEFI 界面连接电源或充电，以免发生电池过热、鼓包、永久硬件损坏或人身伤害事故**。

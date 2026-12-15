@@ -1034,7 +1034,15 @@
  EFI_STATUS StoreUserKey (CHAR8 *UserKey, UINT32 UserKeySize);
 --- a/QcomModulePkg/Include/Library/DrawUI.h
 +++ b/QcomModulePkg/Include/Library/DrawUI.h
-@@ -150,7 +150,13 @@
+@@ -132,6 +132,7 @@
+   BGR_BLUE,
+   BGR_CYAN,
+   BGR_SILVER,
++  BGR_LIGHTBLUE,
+ } COLOR_TYPE;
+ 
+ typedef enum {
+@@ -150,7 +151,13 @@
    FFBM,
    QMMI,
    ALTERNATESLOT,
@@ -1048,7 +1056,7 @@
    OPTION_ACTION_MAX,
  } OPTION_ITEM_ACTION;
  
-@@ -186,6 +192,12 @@
+@@ -186,6 +193,12 @@
    UINT32 LastMenuType;
  } OPTION_MENU_INFO;
  
@@ -1061,7 +1069,7 @@
  VOID
  SetMenuMsgInfo (MENU_MSG_INFO *MenuMsgInfo,
                  CHAR8 *Msg,
-@@ -198,6 +210,30 @@
+@@ -198,6 +211,30 @@
  EFI_STATUS
  DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *Height);
  EFI_STATUS
@@ -1094,7 +1102,7 @@
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,66 @@
+@@ -29,7 +29,86 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -1114,6 +1122,14 @@
 +#define PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT 0
 +#define PABL_FB_UPDATE_BANNER_Y_PCT     76U
 +
++#define PABL_RTC_MISC_OFFSET            0x2100U
++#define PABL_RTC_MISC_MAGIC             0x52424150U /* 'PABR' */
++#define PABL_RTC_MISC_VERSION           1U
++#define PABL_RTC_FLAG_VALID             0x0001U
++#define PABL_RTC_MIN_UTC_SEC            1700000000LL
++#define PABL_RTC_MIN_TZ_OFFSET_SEC      (-43200)
++#define PABL_RTC_MAX_TZ_OFFSET_SEC      50400
++
 +#pragma pack(1)
 +typedef struct {
 +  UINT32 Magic;
@@ -1128,6 +1144,17 @@
 +  UINT8  Reserved[36];
 +  UINT32 Crc32;
 +} PABL_UPDATE_HINT;
++
++typedef struct {
++  UINT32 Magic;
++  UINT16 StructVersion;
++  UINT16 Flags;
++  UINT32 AnchorRtcRaw;
++  INT32  TzOffsetSec;
++  INT64  AnchorUtcSec;
++  UINT8  Reserved[36];
++  UINT32 Crc32;
++} PABL_RTC_ANCHOR;
 +#pragma pack()
 +
  VOID DisplayFastbootMenu (VOID);
@@ -1156,6 +1183,7 @@
 +EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 +VOID RebootToPostAblFastboot (VOID);
 +EFI_STATUS ReadPostAblUpdateHint (OUT PABL_UPDATE_HINT *OutHint);
++EFI_STATUS ReadPostAblRtcAnchor (OUT PABL_RTC_ANCHOR *OutAnchor);
 +BOOLEAN IsPostAblUpdateAvailable (OUT CHAR8 *OutVerName OPTIONAL,
 +                                    IN UINTN OutVerNameSize,
 +                                    OUT UINT32 *OutVerCode OPTIONAL);
@@ -1502,6 +1530,88 @@
 +};
 +
 +#endif
+--- a/QcomModulePkg/Include/Protocol/EFIPmicRtc.h
++++ b/QcomModulePkg/Include/Protocol/EFIPmicRtc.h
+@@ -0,0 +1,79 @@
++/* Copyright (c) 2016, The Linux Foundation. All rights reserved.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions are
++ * met:
++ * * Redistributions of source code must retain the above copyright
++ *  notice, this list of conditions and the following disclaimer.
++ *  * Redistributions in binary form must reproduce the above
++ * copyright notice, this list of conditions and the following
++ * disclaimer in the documentation and/or other materials provided
++ *  with the distribution.
++ *   * Neither the name of The Linux Foundation nor the names of its
++ * contributors may be used to endorse or promote products derived
++ * from this software without specific prior written permission.
++ *
++ * THIS SOFTWARE IS PROVIDED "AS IS" AND ANY EXPRESS OR IMPLIED
++ * WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT
++ * ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS
++ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
++ * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
++ * WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
++ * OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
++ * IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++#ifndef __EFI_PMIC_RTC_H__
++#define __EFI_PMIC_RTC_H__
++
++#define PMIC_RTC_REVISION 0x0000000000010003ULL
++#define EFI_QCOM_PMIC_RTC_PROTOCOL_GUID                                        \
++  {                                                                            \
++    0x1b596d0d, 0x481f, 0xcb9b,                                                \
++    {                                                                          \
++      0xa3, 0x05, 0x34, 0x82, 0x6d, 0x76, 0xc1, 0x53                           \
++    }                                                                          \
++  }
++
++typedef struct _EFI_QCOM_PMIC_RTC_PROTOCOL EFI_QCOM_PMIC_RTC_PROTOCOL;
++
++extern EFI_GUID gQcomPmicRtcProtocolGuid;
++
++typedef enum {
++  EFI_PM_RTC_12HR_MODE,
++  EFI_PM_RTC_24HR_MODE,
++  EFI_PM_RTC_INVALID_MODE
++} EFI_PM_RTC_DISPLAY_TYPE;
++
++typedef struct {
++  UINT16 sec;
++  UINT16 msec;
++} EFI_PM_RTC_JULIAN_TYPE;
++
++typedef EFI_STATUS (EFIAPI *EFI_PM_RTC_GET_DISPLAY_MODE) (
++    IN UINT32 PmicDeviceIndex,
++    OUT EFI_PM_RTC_DISPLAY_TYPE *ModePtr);
++
++typedef EFI_STATUS (EFIAPI *EFI_PM_RTC_SET_DISPLAY_MODE) (
++    IN UINT32 PmicDeviceIndex,
++    IN EFI_PM_RTC_DISPLAY_TYPE Mode);
++
++typedef EFI_STATUS (EFIAPI *EFI_PM_RTC_SET_TIME_VALUE) (
++    IN UINT32 PmicDeviceIndex,
++    IN EFI_PM_RTC_JULIAN_TYPE *CurrentTimePtr);
++
++typedef EFI_STATUS (EFIAPI *EFI_PM_RTC_GET_TIME_VALUE_RAW) (
++    IN UINT32 PmicDeviceIndex,
++    OUT UINT32 *TimeValueRaw);
++
++struct _EFI_QCOM_PMIC_RTC_PROTOCOL {
++  UINT64 Revision;
++  EFI_PM_RTC_GET_DISPLAY_MODE GetDisplayMode;
++  EFI_PM_RTC_SET_DISPLAY_MODE SetDisplayMode;
++  EFI_PM_RTC_SET_TIME_VALUE SetTimeValue;
++  EFI_PM_RTC_GET_TIME_VALUE_RAW GetTimeValueRaw;
++};
++
++#endif /* __EFI_PMIC_RTC_H__ */
 --- a/QcomModulePkg/Include/Protocol/EFIUsbEx.h
 +++ b/QcomModulePkg/Include/Protocol/EFIUsbEx.h
 @@ -133,7 +133,7 @@
@@ -2269,7 +2379,15 @@
  
  [Protocols]
  	gEfiSimpleTextInputExProtocolGuid
-@@ -219,7 +152,8 @@
+@@ -191,6 +124,7 @@
+ 	gEfiResetReasonProtocolGuid
+ 	gEfiRmVmProtocolGuid
+ 	gQcomPmicPonProtocolGuid
++	gQcomPmicRtcProtocolGuid
+ 	gChargerExProtocolGuid
+ 	gEfiLimitsProtocolGuid
+ 	gEfiQcomVerifiedBootProtocolGuid
+@@ -219,7 +153,8 @@
  	gQcomTokenSpaceGuid.EnableNewNodeSearchFuc
  	gQcomTokenSpaceGuid.EnableDdrRegion
  	gQcomTokenSpaceGuid.EnableUpdateRankChannel
@@ -5258,7 +5376,15 @@
    return Status;
 --- a/QcomModulePkg/Library/BootLib/DrawUI.c
 +++ b/QcomModulePkg/Library/BootLib/DrawUI.c
-@@ -108,17 +108,16 @@
+@@ -96,6 +96,7 @@
+         [BGR_BLUE] = {0xff, 0x00, 0x00, 0x00},
+         [BGR_CYAN] = {0xff, 0xff, 0x00, 0x00},
+         [BGR_SILVER] = {0xc0, 0xc0, 0xc0, 0x00},
++        [BGR_LIGHTBLUE] = {0xff, 0xbf, 0x4f, 0x00},
+ };
+ 
+ STATIC UINT32 GetResolutionWidth (VOID)
+@@ -108,17 +109,16 @@
      return Width;
  
    if (GraphicsOutputProtocol == NULL) {
@@ -5284,7 +5410,7 @@
        DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
        return 0;
      }
-@@ -140,17 +139,16 @@
+@@ -140,17 +140,16 @@
      return Height;
  
    if (GraphicsOutputProtocol == NULL) {
@@ -5310,7 +5436,7 @@
        DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
        return 0;
      }
-@@ -473,24 +471,43 @@
+@@ -473,24 +472,43 @@
    }
  }
  
@@ -5362,7 +5488,7 @@
  
    if (!Height || !Width) {
      Status = EFI_OUT_OF_RESOURCES;
-@@ -523,7 +540,29 @@
+@@ -523,7 +541,29 @@
    SetDisplayInfo (TargetMenu, FontDisplayInfo);
  
    ManipulateMenuMsg (TargetMenu);
@@ -5393,7 +5519,7 @@
  
    Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
                                 (VOID **) &gHiiFont);
-@@ -537,7 +576,7 @@
+@@ -537,7 +577,7 @@
        EFI_HII_DIRECT_TO_SCREEN | EFI_HII_OUT_FLAG_WRAP, FontMessage,
        FontDisplayInfo, &BltBuffer, 0, /* BltX */
        TargetMenu->Location,           /* BltY */
@@ -5402,7 +5528,7 @@
    if (Status != EFI_SUCCESS) {
      DEBUG ((EFI_D_ERROR, "Failed to render a string to the display: %r\n",
              Status));
-@@ -548,6 +587,77 @@
+@@ -548,6 +588,77 @@
      *pHeight = RowInfoArraySize * RowInfoArray[0].LineHeight;
    }
  
@@ -5480,7 +5606,7 @@
    /* For Bitmap mode, use EfiBltBufferToVideo, and set DestX,DestY as needed */
    GraphicsOutputProtocol->Blt (GraphicsOutputProtocol, BltBuffer->Image.Bitmap,
                                 EfiBltVideoToVideo, 0, /* SrcX */
-@@ -559,6 +669,11 @@
+@@ -559,6 +670,11 @@
                                     sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
  
  Exit:
@@ -5492,7 +5618,7 @@
    if (RowInfoArray) {
      FreePool (RowInfoArray);
      RowInfoArray = NULL;
-@@ -577,6 +692,186 @@
+@@ -577,6 +693,186 @@
  }
  
  /**
@@ -5692,7 +5818,7 @@
  #include <Library/BaseLib.h>
  #include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
-@@ -72,13 +76,34 @@
+@@ -72,13 +76,49 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
@@ -5705,6 +5831,7 @@
  #include <Library/UpdateDeviceTree.h>
  #include <Library/BootLinux.h>
 +#include <Protocol/EFIChargerEx.h>
++#include <Protocol/EFIPmicRtc.h>
  #include <Protocol/EFIVerifiedBoot.h>
  #include <Uefi.h>
  
@@ -5724,10 +5851,24 @@
 +STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 +STATIC UINT64 mLastBatteryRefreshMs;
 +STATIC BOOLEAN mBatteryRefreshInitialized;
++STATIC MENU_MSG_INFO mFastbootLateNightMsgInfo = {
++    {""},
++    COMMON_FACTOR,
++    BGR_LIGHTBLUE,
++    BGR_BLACK,
++    ALIGN_LEFT,
++    0,
++    NOACTION};
++STATIC PABL_RTC_ANCHOR mRtcAnchor;
++STATIC BOOLEAN mRtcAnchorLoaded;
++STATIC BOOLEAN mRtcAnchorValid;
++STATIC CHAR8 mLastLateNightRawMsg[MAX_MSG_SIZE];
++STATIC BOOLEAN mLastLateNightShown;
++STATIC BOOLEAN mLateNightRefreshInitialized;
  
  STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
      {{"START"},
-@@ -88,7 +113,35 @@
+@@ -88,7 +128,35 @@
       OPTION_ITEM,
       0,
       RESTART},
@@ -5764,7 +5905,7 @@
       BIG_FACTOR,
       BGR_RED,
       BGR_BLACK,
-@@ -102,6 +155,13 @@
+@@ -102,6 +170,13 @@
       OPTION_ITEM,
       0,
       RECOVER},
@@ -5778,7 +5919,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +170,325 @@
+@@ -110,144 +185,392 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -5943,11 +6084,6 @@
 -  UINT32 Count = 0;
 -  UINT32 Height = 0;
 -  MENU_MSG_INFO *MessageInfo = NULL;
--
--  MessageInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
--  if (MessageInfo == NULL) {
--    DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool.\n"));
--    return EFI_OUT_OF_RESOURCES;
 +  EFI_STATUS Status;
 +  EFI_CHARGER_EX_PROTOCOL *ChgDetectProtocol = NULL;
 +  EFI_CHARGER_EX_FLASH_INFO FlashInfo = {0};
@@ -5977,14 +6113,12 @@
 +      *FgColor = IsOk ? BGR_GREEN : BGR_RED;
 +      return;
 +    }
-   }
++  }
  
--  if (MessageLen > sizeof (MessageInfo->Msg)) {
--    DEBUG ((EFI_D_ERROR, "Invalid message length: %d\n", MessageLen));
+-  MessageInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
+-  if (MessageInfo == NULL) {
+-    DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool.\n"));
 -    return EFI_OUT_OF_RESOURCES;
--  }
--  for (Count = 0; Count < MessageLen; Count++) {
--    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
 +  Status = ChgDetectProtocol->GetBatteryVoltage (&BattVoltage);
 +  if (!EFI_ERROR (Status)) {
 +    AsciiSPrint (Msg, MsgSize, "Battery Voltage - %u mV", BattVoltage);
@@ -5992,9 +6126,83 @@
    }
 +}
  
+-  if (MessageLen > sizeof (MessageInfo->Msg)) {
+-    DEBUG ((EFI_D_ERROR, "Invalid message length: %d\n", MessageLen));
+-    return EFI_OUT_OF_RESOURCES;
++STATIC BOOLEAN
++FormatFastbootLateNightTip (OUT CHAR8 *Msg, IN UINTN MsgSize)
++{
++  EFI_STATUS Status;
++  EFI_QCOM_PMIC_RTC_PROTOCOL *PmicRtcProtocol = NULL;
++  UINT32 CurRtcSec = 0U;
++  UINT64 ElapsedRtcSec;
++  INT64 CurLocalSec;
++  UINT64 SecOfDay;
++  UINT32 LocalHour;
++  UINT32 LocalMin;
++
++  if (Msg == NULL || MsgSize == 0) {
++    return FALSE;
++  }
++  Msg[0] = '\0';
++
++  if (!mRtcAnchorLoaded) {
++    Status = ReadPostAblRtcAnchor (&mRtcAnchor);
++    mRtcAnchorLoaded = TRUE;
++    mRtcAnchorValid = !EFI_ERROR (Status);
+   }
+-  for (Count = 0; Count < MessageLen; Count++) {
+-    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
++  if (!mRtcAnchorValid) {
++    return FALSE;
+   }
+ 
 -  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
 -                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
 -  Status = DrawMenu (MessageInfo, &Height);
++  Status = gBS->LocateProtocol (&gQcomPmicRtcProtocolGuid, NULL,
++                                (VOID **)&PmicRtcProtocol);
++  if (EFI_ERROR (Status) ||
++      (PmicRtcProtocol == NULL) ||
++      (PmicRtcProtocol->GetTimeValueRaw == NULL)) {
++    return FALSE;
++  }
+ 
+-  FreePool (MessageInfo);
+-  return Status;
++  Status = PmicRtcProtocol->GetTimeValueRaw (0U, &CurRtcSec);
++  if (EFI_ERROR (Status) ||
++      (CurRtcSec == 0U) ||
++      (CurRtcSec < mRtcAnchor.AnchorRtcRaw)) {
++    return FALSE;
++  }
++
++  ElapsedRtcSec = (UINT64)(CurRtcSec - mRtcAnchor.AnchorRtcRaw);
++  if (ElapsedRtcSec > (10ULL * 365ULL * 86400ULL)) {
++    return FALSE;
++  }
++
++  CurLocalSec = mRtcAnchor.AnchorUtcSec +
++                (INT64)ElapsedRtcSec +
++                (INT64)mRtcAnchor.TzOffsetSec;
++  if (CurLocalSec < 0) {
++    return FALSE;
++  }
++
++  SecOfDay = ((UINT64)CurLocalSec) % 86400ULL;
++  LocalHour = (UINT32)(SecOfDay / 3600ULL);
++  LocalMin = (UINT32)((SecOfDay % 3600ULL) / 60ULL);
++  if (LocalHour >= 6U) {
++    return FALSE;
++  }
++
++  AsciiSPrint (
++      Msg, MsgSize,
++      "Late-night Tip (%02u:%02u) - Avoid flashing between 00:00 and 06:00!",
++      LocalHour, LocalMin);
++  return TRUE;
++}
++
 +STATIC VOID
 +FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
 +                                IN UINTN MsgSize,
@@ -6006,9 +6214,7 @@
 +    TB_STATE_CORRUPT,
 +    TB_STATE_UNAVAILABLE
 +  } TB_UI_STATE;
- 
--  FreePool (MessageInfo);
--  return Status;
++
 +  EFI_STATUS Status;
 +  EFI_STATUS RotStatus;
 +  CHAR16 BootPartName[MAX_GPT_NAME_SIZE];
@@ -6166,7 +6372,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +504,6 @@
+@@ -263,7 +586,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -6174,7 +6380,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +515,7 @@
+@@ -275,38 +597,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -6214,7 +6420,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,36 +527,25 @@
+@@ -318,36 +609,31 @@
    return Status;
  }
  
@@ -6239,9 +6445,15 @@
 -  UINT32 OptionTotal = ARRAY_SIZE (mFastbootOptionTitle);
 +  CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
++  CHAR8 LateNightMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
  
    ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
++  mRtcAnchorLoaded = FALSE;
++  mRtcAnchorValid = FALSE;
++  mLastLateNightRawMsg[0] = '\0';
++  mLastLateNightShown = FALSE;
++  mLateNightRefreshInitialized = FALSE;
  
 -  /* Only add alternate boot option when device is unbootable */
 -  if (FixedPcdGetBool (EnableForceBootAlternateSlot) &&
@@ -6256,7 +6468,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,85 +554,265 @@
+@@ -356,85 +642,298 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -6447,6 +6659,22 @@
 +    } else {
 +      Status = DrawMenu (&mFastbootCommonMsgInfo[i], &Height);
 +    }
++    if (Status != EFI_SUCCESS)
++      return Status;
++    Location += Height;
++  }
++
++  mFastbootLateNightMsgInfo.Location = Location;
++  mFastbootLateNightMsgInfo.FgColor = BGR_LIGHTBLUE;
++  mFastbootLateNightMsgInfo.BgColor = BGR_BLACK;
++  mLateNightRefreshInitialized = TRUE;
++  if (FormatFastbootLateNightTip (LateNightMsg, sizeof (LateNightMsg))) {
++    AsciiStrCpyS (mFastbootLateNightMsgInfo.Msg,
++                  sizeof (mFastbootLateNightMsgInfo.Msg), LateNightMsg);
++    AsciiStrCpyS (mLastLateNightRawMsg, sizeof (mLastLateNightRawMsg),
++                  LateNightMsg);
++    mLastLateNightShown = TRUE;
++    Status = DrawMenu (&mFastbootLateNightMsgInfo, &Height);
      if (Status != EFI_SUCCESS)
        return Status;
      Location += Height;
@@ -6467,6 +6695,8 @@
 +  UINT32 Height = 0;
 +  UINT32 FgColor = BGR_WHITE;
 +  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
++  CHAR8 LateNightRawMsg[MAX_MSG_SIZE] = "";
++  BOOLEAN ShowLateNightNow = FALSE;
 +
 +  if (!IsEnableDisplayMenuFlagSupported () ||
 +      !mBatteryRefreshInitialized ||
@@ -6483,19 +6713,34 @@
 +  mLastBatteryRefreshMs = NowMs;
 +
 +  FormatFastbootBatteryInfo (RawMsg, sizeof (RawMsg), &FgColor);
-+  if ((AsciiStrCmp (RawMsg, mLastBatteryRawMsg) == 0) &&
-+      (FgColor == mLastBatteryFgColor)) {
-+    return;
++  if ((AsciiStrCmp (RawMsg, mLastBatteryRawMsg) != 0) ||
++      (FgColor != mLastBatteryFgColor)) {
++    AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg,
++                  sizeof (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg),
++                  RawMsg);
++    mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].FgColor = FgColor;
++    Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX], &Height);
++    if (!EFI_ERROR (Status)) {
++      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), RawMsg);
++      mLastBatteryFgColor = FgColor;
++    }
 +  }
 +
-+  AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg,
-+                sizeof (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg),
-+                RawMsg);
-+  mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].FgColor = FgColor;
-+  Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX], &Height);
-+  if (!EFI_ERROR (Status)) {
-+    AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), RawMsg);
-+    mLastBatteryFgColor = FgColor;
++  if (mLateNightRefreshInitialized && (mFastbootLateNightMsgInfo.Location != 0)) {
++    ShowLateNightNow = FormatFastbootLateNightTip (LateNightRawMsg,
++                                                   sizeof (LateNightRawMsg));
++    if ((ShowLateNightNow != mLastLateNightShown) ||
++        (ShowLateNightNow &&
++         (AsciiStrCmp (LateNightRawMsg, mLastLateNightRawMsg) != 0))) {
++      AsciiStrCpyS (mFastbootLateNightMsgInfo.Msg,
++                    sizeof (mFastbootLateNightMsgInfo.Msg), LateNightRawMsg);
++      Status = DrawMenu (&mFastbootLateNightMsgInfo, &Height);
++      if (!EFI_ERROR (Status)) {
++        mLastLateNightShown = ShowLateNightNow;
++        AsciiStrCpyS (mLastLateNightRawMsg, sizeof (mLastLateNightRawMsg),
++                      LateNightRawMsg);
++      }
++    }
 +  }
 +}
 +
@@ -6569,7 +6814,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +821,7 @@
+@@ -443,6 +942,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -6577,7 +6822,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +833,5 @@
+@@ -454,7 +954,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -6592,12 +6837,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     85U
-+#define PABL_FB_VERSION_CODE_STR "85"
++#define PABL_FB_VERSION_CODE     86U
++#define PABL_FB_VERSION_CODE_STR "86"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "121f55e"
++#define PABL_FB_GIT_SHA1         "ae1dbbd"
 +#define PABL_FB_BUILD_DATE       "2026-12-16"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#85, 121f55e, 2026-12-16)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#86, ae1dbbd, 2026-12-16)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -7867,7 +8112,7 @@
  #include <Library/KeyPad.h>
  #include <Library/LinuxLoaderLib.h>
  #include <Library/MenuKeysDetection.h>
-@@ -79,12 +88,692 @@
+@@ -79,12 +88,766 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
@@ -8422,6 +8667,80 @@
 +  return EFI_SUCCESS;
 +}
 +
++EFI_STATUS
++ReadPostAblRtcAnchor (
++  OUT PABL_RTC_ANCHOR *OutAnchor
++  )
++{
++  EFI_STATUS             Status;
++  EFI_BLOCK_IO_PROTOCOL  *BlkIo = NULL;
++  UINT32                 BlockSize;
++  EFI_LBA                Lba;
++  UINTN                  OffsetInBlock;
++  UINT8                  *Buf = NULL;
++  PABL_RTC_ANCHOR        Anchor;
++  UINT32                 CalcCrc = 0;
++
++  if (OutAnchor == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++  ZeroMem (OutAnchor, sizeof (*OutAnchor));
++
++  Status = LocateMiscPartitionBlkIo (&BlkIo);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  BlockSize = BlkIo->Media->BlockSize;
++  Lba = PABL_RTC_MISC_OFFSET / BlockSize;
++  OffsetInBlock = PABL_RTC_MISC_OFFSET % BlockSize;
++  if (OffsetInBlock + sizeof (PABL_RTC_ANCHOR) > BlockSize ||
++      Lba > BlkIo->Media->LastBlock) {
++    return EFI_BAD_BUFFER_SIZE;
++  }
++
++  Buf = AllocateZeroPool (BlockSize);
++  if (Buf == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
++  if (EFI_ERROR (Status)) {
++    FreePool (Buf);
++    return Status;
++  }
++
++  CopyMem (&Anchor, Buf + OffsetInBlock, sizeof (Anchor));
++  FreePool (Buf);
++
++  if (Anchor.Magic != PABL_RTC_MISC_MAGIC) {
++    return EFI_NOT_FOUND;
++  }
++  if (Anchor.StructVersion != PABL_RTC_MISC_VERSION) {
++    return EFI_UNSUPPORTED;
++  }
++
++  Status = gBS->CalculateCrc32 (&Anchor, OFFSET_OF (PABL_RTC_ANCHOR, Crc32), &CalcCrc);
++  if (EFI_ERROR (Status) || CalcCrc != Anchor.Crc32) {
++    DEBUG ((EFI_D_ERROR,
++            "Post-ABL RTC anchor CRC mismatch (got 0x%08x, expected 0x%08x)\n",
++            CalcCrc,
++            Anchor.Crc32));
++    return EFI_CRC_ERROR;
++  }
++
++  if ((Anchor.Flags & PABL_RTC_FLAG_VALID) == 0U ||
++      Anchor.AnchorRtcRaw == 0U ||
++      Anchor.AnchorUtcSec < PABL_RTC_MIN_UTC_SEC ||
++      Anchor.TzOffsetSec < PABL_RTC_MIN_TZ_OFFSET_SEC ||
++      Anchor.TzOffsetSec > PABL_RTC_MAX_TZ_OFFSET_SEC) {
++    return EFI_COMPROMISED_DATA;
++  }
++
++  CopyMem (OutAnchor, &Anchor, sizeof (Anchor));
++  return EFI_SUCCESS;
++}
++
 +BOOLEAN
 +IsPostAblUpdateAvailable (
 +  OUT CHAR8  *OutVerName OPTIONAL,
@@ -8560,7 +8879,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -154,13 +843,26 @@
+@@ -154,13 +917,26 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -8591,7 +8910,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +870,12 @@
+@@ -168,6 +944,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -8604,7 +8923,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +910,21 @@
+@@ -202,6 +984,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -17494,7 +17813,16 @@
    gQcomPmicVersionProtocolGuid =        { 0x4684800a, 0x2755, 0x4edc, { 0xb4, 0x43, 0x7f, 0x8c, 0xeb, 0x32, 0x39, 0xd3 } }
    # Guid for Fastboot
    gEfiUsbDeviceProtocolGuid =           { 0xd9d9ce48, 0x44b8, 0x4f49, { 0x8e, 0x3e, 0x2a, 0x3b, 0x92, 0x7d, 0xc6, 0xc1 } }
-@@ -133,6 +143,7 @@
+@@ -125,6 +135,8 @@
+   gChargerExProtocolGuid =              { 0x6edc8a6d, 0x2663, 0x43cd, { 0x90, 0xff, 0x46, 0x21, 0xff, 0xd1, 0x0d, 0xf5 } }
+   # Pon Reason Protocol
+   gQcomPmicPonProtocolGuid =            { 0x97044b58, 0xfea4, 0x4ad0, { 0x9d, 0xb, 0xe4, 0x17, 0xd6, 0xf, 0x11, 0xa1 }}
++  # PMIC RTC Protocol
++  gQcomPmicRtcProtocolGuid =            { 0x1b596d0d, 0x481f, 0xcb9b, { 0xa3, 0x05, 0x34, 0x82, 0x6d, 0x76, 0xc1, 0x53 } }
+   # Throttle limit Protocol
+   gEfiLimitsProtocolGuid =              { 0x79d6c879, 0x725e, 0x489e, { 0xa0, 0xa9, 0x27, 0xef, 0xa5, 0xdf, 0xcb, 0x35 } }
+   # VerifiedBoot Protocol
+@@ -133,6 +145,7 @@
    gEfiSPSSProtocolGuid =            { 0xa322ff2c, 0x6d1a, 0x44de, { 0xa4, 0x70, 0xc0, 0xa8, 0x9e, 0x48, 0xc2, 0xe6 } }
    # Scm mode switch Protocol
    gQcomScmModeSwithProtocolGuid =       { 0xf57f73ed, 0x0afc, 0x4723, { 0x93, 0x74, 0x2c, 0xeb, 0xc0, 0x19, 0x8e, 0xf9 } }

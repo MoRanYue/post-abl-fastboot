@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <linux/fs.h>
 #include <linux/loop.h>
+#include <linux/rtc.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -2160,6 +2161,8 @@ static void on_sig(int sig)
     g_running = 0;
 }
 
+static int sync_misc_rtc_anchor(const char *misc_override, int force_write, int quiet_kmsg);
+
 #ifdef __ANDROID__
 static void powerctl_read_cb(void *cookie, const char *name, const char *value, uint32_t serial)
 {
@@ -2326,6 +2329,7 @@ static int run_daemon(void)
     pthread_mutex_lock(&g_mig_lock);
     detach_stale_loops();
     pthread_mutex_unlock(&g_mig_lock);
+    (void)sync_misc_rtc_anchor(NULL, 0, 1);
     log_kmsg_only("pabl_otad: clean shutdown complete\n");
     return 0;
 }
@@ -2812,6 +2816,199 @@ static int clear_misc_update_hint_path(const char *misc_override, char *err, siz
         restore_block_ro(path, had_fro, old_fro, old_blkro);
     }
     return rc;
+}
+
+static int read_hw_rtc_raw_sec(uint32_t *out_sec)
+{
+    if (!out_sec) return -1;
+    *out_sec = 0U;
+
+    int sfd = open("/sys/class/rtc/rtc0/since_epoch", O_RDONLY | O_CLOEXEC);
+    if (sfd >= 0) {
+        char buf[64];
+        ssize_t n = read(sfd, buf, sizeof(buf) - 1);
+        close(sfd);
+        if (n > 0) {
+            buf[n] = '\0';
+            char *endp = NULL;
+            errno = 0;
+            unsigned long long v = strtoull(buf, &endp, 10);
+            if (errno == 0 && endp != buf && v > 0ULL && v <= (unsigned long long)UINT32_MAX) {
+                *out_sec = (uint32_t)v;
+                return 0;
+            }
+        }
+    }
+
+    int rfd = open("/dev/rtc0", O_RDONLY | O_CLOEXEC);
+    if (rfd >= 0) {
+        struct rtc_time rtm;
+        memset(&rtm, 0, sizeof(rtm));
+        int rc = ioctl(rfd, RTC_RD_TIME, &rtm);
+        close(rfd);
+        if (rc == 0) {
+            struct tm tmv;
+            memset(&tmv, 0, sizeof(tmv));
+            tmv.tm_sec = rtm.tm_sec;
+            tmv.tm_min = rtm.tm_min;
+            tmv.tm_hour = rtm.tm_hour;
+            tmv.tm_mday = rtm.tm_mday;
+            tmv.tm_mon = rtm.tm_mon;
+            tmv.tm_year = rtm.tm_year;
+            tmv.tm_isdst = 0;
+            time_t raw_t = timegm(&tmv);
+            if (raw_t > 0 && (int64_t)raw_t <= (int64_t)UINT32_MAX) {
+                *out_sec = (uint32_t)raw_t;
+                return 0;
+            }
+        }
+    }
+
+    return -1;
+}
+
+static int read_current_local_time_info(int64_t *out_utc_sec, int32_t *out_tz_offset_sec)
+{
+    if (!out_utc_sec || !out_tz_offset_sec) return -1;
+    tzset();
+    time_t now = time(NULL);
+    if ((int64_t)now < PABL_RTC_MIN_UTC_SEC) {
+        return -1;
+    }
+    struct tm ltm;
+    memset(&ltm, 0, sizeof(ltm));
+    if (!localtime_r(&now, &ltm)) {
+        return -1;
+    }
+    long gmtoff = ltm.tm_gmtoff;
+    if (gmtoff < PABL_RTC_MIN_TZ_OFFSET_SEC || gmtoff > PABL_RTC_MAX_TZ_OFFSET_SEC) {
+        return -1;
+    }
+    *out_utc_sec = (int64_t)now;
+    *out_tz_offset_sec = (int32_t)gmtoff;
+    return 0;
+}
+
+static int read_misc_rtc_anchor_path(const char *misc_override, pabl_rtc_anchor_t *out_anchor,
+                                     int *out_state, char *err, size_t err_sz)
+{
+    char path[PATH_MAX];
+    if (resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "open %s failed: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (get_fd_byte_size(fd, &sz) != 0 || sz < PABL_UPD_MISC_OFFSET + PABL_UPD_MISC_BLOCK_SIZE) {
+        close(fd);
+        if (err && err_sz) snprintf(err, err_sz, "%s too small for misc+0x2100", path);
+        return -1;
+    }
+    int rc = pabl_read_rtc_anchor_fd(fd, out_anchor, out_state, err, err_sz);
+    close(fd);
+    return rc;
+}
+
+static int write_misc_rtc_anchor_path(const char *misc_override, const pabl_rtc_anchor_t *anchor,
+                                      char *err, size_t err_sz)
+{
+    char path[PATH_MAX];
+    if (resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    struct stat st;
+    int is_blk = (stat(path, &st) == 0 && S_ISBLK(st.st_mode));
+    int had_fro = 0, old_fro = 0, old_blkro = 0;
+    if (is_blk) {
+        prepare_block_rw(path, &had_fro, &old_fro, &old_blkro);
+    }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        if (is_blk) restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "open %s R/W failed: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (get_fd_byte_size(fd, &sz) != 0 || sz < PABL_UPD_MISC_OFFSET + PABL_UPD_MISC_BLOCK_SIZE) {
+        close(fd);
+        if (is_blk) restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "%s too small for misc+0x2100", path);
+        return -1;
+    }
+    int rc = pabl_write_rtc_anchor_fd(fd, anchor, err, err_sz);
+    close(fd);
+    if (is_blk) {
+        restore_block_ro(path, had_fro, old_fro, old_blkro);
+    }
+    return rc;
+}
+
+static int sync_misc_rtc_anchor(const char *misc_override, int force_write, int quiet_kmsg)
+{
+    uint32_t cur_rtc = 0U;
+    int64_t cur_utc = 0;
+    int32_t cur_tz = 0;
+
+    if (read_hw_rtc_raw_sec(&cur_rtc) != 0) {
+        if (quiet_kmsg) {
+            log_kmsg_only("pabl_otad: sync_misc_rtc_anchor skipped (hw rtc unavailable/zero)\n");
+        } else {
+            log_msg("WARN", "sync-rtc-anchor skipped: hardware RTC unavailable or zeroed");
+        }
+        return -1;
+    }
+    if (read_current_local_time_info(&cur_utc, &cur_tz) != 0) {
+        if (quiet_kmsg) {
+            log_kmsg_only("pabl_otad: sync_misc_rtc_anchor skipped (system clock unsynced)\n");
+        } else {
+            log_msg("WARN", "sync-rtc-anchor skipped: system clock not synchronized");
+        }
+        return -1;
+    }
+
+    pabl_rtc_anchor_t prev;
+    memset(&prev, 0, sizeof(prev));
+    int prev_state = PABL_RTC_STATE_EMPTY;
+    char err[256] = {0};
+    if (!force_write &&
+        read_misc_rtc_anchor_path(misc_override, &prev, &prev_state, err, sizeof(err)) == 0 &&
+        prev_state == PABL_RTC_STATE_VALID &&
+        cur_rtc >= prev.anchor_rtc_raw &&
+        prev.tz_offset_sec == cur_tz) {
+        int64_t predicted_utc = prev.anchor_utc_sec + (int64_t)(cur_rtc - prev.anchor_rtc_raw);
+        if (llabs(predicted_utc - cur_utc) <= 60LL) {
+            return 0;
+        }
+    }
+
+    pabl_rtc_anchor_t next;
+    memset(&next, 0, sizeof(next));
+    next.flags = PABL_RTC_FLAG_VALID;
+    next.anchor_rtc_raw = cur_rtc;
+    next.tz_offset_sec = cur_tz;
+    next.anchor_utc_sec = cur_utc;
+    if (write_misc_rtc_anchor_path(misc_override, &next, err, sizeof(err)) != 0) {
+        if (quiet_kmsg) {
+            log_kmsg_only("pabl_otad: sync_misc_rtc_anchor write failed: %s\n", err);
+        } else {
+            log_msg("ERROR", "sync-rtc-anchor write failed: %s", err);
+        }
+        return -1;
+    }
+
+    if (quiet_kmsg) {
+        log_kmsg_only("pabl_otad: synced misc+0x2100 RTC anchor (rtc=%u, utc=%lld, tz=%d)\n",
+                      cur_rtc, (long long)cur_utc, cur_tz);
+    } else {
+        log_msg("INFO", "Synced misc+0x2100 RTC anchor (rtc=%u, utc=%lld, tz=%d)",
+                cur_rtc, (long long)cur_utc, cur_tz);
+    }
+    return 0;
 }
 
 static void print_json_escaped(const char *s)
@@ -3576,6 +3773,30 @@ static int cmd_update_hint_clear(int argc, char **argv)
     return 0;
 }
 
+static int cmd_sync_rtc_anchor(int argc, char **argv)
+{
+    int force = 0;
+    const char *misc_override = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--force") == 0) {
+            force = 1;
+        } else if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
+            misc_override = argv[++i];
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+
+    if (sync_misc_rtc_anchor(misc_override, force, 0) != 0) {
+        fprintf(stderr, "sync-rtc-anchor failed (check /data/adb/pabl_ota/logs/otad.log)\n");
+        return 1;
+    }
+    printf("OK: synced misc+0x2100 RTC anchor\n");
+    return 0;
+}
+
 static int cmd_config_set_url(const char *url)
 {
     if (!url || (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)) {
@@ -3795,8 +4016,8 @@ int main(int argc, char **argv)
         fprintf(stderr,
                 "Usage: %s <daemon|status|capture-pinned [--force]|update-prop|clear-error|"
                 "verify-boot <path>|init-baseline ...|update-hint-get|update-hint-set|"
-                "update-hint-dismiss|update-hint-clear|config-set-url <url>|"
-                "stage-b64 ...|flash-pabl <img_path>>\n",
+                "update-hint-dismiss|update-hint-clear|sync-rtc-anchor [--force]|"
+                "config-set-url <url>|stage-b64 ...|flash-pabl <img_path>>\n",
                 argv[0]);
         return 1;
     }
@@ -3823,6 +4044,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "update-hint-set") == 0) return cmd_update_hint_set(argc, argv);
     if (strcmp(argv[1], "update-hint-dismiss") == 0) return cmd_update_hint_dismiss(argc, argv);
     if (strcmp(argv[1], "update-hint-clear") == 0) return cmd_update_hint_clear(argc, argv);
+    if (strcmp(argv[1], "sync-rtc-anchor") == 0) return cmd_sync_rtc_anchor(argc, argv);
     if (strcmp(argv[1], "config-set-url") == 0 && argc >= 3) return cmd_config_set_url(argv[2]);
     if (strcmp(argv[1], "stage-b64") == 0) return cmd_stage_b64(argc, argv);
     if (strcmp(argv[1], "flash-pabl") == 0) return cmd_flash_pabl(argc, argv);

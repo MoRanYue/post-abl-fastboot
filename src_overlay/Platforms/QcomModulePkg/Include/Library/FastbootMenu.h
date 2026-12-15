@@ -45,6 +45,14 @@
 #define PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT 0
 #define PABL_FB_UPDATE_BANNER_Y_PCT     76U
 
+#define PABL_RTC_MISC_OFFSET            0x2100U
+#define PABL_RTC_MISC_MAGIC             0x52424150U /* 'PABR' */
+#define PABL_RTC_MISC_VERSION           1U
+#define PABL_RTC_FLAG_VALID             0x0001U
+#define PABL_RTC_MIN_UTC_SEC            1700000000LL
+#define PABL_RTC_MIN_TZ_OFFSET_SEC      (-43200)
+#define PABL_RTC_MAX_TZ_OFFSET_SEC      50400
+
 #pragma pack(1)
 typedef struct {
   UINT32 Magic;
@@ -59,6 +67,17 @@ typedef struct {
   UINT8  Reserved[36];
   UINT32 Crc32;
 } PABL_UPDATE_HINT;
+
+typedef struct {
+  UINT32 Magic;
+  UINT16 StructVersion;
+  UINT16 Flags;
+  UINT32 AnchorRtcRaw;
+  INT32  TzOffsetSec;
+  INT64  AnchorUtcSec;
+  UINT8  Reserved[36];
+  UINT32 Crc32;
+} PABL_RTC_ANCHOR;
 #pragma pack()
 
 VOID DisplayFastbootMenu (VOID);
@@ -87,6 +106,7 @@ EFI_STATUS SetRecordEarlyKlogEnabled (IN BOOLEAN Enabled);
 EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 VOID RebootToPostAblFastboot (VOID);
 EFI_STATUS ReadPostAblUpdateHint (OUT PABL_UPDATE_HINT *OutHint);
+EFI_STATUS ReadPostAblRtcAnchor (OUT PABL_RTC_ANCHOR *OutAnchor);
 BOOLEAN IsPostAblUpdateAvailable (OUT CHAR8 *OutVerName OPTIONAL,
                                     IN UINTN OutVerNameSize,
                                     OUT UINT32 *OutVerCode OPTIONAL);

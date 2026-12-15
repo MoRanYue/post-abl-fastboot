@@ -639,6 +639,80 @@ ReadPostAblUpdateHint (
   return EFI_SUCCESS;
 }
 
+EFI_STATUS
+ReadPostAblRtcAnchor (
+  OUT PABL_RTC_ANCHOR *OutAnchor
+  )
+{
+  EFI_STATUS             Status;
+  EFI_BLOCK_IO_PROTOCOL  *BlkIo = NULL;
+  UINT32                 BlockSize;
+  EFI_LBA                Lba;
+  UINTN                  OffsetInBlock;
+  UINT8                  *Buf = NULL;
+  PABL_RTC_ANCHOR        Anchor;
+  UINT32                 CalcCrc = 0;
+
+  if (OutAnchor == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  ZeroMem (OutAnchor, sizeof (*OutAnchor));
+
+  Status = LocateMiscPartitionBlkIo (&BlkIo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  Lba = PABL_RTC_MISC_OFFSET / BlockSize;
+  OffsetInBlock = PABL_RTC_MISC_OFFSET % BlockSize;
+  if (OffsetInBlock + sizeof (PABL_RTC_ANCHOR) > BlockSize ||
+      Lba > BlkIo->Media->LastBlock) {
+    return EFI_BAD_BUFFER_SIZE;
+  }
+
+  Buf = AllocateZeroPool (BlockSize);
+  if (Buf == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, Lba, BlockSize, Buf);
+  if (EFI_ERROR (Status)) {
+    FreePool (Buf);
+    return Status;
+  }
+
+  CopyMem (&Anchor, Buf + OffsetInBlock, sizeof (Anchor));
+  FreePool (Buf);
+
+  if (Anchor.Magic != PABL_RTC_MISC_MAGIC) {
+    return EFI_NOT_FOUND;
+  }
+  if (Anchor.StructVersion != PABL_RTC_MISC_VERSION) {
+    return EFI_UNSUPPORTED;
+  }
+
+  Status = gBS->CalculateCrc32 (&Anchor, OFFSET_OF (PABL_RTC_ANCHOR, Crc32), &CalcCrc);
+  if (EFI_ERROR (Status) || CalcCrc != Anchor.Crc32) {
+    DEBUG ((EFI_D_ERROR,
+            "Post-ABL RTC anchor CRC mismatch (got 0x%08x, expected 0x%08x)\n",
+            CalcCrc,
+            Anchor.Crc32));
+    return EFI_CRC_ERROR;
+  }
+
+  if ((Anchor.Flags & PABL_RTC_FLAG_VALID) == 0U ||
+      Anchor.AnchorRtcRaw == 0U ||
+      Anchor.AnchorUtcSec < PABL_RTC_MIN_UTC_SEC ||
+      Anchor.TzOffsetSec < PABL_RTC_MIN_TZ_OFFSET_SEC ||
+      Anchor.TzOffsetSec > PABL_RTC_MAX_TZ_OFFSET_SEC) {
+    return EFI_COMPROMISED_DATA;
+  }
+
+  CopyMem (OutAnchor, &Anchor, sizeof (Anchor));
+  return EFI_SUCCESS;
+}
+
 BOOLEAN
 IsPostAblUpdateAvailable (
   OUT CHAR8  *OutVerName OPTIONAL,

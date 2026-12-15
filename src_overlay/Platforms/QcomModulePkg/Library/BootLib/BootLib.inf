@@ -124,6 +124,7 @@
 	gEfiResetReasonProtocolGuid
 	gEfiRmVmProtocolGuid
 	gQcomPmicPonProtocolGuid
+	gQcomPmicRtcProtocolGuid
 	gChargerExProtocolGuid
 	gEfiLimitsProtocolGuid
 	gEfiQcomVerifiedBootProtocolGuid

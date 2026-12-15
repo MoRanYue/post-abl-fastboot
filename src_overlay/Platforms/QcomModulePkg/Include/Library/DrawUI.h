@@ -132,6 +132,7 @@ typedef enum {
   BGR_BLUE,
   BGR_CYAN,
   BGR_SILVER,
+  BGR_LIGHTBLUE,
 } COLOR_TYPE;
 
 typedef enum {

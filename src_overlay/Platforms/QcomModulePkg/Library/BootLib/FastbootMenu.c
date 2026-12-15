@@ -85,6 +85,7 @@
 #include <Library/UpdateDeviceTree.h>
 #include <Library/BootLinux.h>
 #include <Protocol/EFIChargerEx.h>
+#include <Protocol/EFIPmicRtc.h>
 #include <Protocol/EFIVerifiedBoot.h>
 #include <Uefi.h>
 
@@ -104,6 +105,20 @@ STATIC CHAR8 mLastBatteryRawMsg[MAX_MSG_SIZE];
 STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 STATIC UINT64 mLastBatteryRefreshMs;
 STATIC BOOLEAN mBatteryRefreshInitialized;
+STATIC MENU_MSG_INFO mFastbootLateNightMsgInfo = {
+    {""},
+    COMMON_FACTOR,
+    BGR_LIGHTBLUE,
+    BGR_BLACK,
+    ALIGN_LEFT,
+    0,
+    NOACTION};
+STATIC PABL_RTC_ANCHOR mRtcAnchor;
+STATIC BOOLEAN mRtcAnchorLoaded;
+STATIC BOOLEAN mRtcAnchorValid;
+STATIC CHAR8 mLastLateNightRawMsg[MAX_MSG_SIZE];
+STATIC BOOLEAN mLastLateNightShown;
+STATIC BOOLEAN mLateNightRefreshInitialized;
 
 STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
     {{"START"},
@@ -335,6 +350,73 @@ FormatFastbootBatteryInfo (OUT CHAR8 *Msg,
   }
 }
 
+STATIC BOOLEAN
+FormatFastbootLateNightTip (OUT CHAR8 *Msg, IN UINTN MsgSize)
+{
+  EFI_STATUS Status;
+  EFI_QCOM_PMIC_RTC_PROTOCOL *PmicRtcProtocol = NULL;
+  UINT32 CurRtcSec = 0U;
+  UINT64 ElapsedRtcSec;
+  INT64 CurLocalSec;
+  UINT64 SecOfDay;
+  UINT32 LocalHour;
+  UINT32 LocalMin;
+
+  if (Msg == NULL || MsgSize == 0) {
+    return FALSE;
+  }
+  Msg[0] = '\0';
+
+  if (!mRtcAnchorLoaded) {
+    Status = ReadPostAblRtcAnchor (&mRtcAnchor);
+    mRtcAnchorLoaded = TRUE;
+    mRtcAnchorValid = !EFI_ERROR (Status);
+  }
+  if (!mRtcAnchorValid) {
+    return FALSE;
+  }
+
+  Status = gBS->LocateProtocol (&gQcomPmicRtcProtocolGuid, NULL,
+                                (VOID **)&PmicRtcProtocol);
+  if (EFI_ERROR (Status) ||
+      (PmicRtcProtocol == NULL) ||
+      (PmicRtcProtocol->GetTimeValueRaw == NULL)) {
+    return FALSE;
+  }
+
+  Status = PmicRtcProtocol->GetTimeValueRaw (0U, &CurRtcSec);
+  if (EFI_ERROR (Status) ||
+      (CurRtcSec == 0U) ||
+      (CurRtcSec < mRtcAnchor.AnchorRtcRaw)) {
+    return FALSE;
+  }
+
+  ElapsedRtcSec = (UINT64)(CurRtcSec - mRtcAnchor.AnchorRtcRaw);
+  if (ElapsedRtcSec > (10ULL * 365ULL * 86400ULL)) {
+    return FALSE;
+  }
+
+  CurLocalSec = mRtcAnchor.AnchorUtcSec +
+                (INT64)ElapsedRtcSec +
+                (INT64)mRtcAnchor.TzOffsetSec;
+  if (CurLocalSec < 0) {
+    return FALSE;
+  }
+
+  SecOfDay = ((UINT64)CurLocalSec) % 86400ULL;
+  LocalHour = (UINT32)(SecOfDay / 3600ULL);
+  LocalMin = (UINT32)((SecOfDay % 3600ULL) / 60ULL);
+  if (LocalHour >= 6U) {
+    return FALSE;
+  }
+
+  AsciiSPrint (
+      Msg, MsgSize,
+      "Late-night Tip (%02u:%02u) - Avoid flashing between 00:00 and 06:00!",
+      LocalHour, LocalMin);
+  return TRUE;
+}
+
 STATIC VOID
 FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
                                 IN UINTN MsgSize,
@@ -540,9 +622,15 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
   CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
   CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
+  CHAR8 LateNightMsg[MAX_MSG_SIZE] = "";
   CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
 
   ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
+  mRtcAnchorLoaded = FALSE;
+  mRtcAnchorValid = FALSE;
+  mLastLateNightRawMsg[0] = '\0';
+  mLastLateNightShown = FALSE;
+  mLateNightRefreshInitialized = FALSE;
 
   OptionMenuInfo->Info.MsgInfo = mFastbootOptionTitle;
   for (i = 0; i < ARRAY_SIZE (mFastbootOptionTitle); i++) {
@@ -701,6 +789,22 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
     Location += Height;
   }
 
+  mFastbootLateNightMsgInfo.Location = Location;
+  mFastbootLateNightMsgInfo.FgColor = BGR_LIGHTBLUE;
+  mFastbootLateNightMsgInfo.BgColor = BGR_BLACK;
+  mLateNightRefreshInitialized = TRUE;
+  if (FormatFastbootLateNightTip (LateNightMsg, sizeof (LateNightMsg))) {
+    AsciiStrCpyS (mFastbootLateNightMsgInfo.Msg,
+                  sizeof (mFastbootLateNightMsgInfo.Msg), LateNightMsg);
+    AsciiStrCpyS (mLastLateNightRawMsg, sizeof (mLastLateNightRawMsg),
+                  LateNightMsg);
+    mLastLateNightShown = TRUE;
+    Status = DrawMenu (&mFastbootLateNightMsgInfo, &Height);
+    if (Status != EFI_SUCCESS)
+      return Status;
+    Location += Height;
+  }
+
   OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
   OptionMenuInfo->Info.OptionNum = ARRAY_SIZE (mFastbootOptionTitle);
 
@@ -714,6 +818,8 @@ VOID RefreshFastbootDeviceInfo (VOID)
   UINT32 Height = 0;
   UINT32 FgColor = BGR_WHITE;
   CHAR8 RawMsg[MAX_MSG_SIZE] = "";
+  CHAR8 LateNightRawMsg[MAX_MSG_SIZE] = "";
+  BOOLEAN ShowLateNightNow = FALSE;
 
   if (!IsEnableDisplayMenuFlagSupported () ||
       !mBatteryRefreshInitialized ||
@@ -730,19 +836,34 @@ VOID RefreshFastbootDeviceInfo (VOID)
   mLastBatteryRefreshMs = NowMs;
 
   FormatFastbootBatteryInfo (RawMsg, sizeof (RawMsg), &FgColor);
-  if ((AsciiStrCmp (RawMsg, mLastBatteryRawMsg) == 0) &&
-      (FgColor == mLastBatteryFgColor)) {
-    return;
+  if ((AsciiStrCmp (RawMsg, mLastBatteryRawMsg) != 0) ||
+      (FgColor != mLastBatteryFgColor)) {
+    AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg,
+                  sizeof (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg),
+                  RawMsg);
+    mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].FgColor = FgColor;
+    Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX], &Height);
+    if (!EFI_ERROR (Status)) {
+      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), RawMsg);
+      mLastBatteryFgColor = FgColor;
+    }
   }
 
-  AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg,
-                sizeof (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg),
-                RawMsg);
-  mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].FgColor = FgColor;
-  Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX], &Height);
-  if (!EFI_ERROR (Status)) {
-    AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), RawMsg);
-    mLastBatteryFgColor = FgColor;
+  if (mLateNightRefreshInitialized && (mFastbootLateNightMsgInfo.Location != 0)) {
+    ShowLateNightNow = FormatFastbootLateNightTip (LateNightRawMsg,
+                                                   sizeof (LateNightRawMsg));
+    if ((ShowLateNightNow != mLastLateNightShown) ||
+        (ShowLateNightNow &&
+         (AsciiStrCmp (LateNightRawMsg, mLastLateNightRawMsg) != 0))) {
+      AsciiStrCpyS (mFastbootLateNightMsgInfo.Msg,
+                    sizeof (mFastbootLateNightMsgInfo.Msg), LateNightRawMsg);
+      Status = DrawMenu (&mFastbootLateNightMsgInfo, &Height);
+      if (!EFI_ERROR (Status)) {
+        mLastLateNightShown = ShowLateNightNow;
+        AsciiStrCpyS (mLastLateNightRawMsg, sizeof (mLastLateNightRawMsg),
+                      LateNightRawMsg);
+      }
+    }
   }
 }
 

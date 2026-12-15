@@ -64,6 +64,17 @@ extern "C" {
 #define PABL_HINT_STATE_EMPTY       0
 #define PABL_HINT_STATE_VALID       1
 
+#define PABL_RTC_MISC_OFFSET        0x2100ULL
+#define PABL_RTC_MISC_MAGIC         0x52424150U /* 'PABR' */
+#define PABL_RTC_MISC_VERSION       1U
+#define PABL_RTC_FLAG_VALID         0x0001U
+#define PABL_RTC_STATE_CORRUPT      -1
+#define PABL_RTC_STATE_EMPTY        0
+#define PABL_RTC_STATE_VALID        1
+#define PABL_RTC_MIN_UTC_SEC        1700000000LL
+#define PABL_RTC_MIN_TZ_OFFSET_SEC  (-43200)
+#define PABL_RTC_MAX_TZ_OFFSET_SEC  50400
+
 #define PABL_BYNAME_DIR_A           "/dev/block/by-name"
 #define PABL_BYNAME_DIR_B           "/dev/block/platform/soc/1d84000.ufshc/by-name"
 #define PABL_LUN4_DEV               "/dev/block/sde"
@@ -109,6 +120,22 @@ typedef struct __attribute__((packed)) {
 #ifndef __cplusplus
 _Static_assert(sizeof(pabl_update_hint_t) == 128, "pabl_update_hint_t must be 128 bytes");
 _Static_assert(offsetof(pabl_update_hint_t, crc32) == 124, "pabl_update_hint_t crc32 offset must be 124");
+#endif
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t struct_version;
+    uint16_t flags;
+    uint32_t anchor_rtc_raw;
+    int32_t  tz_offset_sec;
+    int64_t  anchor_utc_sec;
+    uint8_t  reserved[36];
+    uint32_t crc32;
+} pabl_rtc_anchor_t;
+
+#ifndef __cplusplus
+_Static_assert(sizeof(pabl_rtc_anchor_t) == 64, "pabl_rtc_anchor_t must be 64 bytes");
+_Static_assert(offsetof(pabl_rtc_anchor_t, crc32) == 60, "pabl_rtc_anchor_t crc32 offset must be 60");
 #endif
 
 typedef struct {
@@ -186,6 +213,12 @@ int pabl_read_update_hint_fd(int fd, pabl_update_hint_t *out_hint, int *out_stat
 int pabl_write_update_hint_fd(int fd, const pabl_update_hint_t *hint_in,
                               char *err, size_t err_sz);
 int pabl_clear_update_hint_fd(int fd, char *err, size_t err_sz);
+
+int pabl_read_rtc_anchor_fd(int fd, pabl_rtc_anchor_t *out_anchor, int *out_state,
+                            char *err, size_t err_sz);
+int pabl_write_rtc_anchor_fd(int fd, const pabl_rtc_anchor_t *anchor_in,
+                             char *err, size_t err_sz);
+int pabl_clear_rtc_anchor_fd(int fd, char *err, size_t err_sz);
 
 #ifdef __cplusplus
 }
