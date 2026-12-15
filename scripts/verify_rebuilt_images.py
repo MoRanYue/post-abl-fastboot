@@ -785,6 +785,13 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"PatchGpt: backup=0x%lx entries=0x%lx last=0x%lx trail=%u extend=%u\n",
             b"PatchGpt: entry %u [%lu..%lu] overlaps entry %u [%lu..%lu]\n",
             b"GPT: Primary and backup header geometry mismatch\n",
+            b"Single-sided GPT requires allow-dangerous-commands 1",
+            b"PABL-FB: primary-only GPT; synthesizing backup GPT",
+            b"PABL-FB: backup-only GPT; synthesizing primary GPT",
+            b"GPT primary entry array CRC mismatch",
+            b"GPT backup entry array CRC mismatch",
+            b"GPT primary/backup entries mismatch",
+            b"WriteGpt: Phase 1 backup GPT flushed",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing safe GPT flash symbol {s!r}"

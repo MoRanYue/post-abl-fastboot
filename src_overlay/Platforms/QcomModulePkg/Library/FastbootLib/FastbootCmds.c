@@ -1862,6 +1862,15 @@ ReenumeratePartTable (VOID)
 STATIC VOID
 WaitForTransferComplete (VOID);
 
+STATIC VOID
+FastbootGptInfoCallback (IN CONST CHAR8 *Info)
+{
+  if ((Info != NULL) && (Info[0] != '\0')) {
+    FastbootInfo (Info);
+    WaitForTransferComplete ();
+  }
+}
+
 STATIC BOOLEAN
 IsDualSlotAbTarget (IN CONST CHAR16 *PartitionName,
                     OUT CHAR16 *SlotAName,
@@ -2345,9 +2354,13 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
                         mFlashDataBuffer, mFlashNumDataBytes);
     }
     else {
+      CHAR8 GptErrMsg[MAX_RSP_SIZE] = "";
+      GPT_IMAGE_KIND GptKind = GPT_IMAGE_KIND_INVALID;
+
       /* Xiaomi ABL behavior: plain `partition:<LUN>` updates the GPT without
        * erasing LUN data; `partition-erase:<LUN>` keeps the legacy destructive
-       * path that erases the whole LUN first. */
+       * path that erases the whole LUN first. Single-sided main/backup GPT
+       * synthesis requires explicit `oem allow-dangerous-commands 1`. */
       EraseLun = !StrnCmp (PartitionName, L"partition-erase",
                            StrLen (L"partition-erase"));
       if (EraseLun) {
@@ -2356,7 +2369,20 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
         DEBUG ((EFI_D_INFO, "update partition GPT (don't erase LUN data)\n"));
       }
       Status = UpdatePartitionTable (mFlashDataBuffer, mFlashNumDataBytes,
-                        Lun, Ptable, EraseLun);
+                        Lun, Ptable, EraseLun, mAllowDangerousCommands,
+                        &GptKind, FastbootGptInfoCallback,
+                        GptErrMsg, sizeof (GptErrMsg));
+      /* Signal the Block IO to update and reenumerate the parition table */
+      if (Status == EFI_SUCCESS) {
+        Status = ReenumeratePartTable ();
+        if (Status == EFI_SUCCESS) {
+          FastbootOkay ("");
+          goto out;
+        }
+      }
+      FastbootFail ((GptErrMsg[0] != '\0') ? GptErrMsg
+                                          : "Error Updating partition Table\n");
+      goto out;
     }
     /* Signal the Block IO to update and reenumerate the parition table */
     if (Status == EFI_SUCCESS)  {

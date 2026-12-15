@@ -112,16 +112,20 @@ typedef enum {
 #define MAX_GPT_NAME_SIZE 72
 
 /* GPT Offsets */
+#define GPT_REVISION_OFFSET 8
 #define HEADER_SIZE_OFFSET 12
 #define HEADER_CRC_OFFSET 16
+#define GPT_RESERVED_OFFSET 20
 #define PRIMARY_HEADER_OFFSET 24
 #define BACKUP_HEADER_OFFSET 32
 #define FIRST_USABLE_LBA_OFFSET 40
 #define LAST_USABLE_LBA_OFFSET 48
+#define GPT_DISK_GUID_OFFSET 56
 #define PARTITION_ENTRIES_OFFSET 72
 #define PARTITION_COUNT_OFFSET 80
 #define PENTRY_SIZE_OFFSET 84
 #define PARTITION_CRC_OFFSET 88
+#define GPT_REVISION_1_0 0x00010000U
 #define PARTITION_ENTRY_FIRST_LBA 32
 #define PARTITION_ENTRY_LAST_LBA 40
 #define PARTITION_TYPE_GUID_SIZE 4
@@ -215,12 +219,25 @@ GetPartitionCount (UINT32 *Val);
 VOID
 SetMultiSlotBootVal (BOOLEAN Val);
 
+typedef enum {
+  GPT_IMAGE_KIND_INVALID = 0,
+  GPT_IMAGE_KIND_BOTH,
+  GPT_IMAGE_KIND_MAIN_ONLY,
+  GPT_IMAGE_KIND_BACKUP_ONLY,
+} GPT_IMAGE_KIND;
+
+typedef VOID (*GPT_UPDATE_INFO_CB) (IN CONST CHAR8 *Msg);
+
 struct GptHeaderData {
+  UINT64 MyLba;
+  UINT64 AlternateLba;
   UINT64 FirstUsableLba;
+  UINT64 LastUsableLba;
+  UINT64 PartitionEntryLba;
   UINT32 PartEntrySz;
   UINT32 HeaderSz;
   UINT32 MaxPtCnt;
-  UINT64 LastUsableLba;
+  UINT32 PartEntryCrc;
 };
 
 struct PartitionEntry {
@@ -239,7 +256,12 @@ UpdatePartitionTable (UINT8 *GptImage,
                       UINT32 Sz,
                       INT32 Lun,
                       struct StoragePartInfo *Ptable,
-                      BOOLEAN EraseLun);
+                      BOOLEAN EraseLun,
+                      BOOLEAN AllowSingleSidedGpt,
+                      GPT_IMAGE_KIND *DetectedKind OPTIONAL,
+                      GPT_UPDATE_INFO_CB InfoCb OPTIONAL,
+                      CHAR8 *ErrMsg OPTIONAL,
+                      UINTN ErrMsgSize);
 UINT32 GetPartitionLunFromIndex (UINT32);
 INT32
 GetPartitionIdxInLun (CHAR16 *Pname, UINT32 Lun);

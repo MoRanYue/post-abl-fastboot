@@ -32,14 +32,22 @@ fastboot flash partition:4 gpt_lun4.bin          # 安全更新 LUN4 GPT，保�
 fastboot flash partition-erase:4 gpt_lun4.bin   # 先擦除整个 LUN4 再写入 GPT
 ```
 
-输入 `GPT_TABLE_FILE` 必须是与目标 LUN 对应的完整 GPT 表镜像（保护性 MBR + 主 GPT 头 + 主分区项数组 + 备分区项数组 + 备份 GPT 头，分区项数组按 `0x4000` 字节对齐），仅包含单个主 GPT 头的精简文件不会被接受。命令通过 `flash:` 下发，受解锁状态 / `oem allow-dangerous-commands 1` 与关键分区门控约束；`partition:<LUN>` 默认不再擦除 LUN，但改写 GPT 本身仍可能使现有分区不可访问。
+支持三种输入 GPT 镜像格式（均须与目标 LUN 对应）：
 
-PABL-FB 同时修复了高通上游 ABL 中 `PatchGpt` 与 `WriteGpt` 的多处边界缺陷：
+- 完整双端 `gpt_both` 镜像（保护性 MBR + 主 GPT 头 + 主分区项数组 + 备分区项数组 + 备份 GPT 头）：默认允许刷入，校验主/备头 CRC、主/备分区项数组 CRC 与主/备内容一致性。
+- 单端主表 `gpt_main` 镜像（保护性 MBR + 主 GPT 头 + 主分区项数组，兼容原厂 `0x4000` 对齐或按实际表项块数紧凑对齐）：默认拒绝（即使设备处于已解锁状态），须显式开启 `fastboot oem allow-dangerous-commands 1`；校验主头与主分区项数组 CRC 后在内存中补全备份 GPT，并通过 `INFO PABL-FB: primary-only GPT; synthesizing backup GPT` 提示用户。
+- 单端备表 `gpt_backup` 镜像（备分区项数组 + 备份 GPT 头）：默认拒绝（即使设备处于已解锁状态），须显式开启 `fastboot oem allow-dangerous-commands 1`；严格校验备份头位置字段（`MyLBA`、`AlternateLBA == 1`、`PartitionEntryLBA`）、头 CRC 与分区项数组 CRC 后，在内存中保留或重建标准保护性 MBR 并构造主 GPT，并通过 `INFO PABL-FB: backup-only GPT; synthesizing primary GPT` 提示用户。
+
+命令通过 `flash:` 下发，受解锁状态 / `oem allow-dangerous-commands 1` 与关键分区门控约束；`partition:<LUN>` 默认不再擦除 LUN，但改写 GPT 本身仍可能使现有分区不可访问。
+
+PABL-FB 同时修复了高通上游 ABL 中 `PatchGpt` 与 `WriteGpt` 的多处边界与安全缺陷：
 
 - 全表扫描且容忍中间全零空洞：遍历主分区项数组的全部槽位并按最高起始 LBA 识别尾部有效分区，避免中间存在已删除/全零表项时在首个全零条目处提前截断并误将前一个分区拉伸覆盖后续表项。
 - 仅在末分区属于可扩容表项时更新末尾 LBA：当尾部有效分区原本延伸至原头部 `LastUsableLBA`、`LastUsableLBA` 为 `0` 或 `EndingLBA < StartingLBA` 时才扩容至目标 `LastUsableLBA`，固定大小分区保留原始结束 LBA。
-- 按实际表项数组大小计算备份 GPT 位置并校验一致：根据 `PartEntryArrSz` 计算备份表项数组 LBA 与末可用 LBA，将主分区项数组镜像至备份数组，分别写入正确的备份头 `MyLBA`（备份头所在 LBA）与 `AlternateLBA`（`1`），同时校验主/备头几何字段一致。
+- 严格输入校验与分区项数组 CRC32 检查：校验 GPT 修订号（`1.0`）、保留字段、主/备头 CRC、主/备分区项数组 CRC（`PartitionEntryArrayCRC32`）、可用 LBA 边界，以及 `gpt_both` 主/备头几何字段、`DiskGUID` 与分区项数组逐字节一致性。
+- 按实际表项数组大小计算备份 GPT 位置并校验一致：根据 `PartEntryArrSz` 计算备份表项数组 LBA 与末可用 LBA，将主分区项数组镜像至备份数组，分别写入正确的备份头 `MyLBA`（备份头所在 LBA）与 `AlternateLBA`（`1`）。
 - 落盘前预检越界与 LBA 重叠：写入 UFS 前检查所有非空分区的 LBA 范围与两两重叠关系，若校验失败直接返回错误，避免把损坏或重叠的 GPT 写入存储。
+- 先备后主两阶段安全落盘：先写入并刷新备份 GPT 分区项数组与备份 GPT 头（`Backup Entries -> Backup Header -> Flush`），确认成功后再写入并刷新主分区项数组、主 GPT 头与保护性 MBR（`Primary Entries -> Primary Header -> Protective MBR -> Flush`），降低写入过程中掉电导致主/备双表同时失效的风险。
 
 ## `fastboot oem allow-dangerous-commands <0|1>`（当次启动易失绕过开关）
 
@@ -59,7 +67,7 @@ fastboot oem allow-dangerous-commands     # 查询当前状态
 fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem device-info 中附带显示）
 ```
 
-开启后允许在锁定状态下临时执行：
+开启后允许在锁定状态下临时执行（以及需要显式二次确认的高风险操作）：
 
 - `fetch:`
 - `flash:`
@@ -67,6 +75,7 @@ fastboot getvar allow-dangerous-commands  # 返回 yes / no（亦会在 oem devi
 - `set_active`
 - `boot`
 - `snapshot-update cancel`
+- `flash partition:<LUN>` / `partition-erase:<LUN>` 传入单端 `gpt_main` 或 `gpt_backup` 镜像以现场补全并写入双端 GPT（无论设备是否已解锁，均需显式开启本开关才放行）
 
 刻意保持真实状态不变的项目：
 
