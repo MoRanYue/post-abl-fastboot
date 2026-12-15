@@ -8,6 +8,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #ifdef __linux__
 #include <linux/fs.h>
@@ -795,5 +796,289 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
     if (out_reconstructed_sha256) {
         memcpy(out_reconstructed_sha256, recon_sha, 32);
     }
+    return 0;
+}
+
+static int verify_pabl_uefi_kernel_magic(const uint8_t *kbuf, size_t ksz, char *err, size_t err_sz)
+{
+    if (!kbuf || ksz < 18U) {
+        snprintf(err, err_sz, "kernel payload too small (%zu B)", ksz);
+        return -1;
+    }
+
+    uint8_t hdr[256];
+    size_t hdr_len = 0;
+
+    if (kbuf[0] == 0x1FU && kbuf[1] == 0x8BU && kbuf[2] == 0x08U) {
+        z_stream zs;
+        memset(&zs, 0, sizeof(zs));
+        if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) {
+            snprintf(err, err_sz, "zlib inflateInit2 failed");
+            return -1;
+        }
+        zs.next_in = (Bytef *)(uintptr_t)kbuf;
+        zs.avail_in = (uInt)ksz;
+
+        uint8_t chunk[32768];
+        int zrc = Z_OK;
+        while (zrc == Z_OK) {
+            zs.next_out = chunk;
+            zs.avail_out = sizeof(chunk);
+            zrc = inflate(&zs, Z_NO_FLUSH);
+            size_t got = sizeof(chunk) - zs.avail_out;
+            if (got > 0 && hdr_len < sizeof(hdr)) {
+                size_t cp = sizeof(hdr) - hdr_len;
+                if (cp > got) cp = got;
+                memcpy(hdr + hdr_len, chunk, cp);
+                hdr_len += cp;
+            }
+            if (zrc == Z_STREAM_END) {
+                break;
+            }
+            if (zrc != Z_OK) {
+                inflateEnd(&zs);
+                snprintf(err, err_sz, "corrupt gzip UEFI payload (zlib=%d)", zrc);
+                return -1;
+            }
+        }
+        inflateEnd(&zs);
+        if (zrc != Z_STREAM_END) {
+            snprintf(err, err_sz, "truncated gzip UEFI payload");
+            return -1;
+        }
+    } else {
+        hdr_len = (ksz < sizeof(hdr)) ? ksz : sizeof(hdr);
+        memcpy(hdr, kbuf, hdr_len);
+    }
+
+    if (hdr_len < 0xA0U) {
+        snprintf(err, err_sz, "decompressed UEFI payload too small (%zu B)", hdr_len);
+        return -1;
+    }
+    if (memcmp(hdr + 0x38, "ARMd", 4) != 0) {
+        snprintf(err, err_sz, "missing BootShim ARM64 magic at +0x38");
+        return -1;
+    }
+    if (memcmp(hdr + 0x98, "_FVH", 4) != 0) {
+        snprintf(err, err_sz, "missing UEFI _FVH firmware volume header at +0x98");
+        return -1;
+    }
+    return 0;
+}
+
+int pabl_validate_front_pabl_buf(const uint8_t *buf, size_t size, uint64_t *out_pure_end,
+                                 uint32_t *out_hdr_ver, char *err, size_t err_sz)
+{
+    uint64_t pure_end = 0;
+    uint32_t hdr_ver = 0;
+    if (pabl_parse_front_boot(buf, size, &pure_end, &hdr_ver, err, err_sz) != 0) {
+        return -1;
+    }
+    if (hdr_ver != 3U && hdr_ver != 4U) {
+        snprintf(err, err_sz, "PABL-FB requires BootImg v3/v4 (got v%u)", hdr_ver);
+        return -1;
+    }
+    uint32_t ksz = read_le32(buf + 8);
+    uint32_t rsz = read_le32(buf + 12);
+    if (ksz == 0 || rsz != 0) {
+        snprintf(err, err_sz, "invalid PABL-FB v%u layout (ksz=%u rsz=%u)", hdr_ver, ksz, rsz);
+        return -1;
+    }
+    if (pure_end > PABL_BOOT_META_OFFSET) {
+        snprintf(err, err_sz, "PABL-FB payload 0x%llx exceeds front slot 0x%llx",
+                 (unsigned long long)pure_end, (unsigned long long)PABL_BOOT_META_OFFSET);
+        return -1;
+    }
+    if (size > pure_end && !is_all_zero(buf + pure_end, size - (size_t)pure_end)) {
+        snprintf(err, err_sz, "non-zero trailing bytes after PABL-FB payload (0x%llx)",
+                 (unsigned long long)pure_end);
+        return -1;
+    }
+    if ((uint64_t)PABL_BOOT_PAGE_SIZE + ksz > pure_end) {
+        snprintf(err, err_sz, "kernel_size out of bounds");
+        return -1;
+    }
+    if (verify_pabl_uefi_kernel_magic(buf + PABL_BOOT_PAGE_SIZE, ksz, err, err_sz) != 0) {
+        return -1;
+    }
+    if (out_pure_end) *out_pure_end = pure_end;
+    if (out_hdr_ver) *out_hdr_ver = hdr_ver;
+    return 0;
+}
+
+int pabl_slot_hosts_pabl_fb_fd(int fd, uint64_t *out_front_end, int *out_had_trailing,
+                               pabl_trailing_boot_meta_t *out_meta, char *err, size_t err_sz)
+{
+    if (out_front_end) *out_front_end = 0;
+    if (out_had_trailing) *out_had_trailing = 0;
+    if (out_meta) memset(out_meta, 0, sizeof(*out_meta));
+
+    uint64_t fsz = 0;
+    if (get_fd_size(fd, &fsz) != 0 || fsz <= PABL_BOOT_PAYLOAD_OFFSET) {
+        snprintf(err, err_sz, "slot partition size invalid for PABL-FB");
+        return -1;
+    }
+
+    uint8_t hdr[PABL_BOOT_PAGE_SIZE];
+    if (pread_full(fd, hdr, sizeof(hdr), 0) != 0) {
+        snprintf(err, err_sz, "failed reading slot boot header");
+        return -1;
+    }
+
+    uint64_t front_end = 0;
+    uint32_t hdr_ver = 0;
+    if (compute_boot_payload_end_hdr(hdr, PABL_BOOT_META_OFFSET, &front_end, &hdr_ver, err, err_sz) != 0) {
+        return -1;
+    }
+    if (hdr_ver != 3U && hdr_ver != 4U) {
+        snprintf(err, err_sz, "slot front header is v%u, not PABL-FB v3/v4", hdr_ver);
+        return -1;
+    }
+    uint32_t ksz = read_le32(hdr + 8);
+    uint32_t rsz = read_le32(hdr + 12);
+    if (ksz == 0 || rsz != 0 || (uint64_t)PABL_BOOT_PAGE_SIZE + ksz > front_end) {
+        snprintf(err, err_sz, "slot front boot is not PABL-FB (ksz=%u rsz=%u)", ksz, rsz);
+        return -1;
+    }
+
+    uint8_t *kbuf = (uint8_t *)malloc(ksz);
+    if (!kbuf) {
+        snprintf(err, err_sz, "oom reading slot front kernel");
+        return -1;
+    }
+    if (pread_full(fd, kbuf, ksz, PABL_BOOT_PAGE_SIZE) != 0) {
+        free(kbuf);
+        snprintf(err, err_sz, "failed reading slot front kernel");
+        return -1;
+    }
+    int mrc = verify_pabl_uefi_kernel_magic(kbuf, ksz, err, err_sz);
+    free(kbuf);
+    if (mrc != 0) {
+        return -1;
+    }
+
+    pabl_trailing_boot_meta_t meta;
+    char tmp_err[128];
+    if (verify_meta_block(fd, &meta, tmp_err, sizeof(tmp_err)) == 0) {
+        if (out_had_trailing) *out_had_trailing = 1;
+        if (out_meta) *out_meta = meta;
+    }
+
+    if (out_front_end) *out_front_end = front_end;
+    return 0;
+}
+
+int pabl_flash_front_pabl_fd(int fd, const uint8_t *img_buf, size_t img_size, uint64_t pure_end,
+                             int *out_trailing_preserved, uint64_t *out_trailing_size,
+                             char *err, size_t err_sz)
+{
+    if (out_trailing_preserved) *out_trailing_preserved = 0;
+    if (out_trailing_size) *out_trailing_size = 0;
+
+    if (!img_buf || pure_end == 0 || pure_end > img_size || pure_end > PABL_BOOT_META_OFFSET) {
+        snprintf(err, err_sz, "invalid front PABL-FB buffer parameters");
+        return -1;
+    }
+
+    uint64_t old_front_end = 0;
+    int had_trailing = 0;
+    pabl_trailing_boot_meta_t old_meta;
+    if (pabl_slot_hosts_pabl_fb_fd(fd, &old_front_end, &had_trailing, &old_meta, err, err_sz) != 0) {
+        return -1;
+    }
+
+    uint64_t aligned_size = align_up_u64(pure_end, PABL_SECTOR_SIZE);
+    if (aligned_size == 0 || aligned_size > PABL_BOOT_META_OFFSET) {
+        snprintf(err, err_sz, "aligned PABL-FB size 0x%llx exceeds 0x%llx",
+                 (unsigned long long)aligned_size, (unsigned long long)PABL_BOOT_META_OFFSET);
+        return -1;
+    }
+
+    uint64_t max_touch = (old_front_end > aligned_size) ? old_front_end : aligned_size;
+    uint64_t backup_len = align_up_u64(max_touch, PABL_SECTOR_SIZE) + PABL_SECTOR_SIZE;
+    if (backup_len > PABL_BOOT_META_OFFSET) {
+        backup_len = PABL_BOOT_META_OFFSET;
+    }
+
+    uint8_t *backup_buf = (uint8_t *)malloc((size_t)backup_len);
+    uint8_t *write_buf = (uint8_t *)calloc(1U, (size_t)aligned_size);
+    if (!backup_buf || !write_buf) {
+        free(backup_buf);
+        free(write_buf);
+        snprintf(err, err_sz, "oom allocating front flash buffers");
+        return -1;
+    }
+
+    if (pread_full(fd, backup_buf, (size_t)backup_len, 0) != 0) {
+        free(backup_buf);
+        free(write_buf);
+        snprintf(err, err_sz, "failed backing up old front PABL-FB");
+        return -1;
+    }
+
+    memcpy(write_buf, img_buf, (size_t)pure_end);
+
+    uint8_t expected_sha[32];
+    pabl_sha256_ctx_t sctx;
+    pabl_sha256_init(&sctx);
+    pabl_sha256_update(&sctx, write_buf, (size_t)aligned_size);
+    pabl_sha256_final(&sctx, expected_sha);
+
+    if (pwrite_full(fd, write_buf, (size_t)aligned_size, 0) != 0) {
+        (void)pwrite_full(fd, backup_buf, (size_t)backup_len, 0);
+        (void)fsync(fd);
+        free(backup_buf);
+        free(write_buf);
+        snprintf(err, err_sz, "write front PABL-FB failed (restored old front)");
+        return -1;
+    }
+    free(write_buf);
+
+    if (aligned_size + PABL_SECTOR_SIZE <= PABL_BOOT_META_OFFSET) {
+        uint8_t zblk[PABL_SECTOR_SIZE];
+        memset(zblk, 0, sizeof(zblk));
+        if (pwrite_full(fd, zblk, sizeof(zblk), aligned_size) != 0) {
+            (void)pwrite_full(fd, backup_buf, (size_t)backup_len, 0);
+            (void)fsync(fd);
+            free(backup_buf);
+            snprintf(err, err_sz, "write front boundary zero failed (restored old front)");
+            return -1;
+        }
+    }
+
+    if (fsync(fd) != 0) {
+        (void)pwrite_full(fd, backup_buf, (size_t)backup_len, 0);
+        (void)fsync(fd);
+        free(backup_buf);
+        snprintf(err, err_sz, "fsync front PABL-FB failed (restored old front)");
+        return -1;
+    }
+
+    uint8_t rb_sha[32];
+    if (pabl_sha256_fd(fd, 0, aligned_size, rb_sha) != 0 ||
+        memcmp(rb_sha, expected_sha, 32) != 0) {
+        (void)pwrite_full(fd, backup_buf, (size_t)backup_len, 0);
+        (void)fsync(fd);
+        free(backup_buf);
+        snprintf(err, err_sz, "read-back SHA-256 mismatch (restored old front)");
+        return -1;
+    }
+
+    if (had_trailing) {
+        pabl_trailing_boot_meta_t after_meta;
+        char meta_err[128];
+        if (verify_meta_block(fd, &after_meta, meta_err, sizeof(meta_err)) != 0 ||
+            memcmp(&after_meta, &old_meta, sizeof(old_meta)) != 0) {
+            (void)pwrite_full(fd, backup_buf, (size_t)backup_len, 0);
+            (void)fsync(fd);
+            free(backup_buf);
+            snprintf(err, err_sz, "PABT trailing meta check failed after flash (restored old front)");
+            return -1;
+        }
+        if (out_trailing_preserved) *out_trailing_preserved = 1;
+        if (out_trailing_size) *out_trailing_size = after_meta.payload_size;
+    }
+
+    free(backup_buf);
     return 0;
 }

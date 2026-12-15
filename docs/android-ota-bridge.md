@@ -111,10 +111,15 @@ bash android_ota/build_module.sh
 - WebUI 功能（KernelSU 管理器内打开）：
   - 读取并展示当前模块版本、正在运行的 PABL-FB 版本（来自 `ro.boot.pabl_fb.ver_code` / `ro.boot.pabl_fb.ver_name`，或 `/proc/bootconfig` / `/proc/cmdline`）以及 `misc` 分区偏移 `0x2000` 处保存的更新提示状态。
   - 支持在界面编辑并保存 `update_manifest_url`（默认指向仓库 `main` 分支 `update.json`），通过 WebView `fetch()` 拉取远端清单比对模块与 PABL-FB 更新，并将结果写入 `misc+0x2000`（`PABL_UPDATE_HINT`）。
+  - 支持在系统内直接就地刷入 PABL-FB 前段（自动探测并刷入所有包含有效 PABL-FB 魔数的 `boot_a`/`boot_b` 槽位，先写非活动槽再写活动槽，严格保留 `0x7FF000` `PABT` 元数据与尾随 Android 内核，并在完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 及 `.sha256`）：
+    - 在线下载更新（`update.json`）：强制要求 `pabl_fb.sha256` 为有效 64 位 SHA-256 十六进制串，下载并校验哈希通过后分段写入暂存区刷入。
+    - 本地文件或路径刷入：支持网页文件选择器上传或直接指定设备本地路径，对输入镜像执行 BootImg v3/v4 头、`PurePayloadEnd <= 0x7FF000`、零填充尾部、BootShim `ARMd`（`+0x38`）、UEFI `_FVH`（`+0x98`）及完整 gzip 流校验后刷入。
   - 支持手动写入测试版本号、忽略当前远端版本（`dismissed_ver_code`）或清除 `misc+0x2000` 提示，以及刷新 `pabl_otad status`。
-- 新增 `pabl_otad` 更新联动子命令：
-  - `pabl_otad update-hint-get [--json] [--misc-file <path>]`：读取当前运行版本、模块版本与 `misc+0x2000` 提示状态。
+- 新增 `pabl_otad` 更新联动与刷入子命令：
+  - `pabl_otad update-hint-get [--json] [--misc-file <path>]`：读取当前运行版本、模块版本、双槽 PABL-FB 状态、`pinned/pabl_fb.img` 哈希与 `misc+0x2000` 提示状态。
   - `pabl_otad update-hint-set --pabl-code <u32> --pabl-name <str> [--mod-code <u32>] [--mod-name <str>] [--module-upd <0|1>] [--enabled <0|1>] [--reset-dismiss] [--misc-file <path>]`：在 `misc+0x2000` 写入带 IEEE CRC32 校验的更新提示并回读验证，不触碰 `0x0000` BCB、`0x1000` 启动配置及 `0x8000` Virtual A/B 区域。
   - `pabl_otad update-hint-dismiss [--pabl-code <u32>] [--misc-file <path>]`：记录已忽略版本号，抑制 PABL-FB 重复提示直到出现更高版本。
   - `pabl_otad update-hint-clear [--misc-file <path>]`：清零 `misc+0x2000` 更新提示结构体并回读验证。
   - `pabl_otad config-set-url <url>`：校验并原子更新 `config.conf` 中的 `update_manifest_url`。
+  - `pabl_otad stage-b64 <--begin b64|--append b64|--commit|--abort>`：供 WebUI 将浏览器下载或选取的 PABL-FB 镜像分片暂存至 `/data/adb/pabl_ota/work/pabl_stage.img`。
+  - `pabl_otad flash-pabl <img_path> [--sha256 <64hex>] [--slot auto|a|b|ab]`：校验并就地更新存在 PABL-FB 的槽位前段（刷前备份旧前段、写后全量回读 SHA-256 校验、校验 `PABT` 完整性，异常自动回滚），完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 并清理过期 `src_boot.meta`。

@@ -22,7 +22,8 @@
 ├── scripts/
 │   ├── setup_wsl_env.sh          # 初始化并校验锁定上游提交、NuGet 与 Python 3.11 依赖
 │   ├── requirements.lock.txt     # 锁定的 Python 3.11 依赖版本清单
-│   ├── build_pakala.sh           # 一键同步 src_overlay、编译预初始化程序、BootShim 与 V4 镜像
+│   ├── build_pakala.sh           # 一键同步 src_overlay、编译预初始化程序、BootShim、V4 镜像、Android 模块与 update.json
+│   ├── generate_update_json.py   # 读取 VERSION、提交计数与镜像 SHA-256 生成 update.json
 │   ├── no_avb_preinit.c          # 独立 AArch64 预初始化助手（用于 NO_AVB 场景二阶段 fstab 绑定）
 │   ├── verify_rebuilt_images.py  # 自动化校验 BootShim、MemoryMap、BDS、全部 DXE 二进制补丁
 │   ├── verify_oem_rot.py         # 在线/离线校验 OEM RoT、FRS devinfo 状态与 KMKD 密钥链
@@ -34,7 +35,7 @@
 
 ## 2. 构建与校验（WSL2 Ubuntu 22.04）
 
-完整 EDK2 源码树与编译中间产物保留在 WSL2 ext4 工作区，构建脚本会自动同步 `src_overlay/` 并将最终产物回写至 `output/`（包含 `output/uefi_tb522_nosb_v4.img` 与 `output/SM8750_EFI_TB522_NOSB.fd`）：
+完整 EDK2 源码树与编译中间产物保留在 WSL2 ext4 工作区，构建脚本会自动同步 `src_overlay/` 并将最终产物回写至 `output/`（包含 `output/uefi_tb522_nosb_v4.img`、`output/SM8750_EFI_TB522_NOSB.fd`，以及在检测到 Android NDK 时自动打包的 `output/pabl_ota_bridge.zip` 与带实时 SHA-256 的 `output/update.json`；可通过 `BUILD_MODULE=0` 或 `GENERATE_UPDATE_JSON=0` 关闭对应步骤）：
 
 ```bash
 # 1. 首次初始化 WSL2 构建环境（克隆 mu_aloha_platforms、安装 Python 3.11 依赖与 nuget）
@@ -102,4 +103,4 @@ fastboot flash raw_boot <stock_boot.img>
 
 - 工具链与版本锁定：显式安装 Ubuntu 24.04 官方源中的 LLVM-14（`clang-14`、`lld-14`、`llvm-14`）与 Python 3.11，并通过 `setup_wsl_env.sh` 与 `build_pakala.sh` 锁定 `mu_aloha_platforms` 提交、`clo_abl_edk2` 标签与提交、NuGet CLI 版本及 SHA-256，以及 `scripts/requirements.lock.txt` 中的全部 Python 依赖。
 - 触发与校验：仅通过 `workflow_dispatch` 手动触发，执行全量干净构建与 `scripts/verify_rebuilt_images.py` 校验，并支持指定是否生成 Draft Release 及自定义 Tag 名称。
-- 自动 Tag 与 Draft Release：开启发布选项时，构建与校验全部通过后自动创建带注释 Git Tag（默认格式 `vYYYY.MM.DD-<short_sha>`）并发布包含 `PABL-FB_TB522_yyyyMMdd.img`、`SM8750_EFI_TB522_NOSB.fd`、`tb522_sm8750_mojito.dtb`、`verification_report.json` 与 `SHA256SUMS.txt` 的 Draft Release（需确保仓库 Settings -> Actions -> General 中允许工作流创建 Tag 与 Release）。
+- 自动 Tag 与 Draft Release：开启发布选项时，并行的 `build` 与 `build-module` 任务全部校验通过后自动创建带注释 Git Tag（默认格式 `vYYYY.MM.DD-<short_sha>`），由 `scripts/generate_update_json.py` 生成带真实 SHA-256 的 `update.json`，并发布包含 `PABL-FB_TB522_yyyyMMdd.img`、`pabl_ota_bridge.zip`、`update.json`、`SM8750_EFI_TB522_NOSB.fd`、`tb522_sm8750_mojito.dtb`、`verification_report.json` 与 `SHA256SUMS.txt` 的 Draft Release（需确保仓库 Settings -> Actions -> General 中允许工作流创建 Tag 与 Release）。

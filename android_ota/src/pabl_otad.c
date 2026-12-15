@@ -1905,6 +1905,10 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
     if (g_cfg.use_pinned_pabl_fb) {
         char ppath[PATH_MAX];
         snprintf(ppath, sizeof(ppath), "%s/pabl_fb.img", PABL_PINNED_DIR);
+        uint8_t p_sha[32];
+        if (verify_optional_sha256_sidecar(ppath, p_sha, err, sizeof(err)) != 0) {
+            goto fail;
+        }
         int pfd = open(ppath, O_RDONLY | O_CLOEXEC);
         uint64_t psz = 0;
         if (pfd < 0 || get_fd_byte_size(pfd, &psz) != 0 || psz > PABL_BOOT_META_OFFSET) {
@@ -2834,6 +2838,487 @@ static void print_json_escaped(const char *s)
     putchar('"');
 }
 
+static int parse_hex_sha256(const char *hex, uint8_t out[32])
+{
+    if (!hex || strlen(hex) != 64U) return -1;
+    for (size_t i = 0; i < 32U; i++) {
+        unsigned int b = 0;
+        char c0 = hex[i * 2U];
+        char c1 = hex[i * 2U + 1U];
+        if (!isxdigit((unsigned char)c0) || !isxdigit((unsigned char)c1)) return -1;
+        char pair[3] = { c0, c1, '\0' };
+        if (sscanf(pair, "%02x", &b) != 1) return -1;
+        out[i] = (uint8_t)b;
+    }
+    return 0;
+}
+
+static int probe_slot_has_pabl(const char *override_path, const char *slot_sfx,
+                               int *out_has_trailing, uint64_t *out_trailing_sz)
+{
+    if (out_has_trailing) *out_has_trailing = 0;
+    if (out_trailing_sz) *out_trailing_sz = 0;
+
+    char path[PATH_MAX];
+    if (override_path && override_path[0]) {
+        snprintf(path, sizeof(path), "%s", override_path);
+    } else {
+        char part_name[32];
+        snprintf(part_name, sizeof(part_name), "boot%s", slot_sfx);
+        if (resolve_real_part_dev(part_name, path, sizeof(path)) != 0) {
+            return 0;
+        }
+    }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+
+    uint64_t front_end = 0;
+    int had_trailing = 0;
+    pabl_trailing_boot_meta_t meta;
+    char err[128];
+    int ok = (pabl_slot_hosts_pabl_fb_fd(fd, &front_end, &had_trailing, &meta, err, sizeof(err)) == 0);
+    close(fd);
+
+    if (ok) {
+        if (out_has_trailing) *out_has_trailing = had_trailing;
+        if (out_trailing_sz && had_trailing) *out_trailing_sz = meta.payload_size;
+    }
+    return ok;
+}
+
+static int read_pinned_pabl_hex(char out_hex[65])
+{
+    out_hex[0] = '\0';
+    char ppath[PATH_MAX];
+    snprintf(ppath, sizeof(ppath), "%s/pabl_fb.img", PABL_PINNED_DIR);
+    if (access(ppath, R_OK) != 0) return -1;
+    uint8_t sha[32];
+    char err[128];
+    if (verify_optional_sha256_sidecar(ppath, sha, err, sizeof(err)) != 0) {
+        return -1;
+    }
+    pabl_sha256_hex(sha, out_hex);
+    return 0;
+}
+
+static int update_pinned_pabl_fb(const char *pinned_dir, const uint8_t *buf, size_t len,
+                                 uint8_t out_sha[32], char *err, size_t err_sz)
+{
+    if (!pinned_dir || !pinned_dir[0]) pinned_dir = PABL_PINNED_DIR;
+    if (mkdir_p(pinned_dir, 0700) != 0) {
+        snprintf(err, err_sz, "mkdir %s failed: %s", pinned_dir, strerror(errno));
+        return -1;
+    }
+
+    char dst[PATH_MAX], tmp[PATH_MAX];
+    snprintf(dst, sizeof(dst), "%s/pabl_fb.img", pinned_dir);
+    snprintf(tmp, sizeof(tmp), "%s/pabl_fb.img.tmp", pinned_dir);
+
+    int dfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (dfd < 0) {
+        snprintf(err, err_sz, "create %s failed: %s", tmp, strerror(errno));
+        return -1;
+    }
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = write(dfd, buf + done, len - done);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            close(dfd);
+            unlink(tmp);
+            snprintf(err, err_sz, "write %s failed: %s", tmp, strerror(errno));
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    if (fsync(dfd) != 0) {
+        close(dfd);
+        unlink(tmp);
+        snprintf(err, err_sz, "fsync %s failed: %s", tmp, strerror(errno));
+        return -1;
+    }
+    close(dfd);
+
+    uint8_t sha[32];
+    int vfd = open(tmp, O_RDONLY | O_CLOEXEC);
+    if (vfd < 0 || pabl_sha256_fd(vfd, 0, (uint64_t)len, sha) != 0) {
+        if (vfd >= 0) close(vfd);
+        unlink(tmp);
+        snprintf(err, err_sz, "hash %s failed", tmp);
+        return -1;
+    }
+    close(vfd);
+
+    if (rename(tmp, dst) != 0) {
+        unlink(tmp);
+        snprintf(err, err_sz, "rename %s -> %s failed: %s", tmp, dst, strerror(errno));
+        return -1;
+    }
+    if (write_sha256_sidecar(dst, sha) != 0) {
+        snprintf(err, err_sz, "write %s.sha256 failed", dst);
+        return -1;
+    }
+    if (out_sha) memcpy(out_sha, sha, 32);
+    return 0;
+}
+
+static int b64_val(unsigned char c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static int decode_b64_to_buf(const char *in, uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    uint32_t acc = 0;
+    int bits = 0;
+    int pad = 0;
+    size_t n = 0;
+
+    for (const unsigned char *p = (const unsigned char *)in; *p; p++) {
+        if (isspace(*p)) continue;
+        if (*p == '=') {
+            pad++;
+            continue;
+        }
+        if (pad > 0) return -1;
+        int v = b64_val(*p);
+        if (v < 0) return -1;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (n >= out_cap) return -1;
+            out[n++] = (uint8_t)((acc >> bits) & 0xFFU);
+        }
+    }
+    if (pad > 2) return -1;
+    *out_len = n;
+    return 0;
+}
+
+static int cmd_stage_b64(int argc, char **argv)
+{
+    ensure_dirs();
+    if (argc < 3) {
+        fprintf(stderr, "Usage: %s stage-b64 <--begin b64|--append b64|--commit|--abort>\n", argv[0]);
+        return 1;
+    }
+
+    if (strcmp(argv[2], "--abort") == 0) {
+        unlink(PABL_STAGE_TMP_PATH);
+        unlink(PABL_STAGE_IMG_PATH);
+        printf("OK aborted\n");
+        return 0;
+    }
+
+    if (strcmp(argv[2], "--commit") == 0) {
+        int fd = open(PABL_STAGE_TMP_PATH, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            fprintf(stderr, "stage-b64 commit: open failed: %s\n", strerror(errno));
+            return 1;
+        }
+        uint64_t sz = 0;
+        uint8_t sha[32];
+        if (get_fd_byte_size(fd, &sz) != 0 || sz == 0 || sz > PABL_BOOT_META_OFFSET ||
+            pabl_sha256_fd(fd, 0, sz, sha) != 0) {
+            close(fd);
+            fprintf(stderr, "stage-b64 commit: invalid staged file\n");
+            return 1;
+        }
+        (void)fsync(fd);
+        close(fd);
+        if (rename(PABL_STAGE_TMP_PATH, PABL_STAGE_IMG_PATH) != 0) {
+            fprintf(stderr, "stage-b64 commit: rename failed: %s\n", strerror(errno));
+            return 1;
+        }
+        char hex[65];
+        pabl_sha256_hex(sha, hex);
+        printf("OK size=%llu sha256=%s\n", (unsigned long long)sz, hex);
+        return 0;
+    }
+
+    int is_begin = (strcmp(argv[2], "--begin") == 0);
+    int is_append = (strcmp(argv[2], "--append") == 0);
+    if ((!is_begin && !is_append) || argc < 4) {
+        fprintf(stderr, "Usage: %s stage-b64 <--begin b64|--append b64|--commit|--abort>\n", argv[0]);
+        return 1;
+    }
+
+    size_t in_len = strlen(argv[3]);
+    size_t max_dec = (in_len / 4U + 1U) * 3U + 4U;
+    uint8_t *dec = malloc(max_dec);
+    if (!dec) {
+        fprintf(stderr, "stage-b64: oom\n");
+        return 1;
+    }
+    size_t dec_len = 0;
+    if (decode_b64_to_buf(argv[3], dec, max_dec, &dec_len) != 0) {
+        free(dec);
+        fprintf(stderr, "stage-b64: invalid base64 payload\n");
+        return 1;
+    }
+
+    int flags = O_WRONLY | O_CLOEXEC | (is_begin ? (O_CREAT | O_TRUNC) : O_APPEND);
+    int fd = open(PABL_STAGE_TMP_PATH, flags, 0600);
+    if (fd < 0) {
+        free(dec);
+        fprintf(stderr, "stage-b64: open %s failed: %s\n", PABL_STAGE_TMP_PATH, strerror(errno));
+        return 1;
+    }
+
+    uint64_t cur_sz = 0;
+    if (!is_begin && get_fd_byte_size(fd, &cur_sz) != 0) {
+        close(fd);
+        free(dec);
+        fprintf(stderr, "stage-b64: stat failed\n");
+        return 1;
+    }
+    if (cur_sz + dec_len > PABL_BOOT_META_OFFSET) {
+        close(fd);
+        free(dec);
+        unlink(PABL_STAGE_TMP_PATH);
+        fprintf(stderr, "stage-b64: staged size exceeds 0x%llx limit\n",
+                (unsigned long long)PABL_BOOT_META_OFFSET);
+        return 1;
+    }
+
+    size_t done = 0;
+    while (done < dec_len) {
+        ssize_t n = write(fd, dec + done, dec_len - done);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            close(fd);
+            free(dec);
+            fprintf(stderr, "stage-b64: write failed: %s\n", strerror(errno));
+            return 1;
+        }
+        done += (size_t)n;
+    }
+    close(fd);
+    free(dec);
+    printf("OK total=%llu\n", (unsigned long long)(cur_sz + dec_len));
+    return 0;
+}
+
+static int cmd_flash_pabl(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr,
+                "Usage: %s flash-pabl <img_path> [--sha256 <64hex>] [--slot auto|a|b|ab] "
+                "[--boot-a <path>] [--boot-b <path>] [--pinned-dir <dir>]\n",
+                argv[0]);
+        return 1;
+    }
+
+    const char *img_path = argv[2];
+    const char *req_sha_hex = NULL;
+    const char *slot_mode = "auto";
+    const char *boot_a_ovr = NULL;
+    const char *boot_b_ovr = NULL;
+    const char *pinned_dir_ovr = NULL;
+
+    for (int i = 3; i < argc; i++) {
+        if (strcmp(argv[i], "--sha256") == 0 && i + 1 < argc) {
+            req_sha_hex = argv[++i];
+        } else if (strcmp(argv[i], "--slot") == 0 && i + 1 < argc) {
+            slot_mode = argv[++i];
+        } else if (strcmp(argv[i], "--boot-a") == 0 && i + 1 < argc) {
+            boot_a_ovr = argv[++i];
+        } else if (strcmp(argv[i], "--boot-b") == 0 && i + 1 < argc) {
+            boot_b_ovr = argv[++i];
+        } else if (strcmp(argv[i], "--pinned-dir") == 0 && i + 1 < argc) {
+            pinned_dir_ovr = argv[++i];
+        } else {
+            fprintf(stderr, "flash-pabl: unknown option %s\n", argv[i]);
+            return 1;
+        }
+    }
+
+    uint8_t exp_sha[32];
+    if (req_sha_hex) {
+        if (parse_hex_sha256(req_sha_hex, exp_sha) != 0) {
+            fprintf(stderr, "flash-pabl: invalid --sha256 (expected 64 hex chars)\n");
+            return 1;
+        }
+    }
+
+    int sfd = open(img_path, O_RDONLY | O_CLOEXEC);
+    if (sfd < 0) {
+        fprintf(stderr, "flash-pabl: open %s failed: %s\n", img_path, strerror(errno));
+        return 1;
+    }
+    uint64_t img_sz = 0;
+    if (get_fd_byte_size(sfd, &img_sz) != 0 || img_sz < PABL_BOOT_PAGE_SIZE ||
+        img_sz > 16ULL * 1024ULL * 1024ULL) {
+        close(sfd);
+        fprintf(stderr, "flash-pabl: invalid image size %llu B\n", (unsigned long long)img_sz);
+        return 1;
+    }
+
+    uint8_t *img_buf = malloc((size_t)img_sz);
+    if (!img_buf) {
+        close(sfd);
+        fprintf(stderr, "flash-pabl: oom allocating %llu B\n", (unsigned long long)img_sz);
+        return 1;
+    }
+    size_t done = 0;
+    while (done < (size_t)img_sz) {
+        ssize_t n = read(sfd, img_buf + done, (size_t)img_sz - done);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            free(img_buf);
+            close(sfd);
+            fprintf(stderr, "flash-pabl: failed reading %s\n", img_path);
+            return 1;
+        }
+        done += (size_t)n;
+    }
+    close(sfd);
+
+    uint8_t file_sha[32];
+    pabl_sha256_ctx_t ctx;
+    pabl_sha256_init(&ctx);
+    pabl_sha256_update(&ctx, img_buf, (size_t)img_sz);
+    pabl_sha256_final(&ctx, file_sha);
+    char file_sha_hex[65];
+    pabl_sha256_hex(file_sha, file_sha_hex);
+
+    if (req_sha_hex && memcmp(file_sha, exp_sha, 32) != 0) {
+        free(img_buf);
+        fprintf(stderr, "flash-pabl: SHA-256 mismatch! got=%s exp=%s\n",
+                file_sha_hex, req_sha_hex);
+        return 1;
+    }
+
+    char err[256] = {0};
+    uint64_t pure_end = 0;
+    uint32_t hdr_ver = 0;
+    if (pabl_validate_front_pabl_buf(img_buf, (size_t)img_sz, &pure_end, &hdr_ver, err, sizeof(err)) != 0) {
+        free(img_buf);
+        fprintf(stderr, "flash-pabl: image validation failed: %s\n", err);
+        return 1;
+    }
+
+    int active_slot = detect_active_slot();
+    int want_a = 0, want_b = 0;
+    if (strcmp(slot_mode, "auto") == 0) {
+        want_a = probe_slot_has_pabl(boot_a_ovr, "_a", NULL, NULL);
+        want_b = probe_slot_has_pabl(boot_b_ovr, "_b", NULL, NULL);
+        if (!want_a && !want_b) {
+            free(img_buf);
+            fprintf(stderr, "flash-pabl: neither boot_a nor boot_b currently hosts PABL-FB\n");
+            return 1;
+        }
+    } else if (strcmp(slot_mode, "a") == 0) {
+        want_a = 1;
+    } else if (strcmp(slot_mode, "b") == 0) {
+        want_b = 1;
+    } else if (strcmp(slot_mode, "ab") == 0) {
+        want_a = 1;
+        want_b = 1;
+    } else {
+        free(img_buf);
+        fprintf(stderr, "flash-pabl: invalid --slot %s (expected auto|a|b|ab)\n", slot_mode);
+        return 1;
+    }
+
+    /* Order inactive slot first, active slot second. */
+    int order[2];
+    size_t order_cnt = 0;
+    if (active_slot == 0) {
+        if (want_b) order[order_cnt++] = 1;
+        if (want_a) order[order_cnt++] = 0;
+    } else {
+        if (want_a) order[order_cnt++] = 0;
+        if (want_b) order[order_cnt++] = 1;
+    }
+
+    int flashed_active = 0;
+    for (size_t i = 0; i < order_cnt; i++) {
+        int s = order[i];
+        const char *sfx = slot_suffix(s);
+        const char *ovr = (s == 0) ? boot_a_ovr : boot_b_ovr;
+        char part_path[PATH_MAX];
+        if (ovr && ovr[0]) {
+            snprintf(part_path, sizeof(part_path), "%s", ovr);
+        } else {
+            char pname[32];
+            snprintf(pname, sizeof(pname), "boot%s", sfx);
+            if (resolve_real_part_dev(pname, part_path, sizeof(part_path)) != 0) {
+                free(img_buf);
+                fprintf(stderr, "flash-pabl: cannot resolve %s\n", pname);
+                return 1;
+            }
+        }
+
+        struct stat st;
+        int is_blk = (stat(part_path, &st) == 0 && S_ISBLK(st.st_mode));
+        int had_fro = 0, old_fro = 0, old_blkro = 0;
+        if (is_blk) {
+            prepare_block_rw(part_path, &had_fro, &old_fro, &old_blkro);
+        }
+
+        int bfd = open(part_path, O_RDWR | O_CLOEXEC);
+        if (bfd < 0) {
+            if (is_blk) restore_block_ro(part_path, had_fro, old_fro, old_blkro);
+            free(img_buf);
+            fprintf(stderr, "flash-pabl: open %s R/W failed: %s\n", part_path, strerror(errno));
+            return 1;
+        }
+
+        int preserved = 0;
+        uint64_t trailing_sz = 0;
+        int frc = pabl_flash_front_pabl_fd(bfd, img_buf, (size_t)img_sz, pure_end,
+                                           &preserved, &trailing_sz, err, sizeof(err));
+        close(bfd);
+        if (is_blk) {
+            restore_block_ro(part_path, had_fro, old_fro, old_blkro);
+        }
+        if (frc != 0) {
+            free(img_buf);
+            fprintf(stderr, "flash-pabl: failed on boot%s (%s): %s\n", sfx, part_path, err);
+            return 1;
+        }
+
+        if (s == active_slot) flashed_active = 1;
+        printf("Flashed PABL-FB to boot%s (%llu B, trailing=%s",
+               sfx, (unsigned long long)pure_end,
+               preserved ? "preserved" : "none");
+        if (preserved) {
+            printf(" %llu B", (unsigned long long)trailing_sz);
+        }
+        printf(")\n");
+        log_msg("INFO", "Flashed PABL-FB to boot%s (%s, %llu B, trailing_preserved=%d, sha256=%s)",
+                sfx, part_path, (unsigned long long)pure_end, preserved, file_sha_hex);
+    }
+
+    uint8_t pinned_sha[32];
+    if (update_pinned_pabl_fb(pinned_dir_ovr, img_buf, (size_t)pure_end,
+                              pinned_sha, err, sizeof(err)) != 0) {
+        free(img_buf);
+        fprintf(stderr, "flash-pabl: warning: slots flashed but pinned update failed: %s\n", err);
+        return 1;
+    }
+    char pinned_hex[65];
+    pabl_sha256_hex(pinned_sha, pinned_hex);
+    printf("Updated pinned/pabl_fb.img (%llu B, sha256=%s)\n",
+           (unsigned long long)pure_end, pinned_hex);
+    log_msg("INFO", "Updated pinned/pabl_fb.img (%llu B, sha256=%s)",
+            (unsigned long long)pure_end, pinned_hex);
+
+    if (!pinned_dir_ovr && !boot_a_ovr && !boot_b_ovr && flashed_active) {
+        unlink(PABL_SRC_BOOT_META_PATH);
+    }
+
+    free(img_buf);
+    return 0;
+}
+
 static int cmd_update_hint_get(int argc, char **argv)
 {
     int json_out = 0;
@@ -2870,6 +3355,12 @@ static int cmd_update_hint_get(int argc, char **argv)
                          hint.latest_pabl_ver_code > run_pabl_code &&
                          hint.dismissed_ver_code < hint.latest_pabl_ver_code);
 
+    int slot = detect_active_slot();
+    int boot_a_pabl = probe_slot_has_pabl(NULL, "_a", NULL, NULL);
+    int boot_b_pabl = probe_slot_has_pabl(NULL, "_b", NULL, NULL);
+    char pinned_pabl_hex[65];
+    (void)read_pinned_pabl_hex(pinned_pabl_hex);
+
     if (json_out) {
         printf("{");
         printf("\"io_ok\":%s,", (io_rc == 0) ? "true" : "false");
@@ -2878,6 +3369,10 @@ static int cmd_update_hint_get(int argc, char **argv)
         printf("\"update_active\":%s,", update_active ? "true" : "false");
         printf("\"error\":"); print_json_escaped(err); printf(",");
         printf("\"manifest_url\":"); print_json_escaped(g_cfg.update_manifest_url); printf(",");
+        printf("\"active_slot\":"); print_json_escaped((slot >= 0) ? slot_suffix(slot) : "unknown"); printf(",");
+        printf("\"boot_a_has_pabl\":%s,", boot_a_pabl ? "true" : "false");
+        printf("\"boot_b_has_pabl\":%s,", boot_b_pabl ? "true" : "false");
+        printf("\"pinned_pabl_sha256\":"); print_json_escaped(pinned_pabl_hex); printf(",");
         printf("\"running_pabl_code\":%u,", run_pabl_code);
         printf("\"running_pabl_name\":"); print_json_escaped(run_pabl_name); printf(",");
         printf("\"module_version\":"); print_json_escaped(mod_ver); printf(",");
@@ -3216,6 +3711,19 @@ static int cmd_status(void)
     detect_running_pabl_version(&run_pabl_code, run_pabl_name, sizeof(run_pabl_name));
     printf("Running PABL-FB   : %s (#%u)\n", run_pabl_name, run_pabl_code);
 
+    {
+        char pinned_pabl_hex[65];
+        int boot_a_pabl = probe_slot_has_pabl(NULL, "_a", NULL, NULL);
+        int boot_b_pabl = probe_slot_has_pabl(NULL, "_b", NULL, NULL);
+        printf("PABL-FB Slots     : boot_a=%s | boot_b=%s\n",
+               boot_a_pabl ? "YES" : "NO", boot_b_pabl ? "YES" : "NO");
+        if (read_pinned_pabl_hex(pinned_pabl_hex) == 0) {
+            printf("Pinned PABL-FB    : OK (sha256=%.16s...)\n", pinned_pabl_hex);
+        } else {
+            printf("Pinned PABL-FB    : NOT SET (using active slot on OTA unless flashed)\n");
+        }
+    }
+
     pabl_update_hint_t hint;
     int hint_state = PABL_HINT_STATE_EMPTY;
     char hint_err[128] = {0};
@@ -3287,7 +3795,8 @@ int main(int argc, char **argv)
         fprintf(stderr,
                 "Usage: %s <daemon|status|capture-pinned [--force]|update-prop|clear-error|"
                 "verify-boot <path>|init-baseline ...|update-hint-get|update-hint-set|"
-                "update-hint-dismiss|update-hint-clear|config-set-url <url>>\n",
+                "update-hint-dismiss|update-hint-clear|config-set-url <url>|"
+                "stage-b64 ...|flash-pabl <img_path>>\n",
                 argv[0]);
         return 1;
     }
@@ -3315,6 +3824,8 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "update-hint-dismiss") == 0) return cmd_update_hint_dismiss(argc, argv);
     if (strcmp(argv[1], "update-hint-clear") == 0) return cmd_update_hint_clear(argc, argv);
     if (strcmp(argv[1], "config-set-url") == 0 && argc >= 3) return cmd_config_set_url(argv[2]);
+    if (strcmp(argv[1], "stage-b64") == 0) return cmd_stage_b64(argc, argv);
+    if (strcmp(argv[1], "flash-pabl") == 0) return cmd_flash_pabl(argc, argv);
     fprintf(stderr, "Unknown subcommand: %s\n", argv[1]);
     return 1;
 }

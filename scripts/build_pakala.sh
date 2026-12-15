@@ -342,5 +342,26 @@ if [ "${BUILD_RM10:-0}" -eq 1 ]; then
     cp -f Build/PakalaPkg/nubia-rm10.img "${OUT_DIR}/uefi_rm10_repro_v3.img"
 fi
 
+if [ "${BUILD_MODULE:-1}" -eq 1 ]; then
+    echo "[7/7] Building Android OTA Bridge module (if NDK available)..."
+    if [ -n "${NDK_BIN:-}" ] || \
+       [ -d "/home/user/ndk/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin" ] || \
+       [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] || \
+       [ -n "${ANDROID_NDK_HOME:-}" ] || \
+       [ -d "/usr/local/lib/android/sdk/ndk" ]; then
+        bash "${REPO_WIN}/android_ota/build_module.sh"
+        cp -f "${REPO_WIN}/android_ota/output/pabl_ota_bridge.zip" "${OUT_DIR}/pabl_ota_bridge.zip"
+    else
+        echo "WARN: Android NDK not found; skipping android_ota/build_module.sh." >&2
+    fi
+fi
+
+if [ "${GENERATE_UPDATE_JSON:-1}" -eq 1 ]; then
+    echo "[8/8] Generating output/update.json..."
+    python3 "${REPO_WIN}/scripts/generate_update_json.py" \
+        --pabl-img "${OUT_DIR}/uefi_tb522_nosb_v4.img" \
+        --out "${OUT_DIR}/update.json"
+fi
+
 echo "=== BUILD COMPLETE ==="
 ls -lh "${OUT_DIR}"

@@ -3,14 +3,61 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-NDK_BIN="/home/user/ndk/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin"
-CC="${NDK_BIN}/aarch64-linux-android35-clang"
-CXX="${NDK_BIN}/aarch64-linux-android35-clang++"
 
-if [[ ! -x "$CC" || ! -x "$CXX" ]]; then
-    echo "ERROR: Android NDK r29 compiler not found at $NDK_BIN" >&2
+discover_ndk_bin() {
+    local candidates=()
+    if [[ -n "${NDK_BIN:-}" ]]; then
+        candidates+=("$NDK_BIN")
+    fi
+    if [[ -d "/home/user/ndk/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin" ]]; then
+        candidates+=("/home/user/ndk/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin")
+    fi
+    if [[ -n "${ANDROID_NDK_LATEST_HOME:-}" ]]; then
+        candidates+=("${ANDROID_NDK_LATEST_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin")
+    fi
+    if [[ -n "${ANDROID_NDK_HOME:-}" ]]; then
+        candidates+=("${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin")
+    fi
+    if [[ -d "/usr/local/lib/android/sdk/ndk" ]]; then
+        while IFS= read -r d; do
+            candidates+=("${d}/toolchains/llvm/prebuilt/linux-x86_64/bin")
+        done < <(find /usr/local/lib/android/sdk/ndk -mindepth 1 -maxdepth 1 -type d | sort -rV)
+    fi
+    for c in "${candidates[@]}"; do
+        if [[ -d "$c" ]]; then
+            echo "$c"
+            return 0
+        fi
+    done
+    return 1
+}
+
+NDK_BIN="$(discover_ndk_bin || true)"
+if [[ -z "$NDK_BIN" || ! -d "$NDK_BIN" ]]; then
+    echo "ERROR: Android NDK LLVM bin directory not found (checked NDK_BIN, /home/user/ndk/android-ndk-r29, ANDROID_NDK_*)" >&2
     exit 1
 fi
+
+CC=""
+CXX=""
+if [[ -x "${NDK_BIN}/aarch64-linux-android35-clang" && -x "${NDK_BIN}/aarch64-linux-android35-clang++" ]]; then
+    CC="${NDK_BIN}/aarch64-linux-android35-clang"
+    CXX="${NDK_BIN}/aarch64-linux-android35-clang++"
+else
+    for api in 36 35 34 33 32 31 30; do
+        if [[ -x "${NDK_BIN}/aarch64-linux-android${api}-clang" && -x "${NDK_BIN}/aarch64-linux-android${api}-clang++" ]]; then
+            CC="${NDK_BIN}/aarch64-linux-android${api}-clang"
+            CXX="${NDK_BIN}/aarch64-linux-android${api}-clang++"
+            break
+        fi
+    done
+fi
+
+if [[ -z "$CC" || -z "$CXX" ]]; then
+    echo "ERROR: AArch64 Android NDK clang compiler (>= API 30) not found in $NDK_BIN" >&2
+    exit 1
+fi
+echo "Using NDK compilers: $CC"
 
 BUILD_DIR="$SCRIPT_DIR/build"
 STAGE_DIR="$BUILD_DIR/module_stage"
@@ -65,6 +112,7 @@ echo "[3/5] Building pabl_otad (AArch64)..."
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
+    -lz \
     -o "$STAGE_DIR/bin/pabl_otad"
 
 echo "[4/5] Building and running host test binaries..."
@@ -72,17 +120,26 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/test_lossless_roundtrip.c" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
+    -lz \
     -o "$BUILD_DIR/test_lossless_roundtrip"
 clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/test_misc_hint.c" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     -o "$BUILD_DIR/test_misc_hint"
+clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+    "$SCRIPT_DIR/src/test_flash_pabl.c" \
+    "$SCRIPT_DIR/src/trailing_boot_host.c" \
+    "$SCRIPT_DIR/src/crypto_util.c" \
+    -lz \
+    -o "$BUILD_DIR/test_flash_pabl"
 "$BUILD_DIR/test_misc_hint"
+"$BUILD_DIR/test_flash_pabl"
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."
-llvm-readelf -n "$STAGE_DIR/system/bin/update_engine" "$STAGE_DIR/system/lib64/libpabl_ue_hook.so" "$STAGE_DIR/bin/pabl_otad" | grep -E "File:|BTI|PAC" || true
-llvm-readelf -Ws "$STAGE_DIR/system/lib64/libpabl_ue_hook.so" | grep "_ZN4aidl7android8hardware4boot13BpBootControl17setActiveBootSlotEi"
+READELF_BIN="$(command -v llvm-readelf || echo "${NDK_BIN}/llvm-readelf")"
+"$READELF_BIN" -n "$STAGE_DIR/system/bin/update_engine" "$STAGE_DIR/system/lib64/libpabl_ue_hook.so" "$STAGE_DIR/bin/pabl_otad" | grep -E "File:|BTI|PAC" || true
+"$READELF_BIN" -Ws "$STAGE_DIR/system/lib64/libpabl_ue_hook.so" | grep "_ZN4aidl7android8hardware4boot13BpBootControl17setActiveBootSlotEi"
 
 chmod 0755 "$STAGE_DIR/bin/pabl_otad" "$STAGE_DIR/system/bin/update_engine" "$STAGE_DIR/webroot" \
     "$STAGE_DIR/post-fs-data.sh" "$STAGE_DIR/service.sh" "$STAGE_DIR/customize.sh" "$STAGE_DIR/uninstall.sh"

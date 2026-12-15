@@ -41,6 +41,8 @@ extern "C" {
 #define PABL_PINNED_DIR             "/data/adb/pabl_ota/pinned"
 #define PABL_STOCK_DIR              "/data/adb/pabl_ota/stock"
 #define PABL_WORK_DIR               "/data/adb/pabl_ota/work"
+#define PABL_STAGE_TMP_PATH         "/data/adb/pabl_ota/work/pabl_stage.img.tmp"
+#define PABL_STAGE_IMG_PATH         "/data/adb/pabl_ota/work/pabl_stage.img"
 #define PABL_LOGS_DIR               "/data/adb/pabl_ota/logs"
 #define PABL_LOG_FILE               "/data/adb/pabl_ota/logs/otad.log"
 #define PABL_KSUD_LOG_FILE          "/data/adb/pabl_ota/logs/ksud_patch.log"
@@ -168,6 +170,13 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
                                      const uint8_t *expected_pk_sha256,
                                      uint8_t out_reconstructed_sha256[32],
                                      char *err, size_t err_sz);
+int pabl_validate_front_pabl_buf(const uint8_t *buf, size_t size, uint64_t *out_pure_end,
+                                 uint32_t *out_hdr_ver, char *err, size_t err_sz);
+int pabl_slot_hosts_pabl_fb_fd(int fd, uint64_t *out_front_end, int *out_had_trailing,
+                               pabl_trailing_boot_meta_t *out_meta, char *err, size_t err_sz);
+int pabl_flash_front_pabl_fd(int fd, const uint8_t *img_buf, size_t img_size, uint64_t pure_end,
+                             int *out_trailing_preserved, uint64_t *out_trailing_size,
+                             char *err, size_t err_sz);
 
 /* misc_hint.c */
 int pabl_validate_ver_name(const char *s, int allow_empty);

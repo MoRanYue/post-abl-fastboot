@@ -117,6 +117,8 @@ jobs:
       - name: Clean build TB522 PakalaPkg V4 image
         env:
           CLEAN_BUILD: "1"
+          BUILD_MODULE: "0"
+          GENERATE_UPDATE_JSON: "0"
         run: bash scripts/build_pakala.sh
 
       - name: Verify rebuilt images
@@ -154,9 +156,38 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  build-module:
+    name: Build Android OTA Bridge Module
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install host test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm zlib1g-dev python3
+
+      - name: Build module & run host tests
+        run: bash android_ota/build_module.sh
+
+      - name: Upload Android OTA Bridge module ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: tb522-ota-module-${{ github.sha }}
+          path: android_ota/output/pabl_ota_bridge.zip
+          retention-days: 30
+          if-no-files-found: error
+
   draft-release:
     name: Tag & Publish Draft Release
-    needs: build
+    needs: [build, build-module]
     if: inputs.create_draft_release == true
     runs-on: ubuntu-24.04
     permissions:
@@ -172,6 +203,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: tb522-uefi-v4-${{ github.sha }}
+          path: release_artifacts
+
+      - name: Download Android OTA module artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: tb522-ota-module-${{ github.sha }}
           path: release_artifacts
 
       - name: Create and push Git tag
@@ -220,7 +257,15 @@ jobs:
           set -euo pipefail
           # shellcheck disable=SC1091
           source release_artifacts/BUILD_META.env
-          rm -f release_artifacts/BUILD_META.env
+          rm -f release_artifacts/BUILD_META.env release_artifacts/SHA256SUMS.txt
+          python3 scripts/generate_update_json.py \
+            --pabl-img "release_artifacts/${IMG_NAME}" \
+            --pabl-img-name "${IMG_NAME}" \
+            --module-zip-name "pabl_ota_bridge.zip" \
+            --tag "${TAG}" \
+            --out "release_artifacts/update.json"
+          (cd release_artifacts && sha256sum * > ../SHA256SUMS.txt)
+          mv -f SHA256SUMS.txt release_artifacts/SHA256SUMS.txt
           COMMIT_SUBJECT="$(git log -1 --format='%s' "${GITHUB_SHA}")"
           {
             echo "## Automated CI Build (${TAG})"
