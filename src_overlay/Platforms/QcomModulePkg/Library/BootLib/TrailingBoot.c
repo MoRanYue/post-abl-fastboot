@@ -1652,12 +1652,6 @@ ValidateAndPlanFrontPablImage (
     return Status;
   }
 
-  if (IsUefiBootShimImage (Data, ImageSize, PurePayloadEnd, HeaderVersion)) {
-    SetErrMsg (ErrMsg, ErrMsgSize,
-               "UEFI/PABL-FB image detected; use 'flash pabl_fb'");
-    return EFI_UNSUPPORTED;
-  }
-
   if (PurePayloadEnd > PABL_BOOT_META_OFFSET) {
     SetErrMsg (ErrMsg, ErrMsgSize,
                "PABL-FB payload 0x%lx exceeds front slot 0x%lx",

@@ -6362,12 +6362,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     81U
-+#define PABL_FB_VERSION_CODE_STR "81"
++#define PABL_FB_VERSION_CODE     82U
++#define PABL_FB_VERSION_CODE_STR "82"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "282dfa4"
++#define PABL_FB_GIT_SHA1         "68b13f5"
 +#define PABL_FB_BUILD_DATE       "2026-12-16"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#81, 282dfa4, 2026-12-16)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#82, 68b13f5, 2026-12-16)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -10244,7 +10244,7 @@
  
 --- a/QcomModulePkg/Library/BootLib/TrailingBoot.c
 +++ b/QcomModulePkg/Library/BootLib/TrailingBoot.c
-@@ -0,0 +1,1857 @@
+@@ -0,0 +1,1851 @@
 +/*
 + * Copyright (c) 2026, Project Mu / Pakala Post-ABL Fastboot contributors.
 + * SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -11897,12 +11897,6 @@
 +                                         &HeaderVersion, ErrMsg, ErrMsgSize);
 +  if (EFI_ERROR (Status)) {
 +    return Status;
-+  }
-+
-+  if (IsUefiBootShimImage (Data, ImageSize, PurePayloadEnd, HeaderVersion)) {
-+    SetErrMsg (ErrMsg, ErrMsgSize,
-+               "UEFI/PABL-FB image detected; use 'flash pabl_fb'");
-+    return EFI_UNSUPPORTED;
 +  }
 +
 +  if (PurePayloadEnd > PABL_BOOT_META_OFFSET) {
