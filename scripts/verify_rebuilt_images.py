@@ -596,7 +596,13 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately\x00",
             b"Battery Voltage - unavailable\x00",
             b"Warning: unable to read charger flash status (%r), bypassing check\n",
+            b"GSerialno - %a\x00",
             b"PSerialno - %a\x00",
+            b"Trailing Boot - present (%a), OEM Key: match (%a)\x00",
+            b"Trailing Boot - present (%a), OEM Key: mismatch (%a)\x00",
+            b"Trailing Boot - present (%a), OEM Key: no-avb (%a)\x00",
+            b"Trailing Boot - absent, OEM Key: ready (%a)\x00",
+            b"Trailing Boot - corrupt, OEM Key: ready (%a)\x00",
             b"PABL-FB Version - %a\x00",
             b"\nPost-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\nVolume up/down to browse menu, Power to select\n\n",
             b"Gemini\x00",
@@ -621,6 +627,8 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         for old_prompt in [
             b"Press Volume Up or Down button to change selection",
             b"Press Power button to select",
+            b"Baseband Version - %a\x00",
+            b"Serial Number - %a\x00",
         ]:
             assert old_prompt not in ll_pe, (
                 f"{img_path.name}: LinuxLoader still contains legacy prompt string {old_prompt!r}"

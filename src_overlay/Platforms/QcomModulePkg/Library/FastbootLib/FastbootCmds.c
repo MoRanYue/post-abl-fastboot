@@ -2473,6 +2473,9 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       FastbootInfo (FlashResultStr);
       WaitForTransferComplete ();
     }
+    if (StrnCmp (PartitionName, L"vbmeta", 6) == 0) {
+      RefreshTrailingBootVars ();
+    }
     FastbootOkay ("");
   } else if (!StrCmp (PartitionName, L"misc")) {
     Status = FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
@@ -2485,8 +2488,11 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       FastbootOkay ("");
     }
   } else {
-    FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
-                          TRUE, TRUE);
+    Status = FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
+                                   TRUE, TRUE);
+    if (!EFI_ERROR (Status) && (StrnCmp (PartitionName, L"vbmeta", 6) == 0)) {
+      RefreshTrailingBootVars ();
+    }
   }
 
 out:
@@ -2702,6 +2708,9 @@ CmdErase (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
       RefreshPostAblMiscVars ();
       FastbootInfo ("misc cleared; Post-ABL persistent config reset and reloaded");
       WaitForTransferComplete ();
+    } else if ((StrnCmp (PartitionName, L"vbmeta", 6) == 0) ||
+               (StrnCmp (PartitionName, L"boot", 4) == 0)) {
+      RefreshTrailingBootVars ();
     }
     FastbootOkay ("");
   }
@@ -2809,6 +2818,7 @@ CmdSetActive (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   } while (!SlotVarUpdateComplete);
 
   UpdatePartitionAttributes (PARTITION_ALL);
+  RefreshTrailingBootVars ();
   FastbootOkay ("");
 }
 #endif
@@ -3039,25 +3049,25 @@ RefreshTrailingBootVars (VOID)
   if (EFI_ERROR (Status)) {
     AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
                  "unavailable");
-    return;
-  }
-
-  UnicodeStrToAsciiStrS (BootPartName, BootPartAscii, sizeof (BootPartAscii));
-  Status = ReadTrailingBootMeta (BootPartName, &Meta);
-  if (!EFI_ERROR (Status)) {
-    AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
-                 "present (slot=%a, %lu B, hv=%u, off=0x%lx)",
-                 BootPartAscii, Meta.PayloadSize, Meta.HeaderVersion,
-                 Meta.PayloadOffset);
-  } else if (Status == EFI_NOT_FOUND) {
-    AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
-                 "absent (slot=%a)", BootPartAscii);
   } else {
-    AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
-                 "corrupt (slot=%a)", BootPartAscii);
+    UnicodeStrToAsciiStrS (BootPartName, BootPartAscii, sizeof (BootPartAscii));
+    Status = ReadTrailingBootMeta (BootPartName, &Meta);
+    if (!EFI_ERROR (Status)) {
+      AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
+                   "present (slot=%a, %lu B, hv=%u, off=0x%lx)",
+                   BootPartAscii, Meta.PayloadSize, Meta.HeaderVersion,
+                   Meta.PayloadOffset);
+    } else if (Status == EFI_NOT_FOUND) {
+      AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
+                   "absent (slot=%a)", BootPartAscii);
+    } else {
+      AsciiSPrint (TrailingBootVarStr, sizeof (TrailingBootVarStr),
+                   "corrupt (slot=%a)", BootPartAscii);
+    }
   }
 
   RefreshOemRotVars ();
+  RefreshFastbootTrailingBootInfo ();
 }
 
 STATIC VOID

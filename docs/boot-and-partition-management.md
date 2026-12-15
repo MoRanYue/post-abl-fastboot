@@ -95,7 +95,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 
 - VerifiedBoot 与 `devinfo` 只读回退：在 `LinuxLoaderLib.c` 与 `DeviceInfo.c` 中恢复对 `QCOM_VERIFIEDBOOT_PROTOCOL` 的 `VBIsDeviceSecure` 与 `VBRwDeviceState (READ_CONFIG)` 调用；当协议调用失败或 magic 校验不匹配时，只读回退解析 GPT `devinfo` 分区（初始化阶段严格只读，绝不触发 `WRITE_CONFIG`）。
 - USB Gadget 描述符：`UsbDescriptors.c` 已切换至联想原厂 / 标准 Android Fastboot USB VID/PID `0x18D1:0xD00D`（厂商 / 产品 / 接口字符串为 `Google` / `Android` / `fastboot`），在 Windows 设备管理器中枚举为标准 `Android Bootloader Interface`。
-- 联想 `oemowninfo` 动态读取、Fastboot 暴露与内核参数对齐：`Board.h` / `Board.c`、`FastbootCmds.c`、`FastbootMenu.c` 与 `UpdateCmdLine.c` 支持从 GPT `oemowninfo` 分区只读解析联想扩展信息，保留原始大写 GSN 作为 `serialno` 与 USB `iSerialNumber`，在 Fastboot 中暴露 `getvar gserialno` / `pserialno` / `build.display.id` / `modelname` / `oemowninfo-region`、Fastboot UI 的 `PSerialno -` 与 `Oemowninfo Region Info -` 显示行以及只读命令 `fastboot oem oemowninfo-get <field>`（支持全部 13 个原厂字段；当 `oemowninfo` 不可用时自动回退至备用序列号逻辑）。在引导 Android 内核时，`UpdateCmdLine.c` 按原厂 ABL 顺序与格式额外注入 `androidboot.lenovo.psn=`、`androidboot.lenovo.gsn=`、`androidboot.lenovo.wifiaddr=`（`+0x0126` 处 6 字节正序格式化为 `xx:xx:xx:xx:xx:xx`）、`androidboot.lenovo.btaddr=`（`+0x0105` 处 6 字节逆序格式化为 `xx:xx:xx:xx:xx:xx`）与 `androidboot.countrycode=`（`+0x00E4`），在 BootImg v4+ 下写入 bootconfig 并在开启 StockABL 透传时自动去重合并。
+- 联想 `oemowninfo` 动态读取、Fastboot 暴露与内核参数对齐：`Board.h` / `Board.c`、`FastbootCmds.c`、`FastbootMenu.c` 与 `UpdateCmdLine.c` 支持从 GPT `oemowninfo` 分区只读解析联想扩展信息，保留原始大写 GSN 作为 `serialno` 与 USB `iSerialNumber`，在 Fastboot 中暴露 `getvar gserialno` / `pserialno` / `build.display.id` / `modelname` / `oemowninfo-region`、Fastboot UI 的 `GSerialno -` 与 `PSerialno -` 对齐显示行（并移除无蜂窝基带的 `Baseband Version -` 行以保持总行数不变）、`Oemowninfo Region Info -` 显示行以及只读命令 `fastboot oem oemowninfo-get <field>`（支持全部 13 个原厂字段；当 `oemowninfo` 不可用时自动回退至备用序列号逻辑）。在引导 Android 内核时，`UpdateCmdLine.c` 按原厂 ABL 顺序与格式额外注入 `androidboot.lenovo.psn=`、`androidboot.lenovo.gsn=`、`androidboot.lenovo.wifiaddr=`（`+0x0126` 处 6 字节正序格式化为 `xx:xx:xx:xx:xx:xx`）、`androidboot.lenovo.btaddr=`（`+0x0105` 处 6 字节逆序格式化为 `xx:xx:xx:xx:xx:xx`）与 `androidboot.countrycode=`（`+0x00E4`），在 BootImg v4+ 下写入 bootconfig 并在开启 StockABL 透传时自动去重合并。
 
 ## 扩展 `DeviceInfo` 布局、地区锁与 Fastboot 菜单地区显示
 
@@ -132,9 +132,16 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 - 若字段首字节为 `0x00`/`0xFF` 但后续包含非空白残余，或存在不可打印 ASCII 字符（`< 0x20` 或 `> 0x7E`），返回 `EFI_COMPROMISED_DATA`。
 - 成功读取有效 ASCII 字符串则返回 `EFI_SUCCESS`。
 
-### Fastboot 屏幕 `RPMB Region Info`、`Oemowninfo Region Info` 与 `Battery Voltage` 显示规则
+### Fastboot 屏幕 `Trailing Boot`、`RPMB Region Info`、`Oemowninfo Region Info` 与 `Battery Voltage` 显示规则
 
-`FastbootMenu.c` 在 `mFastbootCommonMsgInfo[]` 末尾追加了三条只读信息展示（格式 `<Key> - <value>`），前两项对应变量同步通过 Fastboot `getvar` 发布（命令详见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)）：
+`FastbootMenu.c` 在 `mFastbootCommonMsgInfo[]` 中移除了 Wi-Fi 版 TB522FU 无用的 `Baseband Version -` 行（并将 `Serial Number -` 更名为 `GSerialno -` 与下方的 `PSerialno -` 对齐），同时在 `Primary Boot OS -` 下方加入了 `Trailing Boot -` 状态行，保持总条目数（15 项）不变，不侵入屏幕底部 1/3 日志区：
+
+- `Trailing Boot - <status>`：结合 `ReadTrailingBootMeta()` 与 `InspectNoAvbOemRot()` 展示当前活动槽位尾随内核状态与 OEM 公钥匹配状态，并在执行 `flash` / `erase` / `set_active` / `misc` 变更后通过 `RefreshFastbootTrailingBootInfo()` 原地无闪烁刷新（同步刷新 `Current Slot -` 与 `Primary Boot OS -`）：
+  - 绿色（正常）：尾随内核存在且其 `AVB0` 公钥与 OEM 分区公钥匹配，显示 `Trailing Boot - present (<size>, v<hv>), OEM Key: match (<source>)`。
+  - 黄色告警（无尾随内核）：当前槽位无尾随内核（或槽位信息不可用）但 OEM 分区公钥已就绪，显示 `Trailing Boot - absent, OEM Key: ready (<source>)` 或 `Trailing Boot - unavailable, OEM Key: ready (<source>)`。
+  - 红色告警（公钥不匹配 / 缺失 / 回退 / 异常或元数据损坏）：包括 `mismatch`（尾随内核公钥与 OEM 公钥不一致）、`no-avb`（尾随内核未携带可用 `AVB0` 公钥）、`fallback`（未从 OEM `vbmeta*` 分区解析到公钥而退回 `boot-fallback` 或 `static-fallback`）、`error`（公钥检测失败）以及 `corrupt`（`0x7FF000` 尾随元数据块损坏）。
+
+`mFastbootCommonMsgInfo[]` 末尾的三条只读信息展示（格式 `<Key> - <value>`）中，前两项对应变量同步通过 Fastboot `getvar` 发布（命令详见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)）：
 
 - `RPMB Region Info - <value>`：调用 `ReadOemRegionString()`：
   - 返回 `EFI_NOT_FOUND`（RPMB 正常可用，但未检测到地区锁信息）：打印错误日志 `"No region lock info detected in RPMB, this is abnormal!"`，屏幕显示 `unknown`。

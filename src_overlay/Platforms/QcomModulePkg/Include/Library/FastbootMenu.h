@@ -63,6 +63,7 @@ typedef struct {
 
 VOID DisplayFastbootMenu (VOID);
 VOID RefreshFastbootDeviceInfo (VOID);
+VOID RefreshFastbootTrailingBootInfo (VOID);
 EFI_STATUS
 UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation);
 BOOLEAN IsBootToEspRequested (VOID);

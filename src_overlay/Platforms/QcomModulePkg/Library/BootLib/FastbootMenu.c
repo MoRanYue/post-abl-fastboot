@@ -78,6 +78,7 @@
 #include <Library/MenuKeysDetection.h>
 #include <Library/PartitionTableUpdate.h>
 #include <Library/PrintLib.h>
+#include <Library/TrailingBoot.h>
 #include <Library/LinuxLoaderLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
@@ -87,10 +88,18 @@
 #include <Protocol/EFIVerifiedBoot.h>
 #include <Uefi.h>
 
+#define FASTBOOT_CURRENT_SLOT_INDEX 9
+#define FASTBOOT_PRIMARY_BOOT_INDEX 10
+#define FASTBOOT_TRAILING_BOOT_INDEX 11
 #define FASTBOOT_BATTERY_INFO_INDEX 14
 #define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 
 STATIC OPTION_MENU_INFO gMenuInfo;
+STATIC CHAR8 mLastCurrentSlotRawMsg[MAX_MSG_SIZE];
+STATIC CHAR8 mLastPrimaryBootRawMsg[MAX_MSG_SIZE];
+STATIC CHAR8 mLastTrailingBootRawMsg[MAX_MSG_SIZE];
+STATIC UINT32 mLastTrailingBootFgColor = BGR_WHITE;
+STATIC BOOLEAN mTrailingBootRefreshInitialized;
 STATIC CHAR8 mLastBatteryRawMsg[MAX_MSG_SIZE];
 STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 STATIC UINT64 mLastBatteryRefreshMs;
@@ -211,14 +220,7 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      COMMON,
      0,
      NOACTION},
-    {{"Baseband Version - "},
-     COMMON_FACTOR,
-     BGR_WHITE,
-     BGR_BLACK,
-     COMMON,
-     0,
-     NOACTION},
-    {{"Serial Number - "},
+    {{"GSerialno - "},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -250,14 +252,21 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
-     COMMON,
+     ALIGN_LEFT,
      0,
      NOACTION},
     {{"Primary Boot OS - "},
      COMMON_FACTOR,
      BGR_CYAN,
      BGR_BLACK,
-     COMMON,
+     ALIGN_LEFT,
+     0,
+     NOACTION},
+    {{"Trailing Boot - "},
+     COMMON_FACTOR,
+     BGR_WHITE,
+     BGR_BLACK,
+     ALIGN_LEFT,
      0,
      NOACTION},
     {{"RPMB Region Info - "},
@@ -326,6 +335,153 @@ FormatFastbootBatteryInfo (OUT CHAR8 *Msg,
   }
 }
 
+STATIC VOID
+FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
+                                IN UINTN MsgSize,
+                                OUT UINT32 *FgColor)
+{
+  typedef enum {
+    TB_STATE_PRESENT = 0,
+    TB_STATE_ABSENT,
+    TB_STATE_CORRUPT,
+    TB_STATE_UNAVAILABLE
+  } TB_UI_STATE;
+
+  EFI_STATUS Status;
+  EFI_STATUS RotStatus;
+  CHAR16 BootPartName[MAX_GPT_NAME_SIZE];
+  PABL_TRAILING_BOOT_META Meta;
+  NO_AVB_OEM_ROT_INFO RotInfo;
+  TB_UI_STATE TbState = TB_STATE_UNAVAILABLE;
+  CHAR8 SizeStr[32] = "";
+  CONST CHAR8 *OemSrc = "unknown";
+  BOOLEAN OemKeyOk = FALSE;
+
+  ZeroMem (BootPartName, sizeof (BootPartName));
+  ZeroMem (&Meta, sizeof (Meta));
+  ZeroMem (&RotInfo, sizeof (RotInfo));
+
+  Status = ResolveBootPartitionForSlot (NULL, BootPartName,
+                                        ARRAY_SIZE (BootPartName));
+  if (!EFI_ERROR (Status)) {
+    Status = ReadTrailingBootMeta (BootPartName, &Meta);
+    if (!EFI_ERROR (Status)) {
+      TbState = TB_STATE_PRESENT;
+      if (Meta.PayloadSize >= (1024ULL * 1024ULL)) {
+        UINT64 MiB = Meta.PayloadSize / (1024ULL * 1024ULL);
+        UINT64 Tenths = ((Meta.PayloadSize % (1024ULL * 1024ULL)) * 10ULL) /
+                        (1024ULL * 1024ULL);
+        AsciiSPrint (SizeStr, sizeof (SizeStr), "%lu.%lu MiB, v%u",
+                     MiB, Tenths, Meta.HeaderVersion);
+      } else {
+        UINT64 KiB = (Meta.PayloadSize + 1023ULL) / 1024ULL;
+        AsciiSPrint (SizeStr, sizeof (SizeStr), "%lu KiB, v%u",
+                     KiB, Meta.HeaderVersion);
+      }
+    } else if (Status == EFI_NOT_FOUND) {
+      TbState = TB_STATE_ABSENT;
+    } else {
+      TbState = TB_STATE_CORRUPT;
+    }
+  } else {
+    TbState = TB_STATE_UNAVAILABLE;
+  }
+
+  RotStatus = InspectNoAvbOemRot (NULL, 0, &RotInfo);
+  if (RotInfo.SourceName[0] != '\0') {
+    OemSrc = RotInfo.SourceName;
+  }
+  OemKeyOk = (!EFI_ERROR (RotStatus) &&
+              RotInfo.HasPublicKey &&
+              RotInfo.FromOemPartition);
+
+  switch (TbState) {
+  case TB_STATE_PRESENT:
+    if (!OemKeyOk) {
+      if (EFI_ERROR (RotStatus) || !RotInfo.HasPublicKey) {
+        AsciiSPrint (Msg, MsgSize,
+                     "Trailing Boot - present (%a), OEM Key: error",
+                     SizeStr);
+      } else {
+        AsciiSPrint (Msg, MsgSize,
+                     "Trailing Boot - present (%a), OEM Key: fallback (%a)",
+                     SizeStr, OemSrc);
+      }
+      *FgColor = BGR_RED;
+    } else if (RotInfo.TrailingBootPkMatchesOem) {
+      AsciiSPrint (Msg, MsgSize,
+                   "Trailing Boot - present (%a), OEM Key: match (%a)",
+                   SizeStr, OemSrc);
+      *FgColor = BGR_GREEN;
+    } else if (RotInfo.HasTrailingBootAvb && (RotInfo.TrailingBootPkLen > 0)) {
+      AsciiSPrint (Msg, MsgSize,
+                   "Trailing Boot - present (%a), OEM Key: mismatch (%a)",
+                   SizeStr, OemSrc);
+      *FgColor = BGR_RED;
+    } else {
+      AsciiSPrint (Msg, MsgSize,
+                   "Trailing Boot - present (%a), OEM Key: no-avb (%a)",
+                   SizeStr, OemSrc);
+      *FgColor = BGR_RED;
+    }
+    break;
+  case TB_STATE_ABSENT:
+    if (!OemKeyOk) {
+      if (EFI_ERROR (RotStatus) || !RotInfo.HasPublicKey) {
+        AsciiSPrint (Msg, MsgSize,
+                     "Trailing Boot - absent, OEM Key: error");
+      } else {
+        AsciiSPrint (Msg, MsgSize,
+                     "Trailing Boot - absent, OEM Key: fallback (%a)",
+                     OemSrc);
+      }
+      *FgColor = BGR_RED;
+    } else {
+      AsciiSPrint (Msg, MsgSize,
+                   "Trailing Boot - absent, OEM Key: ready (%a)",
+                   OemSrc);
+      *FgColor = BGR_YELLOW;
+    }
+    break;
+  case TB_STATE_CORRUPT:
+    if (!OemKeyOk) {
+      if (EFI_ERROR (RotStatus) || !RotInfo.HasPublicKey) {
+        AsciiSPrint (Msg, MsgSize,
+                     "Trailing Boot - corrupt, OEM Key: error");
+      } else {
+        AsciiSPrint (Msg, MsgSize,
+                     "Trailing Boot - corrupt, OEM Key: fallback (%a)",
+                     OemSrc);
+      }
+    } else {
+      AsciiSPrint (Msg, MsgSize,
+                   "Trailing Boot - corrupt, OEM Key: ready (%a)",
+                   OemSrc);
+    }
+    *FgColor = BGR_RED;
+    break;
+  case TB_STATE_UNAVAILABLE:
+  default:
+    if (!OemKeyOk) {
+      if (EFI_ERROR (RotStatus) || !RotInfo.HasPublicKey) {
+        AsciiSPrint (Msg, MsgSize,
+                     "Trailing Boot - unavailable, OEM Key: error");
+      } else {
+        AsciiSPrint (Msg, MsgSize,
+                     "Trailing Boot - unavailable, OEM Key: fallback (%a)",
+                     OemSrc);
+      }
+      *FgColor = BGR_RED;
+    } else {
+      AsciiSPrint (Msg, MsgSize,
+                   "Trailing Boot - unavailable, OEM Key: ready (%a)",
+                   OemSrc);
+      *FgColor = BGR_YELLOW;
+    }
+    break;
+  }
+}
+
 EFI_STATUS
 UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
 {
@@ -382,8 +538,8 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   UINT32 i = 0;
   CHAR8 StrTemp[MAX_RSP_SIZE] = "";
   CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
+  CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
   CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
-  CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
   CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
 
   ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
@@ -437,20 +593,13 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
       }
       break;
     case 5:
-      ZeroMem (VersionTemp, sizeof (VersionTemp));
-      GetRadioVersion (VersionTemp, sizeof (VersionTemp));
-      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Baseband Version - %a", VersionTemp);
-      break;
-    case 6:
       ZeroMem (StrTemp, sizeof (StrTemp));
       BoardSerialNum (StrTemp, MAX_RSP_SIZE);
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Serial Number - %a", StrTemp);
+                   "GSerialno - %a", StrTemp);
       break;
-    case 7:
+    case 6:
       ZeroMem (StrTemp, sizeof (StrTemp));
       if (EFI_ERROR (BoardReadLenovoPsn (StrTemp, sizeof (StrTemp))) ||
           (StrTemp[0] == '\0')) {
@@ -460,31 +609,45 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "PSerialno - %a", StrTemp);
       break;
-    case 8:
+    case 7:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Secure Boot - %a",
                    IsSecureBootEnabled () ? "yes" : "no");
       break;
-    case 9:
+    case 8:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Device State - %a",
                    IsUnlocked () ? "unlocked" : "locked");
       break;
-    case 10:
+    case FASTBOOT_CURRENT_SLOT_INDEX:
       UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
                              SlotSuffix, sizeof (SlotSuffix));
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Current Slot - %a",
                    SlotSuffix[0] != '\0' ? SlotSuffix : "non-AB");
+      AsciiStrCpyS (mLastCurrentSlotRawMsg, sizeof (mLastCurrentSlotRawMsg),
+                    mFastbootCommonMsgInfo[i].Msg);
       break;
-    case 11:
+    case FASTBOOT_PRIMARY_BOOT_INDEX:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Primary Boot OS - %a",
                    GetPrimaryBootTargetName (GetPrimaryBootTarget ()));
+      AsciiStrCpyS (mLastPrimaryBootRawMsg, sizeof (mLastPrimaryBootRawMsg),
+                    mFastbootCommonMsgInfo[i].Msg);
+      break;
+    case FASTBOOT_TRAILING_BOOT_INDEX:
+      FormatFastbootTrailingBootInfo (TrailingBootMsg, sizeof (TrailingBootMsg),
+                                      &mFastbootCommonMsgInfo[i].FgColor);
+      AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
+                    sizeof (mFastbootCommonMsgInfo[i].Msg), TrailingBootMsg);
+      AsciiStrCpyS (mLastTrailingBootRawMsg, sizeof (mLastTrailingBootRawMsg),
+                    TrailingBootMsg);
+      mLastTrailingBootFgColor = mFastbootCommonMsgInfo[i].FgColor;
+      mTrailingBootRefreshInitialized = TRUE;
       break;
     case 12:
       ZeroMem (StrTemp, sizeof (StrTemp));
@@ -580,6 +743,73 @@ VOID RefreshFastbootDeviceInfo (VOID)
   if (!EFI_ERROR (Status)) {
     AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), RawMsg);
     mLastBatteryFgColor = FgColor;
+  }
+}
+
+VOID RefreshFastbootTrailingBootInfo (VOID)
+{
+  EFI_STATUS Status;
+  UINT32 Height = 0;
+  UINT32 FgColor = BGR_WHITE;
+  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
+  CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
+
+  if (!IsEnableDisplayMenuFlagSupported () ||
+      !mTrailingBootRefreshInitialized ||
+      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT)) {
+    return;
+  }
+
+  if (mFastbootCommonMsgInfo[FASTBOOT_CURRENT_SLOT_INDEX].Location != 0) {
+    UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
+                           SlotSuffix, sizeof (SlotSuffix));
+    AsciiSPrint (RawMsg, sizeof (RawMsg), "Current Slot - %a",
+                 SlotSuffix[0] != '\0' ? SlotSuffix : "non-AB");
+    if (AsciiStrCmp (RawMsg, mLastCurrentSlotRawMsg) != 0) {
+      AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_CURRENT_SLOT_INDEX].Msg,
+                    sizeof (mFastbootCommonMsgInfo[FASTBOOT_CURRENT_SLOT_INDEX].Msg),
+                    RawMsg);
+      Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_CURRENT_SLOT_INDEX],
+                         &Height);
+      if (!EFI_ERROR (Status)) {
+        AsciiStrCpyS (mLastCurrentSlotRawMsg, sizeof (mLastCurrentSlotRawMsg),
+                      RawMsg);
+      }
+    }
+  }
+
+  if (mFastbootCommonMsgInfo[FASTBOOT_PRIMARY_BOOT_INDEX].Location != 0) {
+    AsciiSPrint (RawMsg, sizeof (RawMsg), "Primary Boot OS - %a",
+                 GetPrimaryBootTargetName (GetPrimaryBootTarget ()));
+    if (AsciiStrCmp (RawMsg, mLastPrimaryBootRawMsg) != 0) {
+      AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_PRIMARY_BOOT_INDEX].Msg,
+                    sizeof (mFastbootCommonMsgInfo[FASTBOOT_PRIMARY_BOOT_INDEX].Msg),
+                    RawMsg);
+      Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_PRIMARY_BOOT_INDEX],
+                         &Height);
+      if (!EFI_ERROR (Status)) {
+        AsciiStrCpyS (mLastPrimaryBootRawMsg, sizeof (mLastPrimaryBootRawMsg),
+                      RawMsg);
+      }
+    }
+  }
+
+  if (mFastbootCommonMsgInfo[FASTBOOT_TRAILING_BOOT_INDEX].Location != 0) {
+    FormatFastbootTrailingBootInfo (RawMsg, sizeof (RawMsg), &FgColor);
+    if ((AsciiStrCmp (RawMsg, mLastTrailingBootRawMsg) != 0) ||
+        (FgColor != mLastTrailingBootFgColor)) {
+      AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_TRAILING_BOOT_INDEX].Msg,
+                    sizeof (mFastbootCommonMsgInfo[FASTBOOT_TRAILING_BOOT_INDEX].Msg),
+                    RawMsg);
+      mFastbootCommonMsgInfo[FASTBOOT_TRAILING_BOOT_INDEX].FgColor = FgColor;
+      Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_TRAILING_BOOT_INDEX],
+                         &Height);
+      if (!EFI_ERROR (Status)) {
+        AsciiStrCpyS (mLastTrailingBootRawMsg, sizeof (mLastTrailingBootRawMsg),
+                      RawMsg);
+        mLastTrailingBootFgColor = FgColor;
+      }
+    }
   }
 }
 
