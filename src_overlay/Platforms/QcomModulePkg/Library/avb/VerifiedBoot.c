@@ -1153,6 +1153,7 @@ InspectTrailingBootAvbOnDisk (
   UINT8                   *Buf;
   UINT32                  ReadBytes = 0;
   UINT64                  TailWinStart;
+  UINT64                  TailWinEnd;
   UINT64                  PayloadEnd;
   UINT64                  FooterRelOff;
 
@@ -1190,8 +1191,10 @@ InspectTrailingBootAvbOnDisk (
   }
 
   PayloadEnd = Meta.PayloadOffset + Meta.PayloadSize;
-  TailWinStart = (PayloadEnd > (UINT64)NO_AVB_TAIL_READ_SIZE)
-                     ? (PayloadEnd - (UINT64)NO_AVB_TAIL_READ_SIZE)
+  TailWinEnd = (PayloadEnd + (UINT64)BOOT_IMG_MAX_PAGE_SIZE - 1ULL) &
+               ~((UINT64)BOOT_IMG_MAX_PAGE_SIZE - 1ULL);
+  TailWinStart = (TailWinEnd > (UINT64)NO_AVB_TAIL_READ_SIZE)
+                     ? (TailWinEnd - (UINT64)NO_AVB_TAIL_READ_SIZE)
                      : Meta.PayloadOffset;
   TailWinStart &= ~((UINT64)BOOT_IMG_MAX_PAGE_SIZE - 1ULL);
   if (TailWinStart < Meta.PayloadOffset) {

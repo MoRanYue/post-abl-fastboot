@@ -6121,7 +6121,7 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_STR "43ecacf (2026-12-15)"
++#define PABL_FB_VERSION_STR "f520ae1 (2026-12-15)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -13858,7 +13858,7 @@
      ++(*ImgIdx);
    }
  
-@@ -694,15 +698,875 @@
+@@ -694,15 +698,878 @@
    return Status;
  }
  
@@ -14317,6 +14317,7 @@
 +  UINT8                   *Buf;
 +  UINT32                  ReadBytes = 0;
 +  UINT64                  TailWinStart;
++  UINT64                  TailWinEnd;
 +  UINT64                  PayloadEnd;
 +  UINT64                  FooterRelOff;
 +
@@ -14354,8 +14355,10 @@
 +  }
 +
 +  PayloadEnd = Meta.PayloadOffset + Meta.PayloadSize;
-+  TailWinStart = (PayloadEnd > (UINT64)NO_AVB_TAIL_READ_SIZE)
-+                     ? (PayloadEnd - (UINT64)NO_AVB_TAIL_READ_SIZE)
++  TailWinEnd = (PayloadEnd + (UINT64)BOOT_IMG_MAX_PAGE_SIZE - 1ULL) &
++               ~((UINT64)BOOT_IMG_MAX_PAGE_SIZE - 1ULL);
++  TailWinStart = (TailWinEnd > (UINT64)NO_AVB_TAIL_READ_SIZE)
++                     ? (TailWinEnd - (UINT64)NO_AVB_TAIL_READ_SIZE)
 +                     : Meta.PayloadOffset;
 +  TailWinStart &= ~((UINT64)BOOT_IMG_MAX_PAGE_SIZE - 1ULL);
 +  if (TailWinStart < Meta.PayloadOffset) {
@@ -14734,7 +14737,7 @@
  
     if (!IsDynamicPartitionSupport () &&
          !IsRootCmdLineUpdated (Info)) {
-@@ -753,7 +1617,7 @@
+@@ -753,7 +1620,7 @@
  
    AsciiStrnCpyS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), "/",
                   AsciiStrLen ("/"));
@@ -14743,7 +14746,7 @@
    if (Info->MultiSlotBoot) {
      AsciiStrnCatS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), PnameAscii,
                     AsciiStrLen (PnameAscii) - (MAX_SLOT_SUFFIX_SZ - 1));
-@@ -1410,7 +2274,7 @@
+@@ -1410,7 +2277,7 @@
    UserData->IsMultiSlot = Info->MultiSlotBoot;
  
    if (Info->MultiSlotBoot) {

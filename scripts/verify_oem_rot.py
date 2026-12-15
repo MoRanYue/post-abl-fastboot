@@ -317,8 +317,14 @@ def verify_fastboot(serial: Optional[str], stock_info: Optional[dict[str, Any]])
             print("  " + redact_sensitive(line))
 
     failures: list[str] = []
-    if proc.returncode != 0 or "OEM RoT PASS" not in combined:
-        failures.append("`fastboot oem verify-oem-rot` did not return OEM RoT PASS")
+    if proc.returncode != 0 or "result: PASS (OEM RoT active)" not in combined:
+        failures.append("`fastboot oem verify-oem-rot` did not report result: PASS (OEM RoT active)")
+    m_cmd_pk = re.search(r"oem_pk_sha256:\s*([0-9a-f]{64})", combined)
+    m_cmd_rot = re.search(r"rot_digest_sha256:\s*([0-9a-f]{64})", combined)
+    if not m_cmd_pk or m_cmd_pk.group(1) != vals["oem-rot-pk-sha256"]:
+        failures.append("`oem verify-oem-rot` oem_pk_sha256 does not match getvar oem-rot-pk-sha256")
+    if not m_cmd_rot or m_cmd_rot.group(1) != vals["oem-rot-digest-sha256"]:
+        failures.append("`oem verify-oem-rot` rot_digest_sha256 does not match getvar oem-rot-digest-sha256")
     if vals["unlocked"] != "no":
         failures.append(f"Expected unlocked=no, got {vals['unlocked']!r}")
     if vals["oem-rot-status"] != "ok":
