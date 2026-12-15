@@ -701,12 +701,16 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"NoAVB KeyMint: PkSha256=%a\n\x00",
             b"NoAVB KeyMint: RotSha256=%a\n\x00",
             "vbmeta_system_a".encode("utf-16le"),
-            b"ResetDeviceState non-fatal on userdata erase: %r\n\x00",
             b"ErasePartition: zeroed head=0x%lx tail=0x%lx (part=0x%lx)\n\x00",
+            b"ErasePartition: head zero-wipe failed: %r\n\x00",
+            b"0x%llx\x00",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing fetch/dangerous-cmd string {s!r}"
             )
+        assert b" 0x%llx\x00" not in ll_pe, (
+            f"{img_path.name}: LinuxLoader still contains leading-space partition-size format b' 0x%llx'"
+        )
 
         logfs_guid_bytes = uuid.UUID("BC0330EB-3410-4951-A617-03898DBE3372").bytes_le
         assert logfs_guid_bytes in ll_pe, (
