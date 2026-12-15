@@ -1111,7 +1111,7 @@
 +#define PABL_UPD_FLAG_ENABLED           0x0001U
 +#define PABL_UPD_FLAG_MODULE_UPD        0x0002U
 +
-+#define PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT 1
++#define PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT 0
 +#define PABL_FB_UPDATE_BANNER_Y_PCT     76U
 +
 +#pragma pack(1)
@@ -6592,12 +6592,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     83U
-+#define PABL_FB_VERSION_CODE_STR "83"
++#define PABL_FB_VERSION_CODE     84U
++#define PABL_FB_VERSION_CODE_STR "84"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "be9721f"
++#define PABL_FB_GIT_SHA1         "59f6a30"
 +#define PABL_FB_BUILD_DATE       "2026-12-16"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#83, be9721f, 2026-12-16)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#84, 59f6a30, 2026-12-16)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c

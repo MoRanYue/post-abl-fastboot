@@ -68,7 +68,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
   - Fastboot 模式发布只读变量 `pabl-fb-version` 与 `pabl-fb-version-code`，并在检测到有效更新时于 Fastboot 菜单 `PABL-FB Version -` 行以黄色追加 `[Update: <ver> (#<code>)]`。
 - 开机启动画面居中提示横幅：
   - 当 `ReadPostAblUpdateHint()` 校验通过、`PABL_UPD_FLAG_ENABLED` 置位且 `LatestPablVerCode > PABL_FB_VERSION_CODE` 且 `DismissedVerCode < LatestPablVerCode` 时，在 `BootFromTrailingKernel()` 正常启动 Android（非 Recovery）恢复开机 Logo 后、进入内核前，调用 `DrawCenteredBootBannerAtPct()` 在屏幕底部 Android 小机器人上方约 76% 高度（`PABL_FB_UPDATE_BANNER_Y_PCT = 76U`）居中绘制黄色 ASCII 提示 `PABL-FB update available: <ver> (#<code>)`。
-  - 当前版本在 `FastbootMenu.h` 中默认启用实机位置校准开关 `PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT = 1`：即使尚未检测到新版本，正常开机也会在该位置常显当前版本占位横幅（附带 `[Y=76%]` 标记），便于直接确认与微调提示位置；校准完成后可将其置 `0` 切回仅在检测到更新时显示。
+  - `FastbootMenu.h` 中的实机位置校准开关 `PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT` 默认为 `0`（仅当 `misc+0x2000` 检测到更高版本且未忽略时显示）；若后续调整 `PABL_FB_UPDATE_BANNER_Y_PCT` 需重新校准横幅位置，可临时将其设为 `1` 以在正常开机时常显带 `[Y=76%]` 标记的占位横幅。
 
 ## 持久化尾随内核容器布局（`boot_a` / `boot_b` 双段存储）
 
