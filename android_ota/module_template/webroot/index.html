@@ -4,9 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PABL-FB OTA Bridge</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
 <style>
   body { font-family: monospace; font-size: 13px; background: #efefef; color: #111; margin: 10px; }
-  h1 { font-size: 16px; margin: 0 0 8px 0; border-bottom: 2px solid #333; padding-bottom: 4px; }
+  .hdr { display: flex; align-items: center; gap: 10px; border-bottom: 2px solid #333; padding-bottom: 6px; margin: 0 0 8px 0; }
+  .hdr img.logo { width: 56px; height: 56px; flex: 0 0 auto; border: 1px solid #333; display: block; image-rendering: pixelated; }
+  .hdr-text { min-width: 0; }
+  .hdr-text h1 { font-size: 16px; margin: 0; border: 0; padding: 0; }
+  .hdr-text .tagline { font-size: 11px; color: #555; margin-top: 2px; }
   .box { background: #fff; border: 1px solid #888; padding: 8px 10px; margin-bottom: 10px; }
   .box h2 { font-size: 14px; margin: 0 0 6px 0; background: #ddd; padding: 3px 6px; border: 1px solid #aaa; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 6px; }
@@ -26,7 +31,13 @@
 </style>
 </head>
 <body>
-<h1>PABL-FB OTA Bridge (Minimal Console)</h1>
+<div class="hdr">
+  <img class="logo" src="logo.svg" width="56" height="56" alt="PABL-FB Logo">
+  <div class="hdr-text">
+    <h1>PABL-FB OTA Bridge (Minimal Console)</h1>
+    <div class="tagline">The Fastboot runs after your stock ABL</div>
+  </div>
+</div>
 <div id="env_warn" class="box warn" style="display:none;"></div>
 <div id="msg_bar" class="box" style="display:none;"></div>
 

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/pabl-fb-logo.svg" alt="PABL-FB Logo" width="160" height="160">
+</p>
+
 # Post-ABL Fastboot (PABL-FB) for TB522FU
 
 面向联想 Legion Tab Y900 13 英寸（`TB522FU` / `mojito`）的自编译 Project Mu / EDK2 UEFI 引导程序项目，基于 `Project-Aloha/mu_aloha_platforms` 构建，提供图形化 Fastboot 菜单、UEFI ESP 系统引导以及面向高级玩家的分区导出与调试能力。

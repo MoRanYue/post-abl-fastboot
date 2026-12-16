@@ -143,7 +143,7 @@ READELF_BIN="$(command -v llvm-readelf || echo "${NDK_BIN}/llvm-readelf")"
 
 chmod 0755 "$STAGE_DIR/bin/pabl_otad" "$STAGE_DIR/system/bin/update_engine" "$STAGE_DIR/webroot" \
     "$STAGE_DIR/post-fs-data.sh" "$STAGE_DIR/service.sh" "$STAGE_DIR/customize.sh" "$STAGE_DIR/uninstall.sh"
-chmod 0644 "$STAGE_DIR/system/lib64/libpabl_ue_hook.so" "$STAGE_DIR/module.prop" "$STAGE_DIR/sepolicy.rule" "$STAGE_DIR/webroot/index.html"
+chmod 0644 "$STAGE_DIR/system/lib64/libpabl_ue_hook.so" "$STAGE_DIR/module.prop" "$STAGE_DIR/sepolicy.rule" "$STAGE_DIR/webroot/index.html" "$STAGE_DIR/webroot/logo.svg"
 
 ZIP_PATH="$OUT_DIR/pabl_ota_bridge.zip"
 rm -f "$ZIP_PATH"
