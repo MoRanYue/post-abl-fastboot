@@ -10,7 +10,7 @@
 - SoC / 平台：Qualcomm SM8750（`Pakala`）
 - 内存 / 存储：12 GB LPDDR5X + UFS
 - 显示面板：`3840x2560` BOE NT36536E Dual-DSI Video-Mode LCD（`Panel_mojito_boe_nt36536e_38_dvt2.xml` 等）
-- Boot 镜像格式：Android Boot Image v4（携带 `BootShim` 与 LZMA 压缩的 `SM8750_EFI.fd`，产物为 `output/uefi_tb522_nosb_v4.img` 与 `output/SM8750_EFI_TB522_NOSB.fd`）
+- Boot 镜像格式：Android Boot Image v4（携带 `BootShim` 与 LZMA 压缩的 `SM8750_EFI.fd`，产物位于 `output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img` 与 `output/target/product/sm8750/lenovo-tb522/nosb_debug/intermediates/SM8750_EFI_TB522_NOSB.fd`）
 
 ## 12 GB 内存映射与 `SecProtocolFinderLib`
 

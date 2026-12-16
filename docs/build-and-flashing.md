@@ -24,8 +24,10 @@
 │   ├── requirements.lock.txt     # 锁定的 Python 3.11 依赖版本清单
 │   ├── build_pakala.sh           # 一键同步 src_overlay、编译预初始化程序、BootShim、V4 镜像、Android 模块与 update.json
 │   ├── generate_update_json.py   # 读取 VERSION、提交计数与镜像 SHA-256 生成 update.json
+│   ├── package_release.py        # 按产品整理 dist 发布目录并将 FD/DTB/校验报告打包为 _intermediates.zip
+│   ├── gpt_tool.py               # LUN4 GPT4 解析、CRC32 校验修复、差异比对与统一三洞修补工具
 │   ├── no_avb_preinit.c          # 独立 AArch64 预初始化助手（用于 NO_AVB 场景二阶段 fstab 绑定）
-│   ├── verify_rebuilt_images.py  # 自动化校验 BootShim、MemoryMap、BDS、全部 DXE 二进制补丁
+│   ├── verify_rebuilt_images.py  # 自动化校验 BootShim、MemoryMap、BDS、DXE 补丁与 GPT4 模板
 │   ├── verify_oem_rot.py         # 在线/离线校验 OEM RoT、FRS devinfo 状态与 KMKD 密钥链
 │   ├── extract_logfs.py          # 从导出的 logfs 镜像提取启动与内核崩溃日志
 │   ├── unpack_and_extract.py     # 参考/固件解包与 DXE 提取工具
@@ -35,20 +37,43 @@
 
 ## 2. 构建与校验（WSL2 Ubuntu 22.04）
 
-完整 EDK2 源码树与编译中间产物保留在 WSL2 ext4 工作区，构建脚本会自动同步 `src_overlay/` 并将最终产物回写至 `output/`（包含 `output/uefi_tb522_nosb_v4.img`、`output/SM8750_EFI_TB522_NOSB.fd`，以及在检测到 Android NDK 时自动打包的 `output/pabl_ota_bridge.zip` 与带实时 SHA-256 的 `output/update.json`；可通过 `BUILD_MODULE=0` 或 `GENERATE_UPDATE_JSON=0` 关闭对应步骤）：
+完整 EDK2 源码树与编译中间产物保留在 WSL2 ext4 工作区，构建脚本会自动同步 `src_overlay/` 并按 AOSP 风格的产品/目标层级回写至 `output/`：
+
+```text
+output/
+├── target/
+│   ├── common/
+│   │   └── pabl_ota_bridge.zip
+│   └── product/
+│       └── <soc>/<device>/<variant>/        # 默认 sm8750/lenovo-tb522/nosb_debug/
+│           ├── images/
+│           │   └── uefi_tb522_nosb_v4.img
+│           ├── intermediates/
+│           │   ├── SM8750_EFI_TB522_NOSB.fd
+│           │   ├── tb522_sm8750_mojito.dtb
+│           │   └── verification_report.json
+│           └── update.json
+└── dist/
+    └── <soc>/<device>/                      # 执行 package_release.py 后生成的精简发布包
+```
+
+可通过环境变量 `BUILD_SOC`（默认 `sm8750`）、`TARGET_DEVICE`（默认 `lenovo-tb522`）、`BUILD_TARGET`（默认 `DEBUG`）、`BUILD_FLAVOR`（默认 `nosb`）与 `BUILD_VARIANT`（默认 `nosb_debug`）扩展到其他硅片或机型，并可通过 `BUILD_MODULE=0` 或 `GENERATE_UPDATE_JSON=0` 关闭对应步骤：
 
 ```bash
 # 1. 首次初始化 WSL2 构建环境（克隆 mu_aloha_platforms、安装 Python 3.11 依赖与 nuget）
 bash scripts/setup_wsl_env.sh
 
-# 2. 全量干净构建 BootShim 与 V4 引导镜像（输出到 output/uefi_tb522_nosb_v4.img）
+# 2. 全量干净构建 BootShim 与 V4 引导镜像（输出到 output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img）
 bash scripts/build_pakala.sh
 
 # 日常增量开发编译可使用：
 CLEAN_BUILD=0 bash scripts/build_pakala.sh
 
-# 3. 校验生成的 V4 镜像与全部补丁（需确认输出 ALL VERIFICATION CHECKS PASSED.）
+# 3. 校验生成的 V4 镜像、全部补丁与 GPT4 模板（需确认输出 ALL VERIFICATION CHECKS PASSED.）
 python3 scripts/verify_rebuilt_images.py
+
+# 4. 可选：将产物与打包后的 intermediates 归档整理到 output/dist/sm8750/lenovo-tb522/
+python3 scripts/package_release.py --generate-update-json
 ```
 
 在 Windows 侧亦可直接调用 WSL2 触发构建与校验：
@@ -56,14 +81,15 @@ python3 scripts/verify_rebuilt_images.py
 ```powershell
 wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=1 bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build_pakala.sh
 python scripts/verify_rebuilt_images.py
+python scripts/package_release.py --generate-update-json
 ```
 
 ## 3. 刷入与测试
 
 > [!IMPORTANT]
-> 操作前必须先备份原厂 `boot` 分区。如有可能，进行全分区备份。
+> 操作前必须先备份原厂 `boot` 分区与 LUN4 `gpt_main4` 分区表。如有可能，进行全分区备份。
 >
-> 本设备原厂 Bootloader 不支持 `fastboot boot` 临时引导命令，且在常规 Fastboot 模式下屏蔽了 `fastboot flash` 写入。因此必须通过 `fastbootd` 或 EDL 刷入 `output/uefi_tb522_nosb_v4.img`。
+> 本设备原厂 Bootloader 不支持 `fastboot boot` 临时引导命令，且在常规 Fastboot 模式下屏蔽了 `fastboot flash` 写入。因此必须通过 `fastbootd` 或 EDL 刷入 `output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img`（Release 资产中为 `PABL-FB_TB522_<YYYYMMDD>.img`）。
 >
 > 若已启用尾随内核共存布局并希望在不覆盖内核的情况下更新 Post-ABL Fastboot，请使用 `fastboot flash pabl_fb`；在 PABL-FB 内 `fastboot flash boot` 与 `fastboot erase boot` 会自动保护前段固件并重定向至尾随内核区，如需整分区覆盖或恢复完整原厂镜像，请使用 `fastboot flash raw_boot`。
 >
@@ -76,19 +102,19 @@ python scripts/verify_rebuilt_images.py
 
 ```powershell
 adb reboot fastboot
-fastboot flash boot output/uefi_tb522_nosb_v4.img
+fastboot flash boot output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img
 ```
 
 ### 方式二：通过 EDL（9008）刷入
 
-进入高通 9008 下载模式后，使用联想官方支持的 EDL 刷机工具将 `output/uefi_tb522_nosb_v4.img` 写入当前活动槽位的 `boot_a` 或 `boot_b` 分区即可。
+进入高通 9008 下载模式后，使用联想官方支持的 EDL 刷机工具将 `output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img` 写入当前活动槽位的 `boot_a` 或 `boot_b` 分区即可。
 
 ### 方式三：在本 Fastboot 内直接更新
 
 若设备当前已经运行本项目的 Post-ABL Fastboot 界面，且槽位尾随区已刷入 Android/Linux 内核（`kernel_boot`），请使用 `pabl_fb` 仅就地更新前段固件并保留尾随内核：
 
 ```powershell
-fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img
+fastboot flash pabl_fb output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img
 ```
 
 如需覆盖整个 `boot` 分区（例如彻底还原原厂完整 `boot.img` 或覆盖未安装 PABL-FB 的槽位）：
@@ -97,10 +123,31 @@ fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img
 fastboot flash raw_boot <stock_boot.img>
 ```
 
-## 4. GitHub Actions 自动构建与 Draft Release
+## 4. LUN4 GPT4 解析、修复与统一三洞生成（`gpt_tool.py`）
+
+仓库与 Release 均随附零外部依赖的 `gpt_tool.py`（位于 `scripts/gpt_tool.py`），用于校验、比对、修复损坏的 Header/Array CRC32，并基于用户从本机导出的原厂 `gpt_main4.bin` 现场生成适配自身硬件 LBA 布局的统一三洞 GPT4（移除 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`，保留 `vbmeta_b`）：
+
+```powershell
+# 查看分区表概览、CRC 状态、当前活动槽位与关键分区 LBA
+python scripts/gpt_tool.py inspect stock_gpt_main4.bin
+
+# 校验签名、双端 CRC32、LBA 边界、无重叠以及 A/B TypeGUID 一致性
+python scripts/gpt_tool.py verify stock_gpt_main4.bin
+
+# 基于原厂 gpt_main4.bin 生成活动槽位分别为 A 与 B 的统一三洞 GPT4（含配套 gpt_backup4）
+python scripts/gpt_tool.py patch stock_gpt_main4.bin --mode unified-3hole --slot both --with-backup --out-dir patched_gpt
+
+# 仅修复手改分区表后的 CRC32（若为未展开 last_parti 的产线模板可附加 --disk-sectors）
+python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gpt_main4.bin
+```
+
+> [!CAUTION]
+> **刷入通过 `gpt_tool.py` 或模板生成的 `GPT_main4` 前，务必先使用 `verify` 确认无重叠或越界错误并完整备份原厂 GPT；若在 EDL 模式下手动切换 LUN4 活动槽位，必须同步确认 UFS Boot LUN（Slot A 对应 LUN 1 / `xbl_a`，Slot B 对应 LUN 2 / `xbl_b`）一致，错误刷写跨槽 GPT 或不匹配的分区表可能导致设备无法启动甚至不可逆损坏。**
+
+## 5. GitHub Actions 自动构建与 Draft Release
 
 仓库在 `.github/workflows/build.yml` 提供了基于 `ubuntu-24.04` 的自动构建工作流：
 
 - 工具链与版本锁定：显式安装 Ubuntu 24.04 官方源中的 LLVM-14（`clang-14`、`lld-14`、`llvm-14`）与 Python 3.11，并通过 `setup_wsl_env.sh` 与 `build_pakala.sh` 锁定 `mu_aloha_platforms` 提交、`clo_abl_edk2` 标签与提交、NuGet CLI 版本及 SHA-256，以及 `scripts/requirements.lock.txt` 中的全部 Python 依赖。
 - 触发与校验：仅通过 `workflow_dispatch` 手动触发，执行全量干净构建与 `scripts/verify_rebuilt_images.py` 校验，并支持指定是否生成 Draft Release 及自定义 Tag 名称。
-- 自动 Tag 与 Draft Release：开启发布选项时，并行的 `build` 与 `build-module` 任务全部校验通过后自动创建带注释 Git Tag（默认格式 `vYYYY.MM.DD-<short_sha>`），由 `scripts/generate_update_json.py` 生成带真实 SHA-256 的 `update.json`，并发布包含 `PABL-FB_TB522_yyyyMMdd.img`、`pabl_ota_bridge.zip`、`update.json`、`SM8750_EFI_TB522_NOSB.fd`、`tb522_sm8750_mojito.dtb`、`verification_report.json` 与 `SHA256SUMS.txt` 的 Draft Release（需确保仓库 Settings -> Actions -> General 中允许工作流创建 Tag 与 Release）。
+- 自动 Tag 与精简 Draft Release：开启发布选项时，并行的 `build` 与 `build-module` 任务全部校验通过后由 `scripts/package_release.py` 整理归档产物并自动创建带注释 Git Tag（默认格式 `vYYYY.MM.DD-<short_sha>`），随后由 `scripts/generate_update_json.py` 生成带真实 SHA-256 的 `update.json`。最终发布的 Draft Release 仅暴露 `PABL-FB_TB522_yyyyMMdd.img`、`pabl_ota_bridge.zip`、`update.json`、`PABL-FB_TB522_yyyyMMdd_intermediates.zip`（内含 `SM8750_EFI_TB522_NOSB.fd`、`tb522_sm8750_mojito.dtb`、`verification_report.json`、`build_meta.json` 与 `INTERMEDIATES_SHA256SUMS.txt`）、`gpt_tool.py` 及 `SHA256SUMS.txt`（需确保仓库 Settings -> Actions -> General 中允许工作流创建 Tag 与 Release）。

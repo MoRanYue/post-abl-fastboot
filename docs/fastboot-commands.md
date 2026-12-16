@@ -138,10 +138,10 @@ fastboot getvar record-early-klog  # 返回 no / yes
 用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入、擦除并持久化引导 Android / Linux `boot.img`，或仅更新前段 `[0x000000, 0x7FF000)` 的 Post-ABL Fastboot（`pabl_fb`）而完整保留尾随内核与 `0x7FF000` 元数据块。为防止用户按肌肉记忆执行 `fastboot flash boot` 或 `fastboot erase boot` 意外覆盖前段 PABL-FB，在本 Fastboot 内 `boot[_a|_b|_ab]` 的写入与擦除操作固定重定向至尾随内核区，完整物理 `boot` 写入与擦除则通过 `raw_boot[_a|_b|_ab]` 显式触发（`boot` 与全部虚拟目标均不受设备锁态限制）：
 
 ```powershell
-fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img   # 仅更新当前槽位前段 PABL-FB，保留尾随内核
-fastboot flash pabl_fb_a output/uefi_tb522_nosb_v4.img # 指定更新 boot_a 前段 PABL-FB
-fastboot flash pabl_fb_b output/uefi_tb522_nosb_v4.img # 指定更新 boot_b 前段 PABL-FB
-fastboot flash pabl_fb_ab output/uefi_tb522_nosb_v4.img# 同时校验并更新 boot_a / boot_b 前段 PABL-FB
+fastboot flash pabl_fb output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img   # 仅更新当前槽位前段 PABL-FB，保留尾随内核
+fastboot flash pabl_fb_a output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img # 指定更新 boot_a 前段 PABL-FB
+fastboot flash pabl_fb_b output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img # 指定更新 boot_b 前段 PABL-FB
+fastboot flash pabl_fb_ab output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img# 同时校验并更新 boot_a / boot_b 前段 PABL-FB
 fastboot getvar partition-size:pabl_fb                 # 返回前段可写容量上限 0x7ff000
 fastboot flash boot boot.img                           # 自动重定向至 kernel_boot 尾随区（保留前段 PABL-FB）
 fastboot flash kernel_boot boot.img                    # 刷写至当前活动槽位 boot_<slot> 尾随区

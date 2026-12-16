@@ -6,7 +6,7 @@
 
 ## 背景与统一三洞分区表
 
-早期方案为进入 `NO_AVB` 需要按当前活动槽位切换两套 LUN4 分区表（分别保留非活动槽的 `pvmfw`）。实测表明，原厂 ABL 仅检查当前活动槽位的 `pvmfw_<active>`；当在 LUN4 GPT（参见 `partition_table/Slot_B_GPT_main4 - 副本.bin`）中同时移除 `vbmeta_a`（`idx 14`，LBA `137946..137961`）、`pvmfw_a`（`idx 29`，LBA `217754..218009`）与 `pvmfw_b`（`idx 62`，LBA `428308..428563`）且保持 `bak_lba=1048575`、`last_lba=1048570` 时，A/B 双槽均可直接稳定启动，且具备以下优势：
+早期方案为进入 `NO_AVB` 需要按当前活动槽位切换两套 LUN4 分区表（分别保留非活动槽的 `pvmfw`）。实测表明，原厂 ABL 仅检查当前活动槽位的 `pvmfw_<active>`；当在 LUN4 GPT（参见仓库预置的 `partition_table/Both_GPT_main4_A.bin`、`partition_table/Both_GPT_main4_B.bin`，或使用 `scripts/gpt_tool.py` 基于本机原厂备份现场生成）中同时移除 `vbmeta_a`（`idx 14`，LBA `137946..137961`）、`pvmfw_a`（`idx 29`，LBA `217754..218009`）与 `pvmfw_b`（`idx 62`，LBA `428308..428563`）且保持 `bak_lba=1048575`、`last_lba=1048570` 时，A/B 双槽均可直接稳定启动，且具备以下优势：
 
 - OTA 全程无需改写磁盘上的 LUN4 GPT 分区表，消除改表掉电变砖风险。
 - 当新槽启动失败时，XBL / ABL 可直接按原生 A/B 重试机制自动回滚至旧槽，不会因旧槽残留 `pvmfw` 导致回滚死锁。

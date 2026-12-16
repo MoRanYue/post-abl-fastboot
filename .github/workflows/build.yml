@@ -124,35 +124,32 @@ jobs:
       - name: Verify rebuilt images
         run: python3 scripts/verify_rebuilt_images.py
 
-      - name: Stage artifacts and compute SHA-256 checksums
+      - name: Package release artifacts and compute SHA-256 checksums
         run: |
-          rm -rf release_artifacts
-          mkdir -p release_artifacts
           BUILD_YYYYMMDD="$(date -u '+%Y%m%d')"
-          IMG_NAME="PABL-FB_TB522_${BUILD_YYYYMMDD}.img"
-          cp -f output/uefi_tb522_nosb_v4.img "release_artifacts/${IMG_NAME}"
-          cp -f output/SM8750_EFI_TB522_NOSB.fd release_artifacts/
-          cp -f output/verification_report.json release_artifacts/
-          if [ -f output/tb522_sm8750_mojito.dtb ]; then
-            cp -f output/tb522_sm8750_mojito.dtb release_artifacts/
-          fi
-          (cd release_artifacts && sha256sum * > ../SHA256SUMS.txt)
-          mv -f SHA256SUMS.txt release_artifacts/SHA256SUMS.txt
-          {
-            echo "IMG_NAME=\"${IMG_NAME}\""
-            echo "LLVM_VERSION=\"$(/usr/lib/llvm-14/bin/clang --version | head -n 1)\""
-            echo "GCC_VERSION=\"$(aarch64-linux-gnu-gcc --version | head -n 1)\""
-            echo "BUILD_DATE_UTC=\"$(date -u '+%Y-%m-%dT%H:%M:%SZ')\""
-            echo "SHORT_SHA=\"$(git rev-parse --short=7 HEAD)\""
-          } > release_artifacts/BUILD_META.env
-          ls -lh release_artifacts/
-          cat release_artifacts/SHA256SUMS.txt
+          LLVM_VER="$(/usr/lib/llvm-14/bin/clang --version | head -n 1)"
+          GCC_VER="$(aarch64-linux-gnu-gcc --version | head -n 1)"
+          BUILD_TS="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          python3 scripts/package_release.py \
+            --soc sm8750 \
+            --device lenovo-tb522 \
+            --variant nosb_debug \
+            --product-tag TB522 \
+            --build-date "${BUILD_YYYYMMDD}" \
+            --llvm-version "${LLVM_VER}" \
+            --gcc-version "${GCC_VER}" \
+            --build-timestamp "${BUILD_TS}" \
+            --short-sha "${SHORT_SHA}" \
+            --meta-out output/dist/sm8750/lenovo-tb522/BUILD_META.env
+          ls -lh output/dist/sm8750/lenovo-tb522/
+          cat output/dist/sm8750/lenovo-tb522/SHA256SUMS.txt
 
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: tb522-uefi-v4-${{ github.sha }}
-          path: release_artifacts
+          path: output/dist/sm8750/lenovo-tb522
           retention-days: 30
           if-no-files-found: error
 
@@ -264,7 +261,7 @@ jobs:
             --module-zip-name "pabl_ota_bridge.zip" \
             --tag "${TAG}" \
             --out "release_artifacts/update.json"
-          (cd release_artifacts && sha256sum * > ../SHA256SUMS.txt)
+          (cd release_artifacts && LC_ALL=C sha256sum * > ../SHA256SUMS.txt)
           mv -f SHA256SUMS.txt release_artifacts/SHA256SUMS.txt
           COMMIT_SUBJECT="$(git log -1 --format='%s' "${GITHUB_SHA}")"
           {
@@ -279,13 +276,21 @@ jobs:
             echo "- Pinned \`clo_abl_edk2\`: \`${CLO_ABL_TAG}\` (\`${CLO_ABL_COMMIT}\`)"
             echo "- Pinned NuGet CLI: \`${NUGET_VERSION}\`"
             echo ""
+            echo "### Release Assets"
+            echo "- \`${IMG_NAME}\`: Flashable Android Boot Image v4 (PABL-FB)"
+            echo "- \`pabl_ota_bridge.zip\`: KernelSU MetaMount Android OTA Bridge module"
+            echo "- \`update.json\`: OTA & WebUI update manifest"
+            echo "- \`${INTERMEDIATES_ZIP}\`: Packaged intermediates (\`SM8750_EFI_TB522_NOSB.fd\`, \`tb522_sm8750_mojito.dtb\`, \`verification_report.json\`, \`build_meta.json\`, \`INTERMEDIATES_SHA256SUMS.txt\`)"
+            echo "- \`gpt_tool.py\`: Standalone Python 3 tool to inspect, verify, repair CRCs, and patch stock LUN4 GPT4 into unified 3-hole layout"
+            echo "- \`SHA256SUMS.txt\`: Top-level SHA-256 checksums"
+            echo ""
             echo "### SHA-256 Checksums"
             echo '```text'
             cat release_artifacts/SHA256SUMS.txt
             echo '```'
             echo ""
             echo "### Flashing Notes"
-            echo "- Always back up stock \`boot\` before flashing."
+            echo "- Always back up stock \`boot\` and \`gpt_main4\` before flashing."
             echo "- Flash \`${IMG_NAME}\` via \`fastbootd\` (\`fastboot flash boot\`) or \`fastboot flash pabl_fb\` when updating an existing trailing-kernel layout."
           } > release_notes.md
 

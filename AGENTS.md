@@ -33,7 +33,7 @@
      wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=1 bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build_pakala.sh
      ```
 
-   - 仅交付 BootImg **v4** 格式镜像：`output/uefi_tb522_nosb_v4.img`（及伴随产物 `output/SM8750_EFI_TB522_NOSB.fd`）。
+   - 仅交付 BootImg **v4** 格式镜像：按 `<soc>/<device>/<variant>` 分层输出至 `output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img`（伴随中间件位于同级 `intermediates/SM8750_EFI_TB522_NOSB.fd`，发布打包归档位于 `output/dist/sm8750/lenovo-tb522/`）。
 
 3. **自动化校验（必做）**
    - 每次构建完成后，必须运行校验脚本并确认输出 `ALL VERIFICATION CHECKS PASSED.`：

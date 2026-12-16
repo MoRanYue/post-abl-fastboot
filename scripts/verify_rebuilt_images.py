@@ -4,17 +4,23 @@ Verify rebuilt PakalaPkg Android boot images and SM8750 UEFI FD payloads
 against unpacked reference structure and TB522 hardware requirements.
 """
 
+import argparse
 import gzip
 import hashlib
 import json
 import lzma
 import re
 import struct
+import sys
 import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "output"
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+import gpt_tool  # noqa: E402
 UNPACKED = ROOT / "unpacked_uefi_app"
 EXT_TB522 = ROOT / "extracted_tb522"
 EXT_RM10 = ROOT / "extracted_rm10"
@@ -1120,18 +1126,62 @@ def verify_tb522_sec_protocol_finder() -> dict:
     }
 
 
+def verify_gpt4_templates() -> dict:
+    part_dir = ROOT / "partition_table"
+    expectations = [
+        ("Both_GPT_main4_A.bin", "unified-3hole", "a"),
+        ("Both_GPT_main4_B.bin", "unified-3hole", "b"),
+    ]
+    results = {}
+    for fname, exp_layout, exp_slot in expectations:
+        fpath = part_dir / fname
+        if not fpath.is_file():
+            continue
+        raw = fpath.read_bytes()
+        gpt = gpt_tool.parse_gpt_bytes(raw)
+        ver = gpt_tool.verify_gpt(gpt, expect_layout=exp_layout, expect_slot=exp_slot)
+        assert ver["ok"], f"{fname} verification failed: {ver['errors']}"
+        results[fname] = {
+            "size": len(raw),
+            "sha256": sha256_bytes(raw),
+            "layout": ver["layout"],
+            "active_slot": ver["active_slot"],
+            "part_count": ver["part_count"],
+            "ok": True,
+        }
+    return results
+
+
 def main() -> None:
-    v4_path = OUT / "uefi_tb522_nosb_v4.img"
+    parser = argparse.ArgumentParser(description="Verify rebuilt PakalaPkg images and intermediates.")
+    parser.add_argument("--soc", default="sm8750", help="Target SoC directory under output/target/product/")
+    parser.add_argument("--device", default="lenovo-tb522", help="Target device directory")
+    parser.add_argument("--variant", default="nosb_debug", help="Target build variant directory")
+    parser.add_argument("--output-root", default=str(OUT), help="Root output directory")
+    args = parser.parse_args()
+
+    out_root = Path(args.output_root)
+    product_out = out_root / "target" / "product" / args.soc / args.device / args.variant
+    v4_path = product_out / "images" / "uefi_tb522_nosb_v4.img"
     report = {
+        "target": {
+            "soc": args.soc,
+            "device": args.device,
+            "variant": args.variant,
+        },
         "tb522_sec_finder_unit": verify_tb522_sec_protocol_finder(),
         "tb522_v4": inspect_target_image(v4_path, 4, "tb522"),
     }
 
-    rm10_v3_path = OUT / "uefi_rm10_repro_v3.img"
+    gpt4_res = verify_gpt4_templates()
+    if gpt4_res:
+        report["gpt4_templates"] = gpt4_res
+
+    rm10_v3_path = out_root / "target" / "product" / args.soc / "nubia-rm10" / args.variant / "images" / "uefi_rm10_repro_v3.img"
     if rm10_v3_path.exists() and rm10_v3_path.stat().st_mtime >= v4_path.stat().st_mtime - 120:
         report["rm10_v3"] = inspect_target_image(rm10_v3_path, 3, "rm10")
 
-    fd_tb522 = OUT / "SM8750_EFI_TB522_NOSB.fd"
+    fd_tb522 = product_out / "intermediates" / "SM8750_EFI_TB522_NOSB.fd"
     fd_sha = sha256_bytes(fd_tb522.read_bytes())
     assert fd_sha == report["tb522_v4"]["fd_sha256"], "SM8750_EFI_TB522_NOSB.fd does not match v4 img FD payload"
     report["tb522_fd"] = {
@@ -1140,7 +1190,8 @@ def main() -> None:
         "sha256": fd_sha,
     }
 
-    rep_path = OUT / "verification_report.json"
+    rep_path = product_out / "intermediates" / "verification_report.json"
+    rep_path.parent.mkdir(parents=True, exist_ok=True)
     rep_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
     print("ALL VERIFICATION CHECKS PASSED.")

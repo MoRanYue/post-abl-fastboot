@@ -57,27 +57,27 @@
 > [!IMPORTANT]
 > 操作前必须先备份原厂 `boot` 分区。如有可能，进行全分区备份。
 >
-> 本设备原厂 Bootloader 不支持 `fastboot boot` 临时引导命令，且在常规 Fastboot 模式下屏蔽了 `fastboot flash` 写入。因此必须通过 `fastbootd` 或 EDL 刷入 `output/uefi_tb522_nosb_v4.img`。
+> 本设备原厂 Bootloader 不支持 `fastboot boot` 临时引导命令，且在常规 Fastboot 模式下屏蔽了 `fastboot flash` 写入。因此必须通过 `fastbootd` 或 EDL 刷入构建产物 `output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img`（若从 GitHub Release 下载，对应文件名为 `PABL-FB_TB522_<YYYYMMDD>.img`）。
 >
-> 如果你已经刷入过本软件且希望保留尾随的 Android 内核，请在本 Fastboot 内使用 `fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img`；在本 Fastboot 内 `fastboot flash boot` 与 `fastboot erase boot` 会自动保护前段 PABL-FB 并重定向到尾随内核区，如需覆盖整分区或恢复原厂镜像，请使用 `fastboot flash raw_boot`。
+> 如果你已经刷入过本软件且希望保留尾随的 Android 内核，请在本 Fastboot 内使用 `fastboot flash pabl_fb <pabl_fb.img>`；在本 Fastboot 内 `fastboot flash boot` 与 `fastboot erase boot` 会自动保护前段 PABL-FB 并重定向到尾随内核区，如需覆盖整分区或恢复原厂镜像，请使用 `fastboot flash raw_boot`。
 
 方式一：通过 `fastbootd` 刷入
 
 ```powershell
 adb reboot fastboot
-fastboot flash boot output/uefi_tb522_nosb_v4.img
+fastboot flash boot output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img
 ```
 
 方式二：通过 EDL（9008）刷入
 
-进入高通 9008 下载模式后，使用联想官方支持的 EDL 刷机工具将 `output/uefi_tb522_nosb_v4.img` 写入当前活动槽位的 `boot_a` 或 `boot_b` 分区即可。
+进入高通 9008 下载模式后，使用联想官方支持的 EDL 刷机工具将 `output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img` 写入当前活动槽位的 `boot_a` 或 `boot_b` 分区即可。
 
 方式三：在本 Fastboot（PABL-FB）内更新、刷入尾随内核或恢复原厂内核
 
 1. 更新 PABL-FB（保留已刷入的尾随 Android 内核；支持 `_a` / `_b` / `_ab` 后缀）：
 
 ```powershell
-fastboot flash pabl_fb output/uefi_tb522_nosb_v4.img
+fastboot flash pabl_fb output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img
 ```
 
 2. 刷入尾随 Android / Linux 内核（支持 `_a` / `_b` / `_ab` 后缀；在本 Fastboot 内 `boot` 会自动重定向至 `kernel_boot` 尾随区以免误覆盖 PABL-FB）：

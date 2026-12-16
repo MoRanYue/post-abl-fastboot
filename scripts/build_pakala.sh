@@ -6,6 +6,15 @@ REPO_WIN="$(cd "${SCRIPT_DIR}/.." && pwd)"
 WORK_DIR="${WORK_DIR:-$HOME/edkii_tb522_work}"
 MU_DIR="${WORK_DIR}/mu_aloha_platforms"
 OUT_DIR="${REPO_WIN}/output"
+BUILD_SOC="${BUILD_SOC:-sm8750}"
+TARGET_DEVICE="${TARGET_DEVICE:-lenovo-tb522}"
+BUILD_TARGET="${BUILD_TARGET:-DEBUG}"
+BUILD_FLAVOR="${BUILD_FLAVOR:-nosb}"
+BUILD_VARIANT="${BUILD_VARIANT:-$(printf '%s_%s' "${BUILD_FLAVOR}" "${BUILD_TARGET}" | tr '[:upper:]' '[:lower:]')}"
+COMMON_OUT="${OUT_DIR}/target/common"
+PRODUCT_OUT="${OUT_DIR}/target/product/${BUILD_SOC}/${TARGET_DEVICE}/${BUILD_VARIANT}"
+IMAGES_OUT="${PRODUCT_OUT}/images"
+INTERMEDIATES_OUT="${PRODUCT_OUT}/intermediates"
 LOG_DIR="${REPO_WIN}/scripts"
 CLEAN_BUILD="${CLEAN_BUILD:-1}"
 MU_ALOHA_COMMIT="${MU_ALOHA_COMMIT:-14ef986c8dd29dd82ef3067a1ebaa9cdd02450c1}"
@@ -14,7 +23,7 @@ CLO_ABL_TAG="${CLO_ABL_TAG:-KERNEL.PLATFORM.4.0.r1-15000-kernel.0}"
 CLO_ABL_COMMIT="${CLO_ABL_COMMIT:-c63d5920b04d93c182adeb764d8befa796406ae6}"
 CLO_DIR="${WORK_DIR}/clo_abl_edk2"
 
-mkdir -p "${WORK_DIR}/.nuget/packages" "${OUT_DIR}"
+mkdir -p "${WORK_DIR}/.nuget/packages" "${OUT_DIR}" "${COMMON_OUT}" "${IMAGES_OUT}" "${INTERMEDIATES_OUT}"
 export TMPDIR="${TMPDIR:-/tmp}"
 export NUGET_PACKAGES="${WORK_DIR}/.nuget/packages"
 export CLANG_BIN="${CLANG_BIN:-/usr/lib/llvm-14/bin/}"
@@ -309,37 +318,42 @@ else
 fi
 ls -la BootShim/BootShim.bin
 
-echo "[6/6] Building PakalaPkg NoSb for lenovo-tb522 (V4 image only)..."
+echo "[6/6] Building PakalaPkg NoSb for ${TARGET_DEVICE} (V4 image only)..."
 if [ "${NEED_CLEAN}" -eq 1 ]; then
     rm -rf Build/PakalaPkg
 fi
-python3 Platforms/PakalaPkg/PlatformBuildNoSb.py TARGET=DEBUG TARGET_DEVICE=lenovo-tb522
+python3 Platforms/PakalaPkg/PlatformBuildNoSb.py "TARGET=${BUILD_TARGET}" "TARGET_DEVICE=${TARGET_DEVICE}"
 
-cp -f Build/PakalaPkg/DEBUG_CLANGPDB/FV/SM8750_EFI.fd "${OUT_DIR}/SM8750_EFI_TB522_NOSB.fd"
-if [ -f "Platforms/PakalaPkg/Device/lenovo-tb522/DeviceTreeBlob/Android/android-tb522.dtb" ]; then
-    cp -f Platforms/PakalaPkg/Device/lenovo-tb522/DeviceTreeBlob/Android/android-tb522.dtb "${OUT_DIR}/tb522_sm8750_mojito.dtb"
+cp -f "Build/PakalaPkg/${BUILD_TARGET}_CLANGPDB/FV/SM8750_EFI.fd" "${INTERMEDIATES_OUT}/SM8750_EFI_TB522_NOSB.fd"
+if [ -f "Platforms/PakalaPkg/Device/${TARGET_DEVICE}/DeviceTreeBlob/Android/android-tb522.dtb" ]; then
+    cp -f "Platforms/PakalaPkg/Device/${TARGET_DEVICE}/DeviceTreeBlob/Android/android-tb522.dtb" "${INTERMEDIATES_OUT}/tb522_sm8750_mojito.dtb"
 fi
 
 python3 PythonLibs/mkbootimg.py \
     --header_version 4 \
     --kernel Build/PakalaPkg/bootpayload.bin \
-    -o Build/PakalaPkg/lenovo-tb522_v4.img \
+    -o "Build/PakalaPkg/${TARGET_DEVICE}_v4.img" \
     --pagesize 4096 \
     --os_version 13.0.0 \
     --os_patch_level 2023-04-01
 
-# Clean stale v3 / revisioned / rm10 outputs
-rm -f "${OUT_DIR}"/uefi_tb522_nosb_v3*.img \
-      "${OUT_DIR}"/uefi_tb522_nosb_v4_r*.img \
+# Clean stale legacy flat outputs in output/
+rm -f "${OUT_DIR}"/uefi_tb522_nosb_v*.img \
       "${OUT_DIR}/uefi_rm10_repro_v3.img" \
-      "${OUT_DIR}/SM8750_EFI_RM10_NOSB.fd" 2>/dev/null || true
+      "${OUT_DIR}"/SM8750_EFI_*_NOSB.fd \
+      "${OUT_DIR}/tb522_sm8750_mojito.dtb" \
+      "${OUT_DIR}/pabl_ota_bridge.zip" \
+      "${OUT_DIR}/update.json" \
+      "${OUT_DIR}/verification_report.json" 2>/dev/null || true
 
-cp -f Build/PakalaPkg/lenovo-tb522_v4.img "${OUT_DIR}/uefi_tb522_nosb_v4.img"
+cp -f "Build/PakalaPkg/${TARGET_DEVICE}_v4.img" "${IMAGES_OUT}/uefi_tb522_nosb_v4.img"
 
 if [ "${BUILD_RM10:-0}" -eq 1 ]; then
-    python3 Platforms/PakalaPkg/PlatformBuildNoSb.py TARGET=DEBUG TARGET_DEVICE=nubia-rm10
-    cp -f Build/PakalaPkg/DEBUG_CLANGPDB/FV/SM8750_EFI.fd "${OUT_DIR}/SM8750_EFI_RM10_NOSB.fd"
-    cp -f Build/PakalaPkg/nubia-rm10.img "${OUT_DIR}/uefi_rm10_repro_v3.img"
+    RM10_PRODUCT_OUT="${OUT_DIR}/target/product/${BUILD_SOC}/nubia-rm10/${BUILD_VARIANT}"
+    mkdir -p "${RM10_PRODUCT_OUT}/images" "${RM10_PRODUCT_OUT}/intermediates"
+    python3 Platforms/PakalaPkg/PlatformBuildNoSb.py "TARGET=${BUILD_TARGET}" TARGET_DEVICE=nubia-rm10
+    cp -f "Build/PakalaPkg/${BUILD_TARGET}_CLANGPDB/FV/SM8750_EFI.fd" "${RM10_PRODUCT_OUT}/intermediates/SM8750_EFI_RM10_NOSB.fd"
+    cp -f Build/PakalaPkg/nubia-rm10.img "${RM10_PRODUCT_OUT}/images/uefi_rm10_repro_v3.img"
 fi
 
 if [ "${BUILD_MODULE:-1}" -eq 1 ]; then
@@ -350,18 +364,26 @@ if [ "${BUILD_MODULE:-1}" -eq 1 ]; then
        [ -n "${ANDROID_NDK_HOME:-}" ] || \
        [ -d "/usr/local/lib/android/sdk/ndk" ]; then
         bash "${REPO_WIN}/android_ota/build_module.sh"
-        cp -f "${REPO_WIN}/android_ota/output/pabl_ota_bridge.zip" "${OUT_DIR}/pabl_ota_bridge.zip"
+        cp -f "${REPO_WIN}/android_ota/output/pabl_ota_bridge.zip" "${COMMON_OUT}/pabl_ota_bridge.zip"
     else
         echo "WARN: Android NDK not found; skipping android_ota/build_module.sh." >&2
     fi
 fi
 
 if [ "${GENERATE_UPDATE_JSON:-1}" -eq 1 ]; then
-    echo "[8/8] Generating output/update.json..."
+    echo "[8/8] Generating ${PRODUCT_OUT}/update.json..."
     python3 "${REPO_WIN}/scripts/generate_update_json.py" \
-        --pabl-img "${OUT_DIR}/uefi_tb522_nosb_v4.img" \
-        --out "${OUT_DIR}/update.json"
+        --pabl-img "${IMAGES_OUT}/uefi_tb522_nosb_v4.img" \
+        --out "${PRODUCT_OUT}/update.json"
 fi
 
 echo "=== BUILD COMPLETE ==="
-ls -lh "${OUT_DIR}"
+echo "Images:        ${IMAGES_OUT}"
+ls -lh "${IMAGES_OUT}"
+echo "Intermediates: ${INTERMEDIATES_OUT}"
+ls -lh "${INTERMEDIATES_OUT}"
+echo "Common:        ${COMMON_OUT}"
+ls -lh "${COMMON_OUT}"
+if [ -f "${PRODUCT_OUT}/update.json" ]; then
+    echo "Manifest:      ${PRODUCT_OUT}/update.json"
+fi
