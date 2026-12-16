@@ -15,23 +15,23 @@
 
 本方案以独立 KernelSU 模块运行（无需 `hybrid_mount` 等任何 MetaMount 元模块，模块安装包不包含 `system/` 目录），源码位于仓库 `android_ota/` 目录，由三个原生 AArch64 组件组成：
 
-- `pabl_otad`（根权限后台守护进程与 CLI 工具，监听 `/dev/pabl_ota/otad.sock`）
+- `pabld`（根权限后台守护进程与 CLI 工具，监听 `/dev/pabl_ota/pabld.sock`）
 - `pabl_ue_shim`（暂存于 `/dev/pabl_ota/pabl_ue_shim` 的轻量入口包装器）
 - `libpabl_ue_hook.so`（暂存于 `/dev/pabl_ota/lib64_layer/libpabl_ue_hook.so`、仅在 `update_engine` 私有命名空间内通过只读 OverlayFS 暴露并经 `LD_PRELOAD` 注入的 `IBootControl::setActiveBootSlot` 拦截钩子）
 
 ### 1. 免元模块瞬态注入、私有命名空间与影子块设备
 
-1. 在 `post-fs-data.sh` 阶段，脚本创建权限收紧为 `0700` 的纯内存运行目录 `/dev/pabl_ota`（普通应用无法探测），将 `pabl_ue_shim`、`libpabl_ue_hook.so`（放入 `/dev/pabl_ota/lib64_layer` 并设置对应 SELinux 标签）与 `pabl_otad` 复制至 `tmpfs` 后启动守护进程；此阶段不执行任何全局挂载，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。
-2. `pabl_otad` 启动后准备两类基于 `/dev/loop-control`（4096 字节块大小、匹配原厂 SELinux 标签）的本地影子设备：
+1. 在 `post-fs-data.sh` 阶段，脚本创建权限收紧为 `0700` 的纯内存运行目录 `/dev/pabl_ota`（普通应用无法探测），将 `pabl_ue_shim`、`libpabl_ue_hook.so`（放入 `/dev/pabl_ota/lib64_layer` 并设置对应 SELinux 标签）与 `pabld` 复制至 `tmpfs` 后启动守护进程；此阶段不执行任何全局挂载，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。
+2. `pabld` 启动后准备两类基于 `/dev/loop-control`（4096 字节块大小、匹配原厂 SELinux 标签）的本地影子设备：
    - 3 个 GPT 洞可读写 loop 设备（`vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：从 `/dev/block/sde` 对应物理 LBA 预读内容做初始种子，并记录初始 SHA-256。
    - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；`abl_<active>`、`xbl_<active>`（通过配置 `pinned_partitions=abl,xbl` 控制）来自 `/data/adb/pabl_ota/stock/slot_<active>/` 归档的原厂基线；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，亦同步挂出 `init_boot_<active>` 只读影子，避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
-3. 零冲突关机卸载：`pabl_otad` 内部通过独立线程调用 Bionic `__system_property_wait()` 持续监听 `sys.powerctl`、`sys.shutdown.requested` 与 `init.svc.vold`（由 `running` 离开至 `stopping`/`stopped`），在系统重启或关机初期（先于 `sysrq: Terminate All Tasks` 与 `init` 首次尝试卸载 `/data`）立即置位退出状态、确保全局 `/system/bin/update_engine` 无任何残留挂载、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出。
-4. 零残留瞬态热切与私有命名空间接管：独立线程等待 `init.svc.update_engine=running` 且确认 `zygote`（含 `zygote_secondary`）已完成 `CLONE_NEWNS` 命名空间隔离后，执行一次毫秒级瞬态注入：`ctl.stop update_engine` -> 将 `/dev/pabl_ota/pabl_ue_shim` 临时 bind-mount 至 `/system/bin/update_engine` -> `ctl.start update_engine`。`pabl_ue_shim` 启动即调用 `unshare(CLONE_NEWNS)` 并发起 `PREPARE_NS <pid>`；`pabl_otad` 通过 `setns()` 进入该私有命名空间，先调用 `umount2("/system/bin/update_engine", MNT_DETACH)` 揭掉顶层 shim 以露出底层原厂二进制，再以只读多 `lowerdir` OverlayFS（`lowerdir=/dev/pabl_ota/lib64_layer:/system/lib64`）将 `libpabl_ue_hook.so` 仅暴露给该私有命名空间，并用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name` 指向影子 loop（其余目标分区全部直通真实物理分区）。`PREPARE_NS` 返回或超时后，`pabl_otad` 立即在全局命名空间无条件卸载 `/system/bin/update_engine` 临时挂载，从而做到全局 `/proc/self/mountinfo` 零残留（不依赖 `try_umount` 或 SUSFS，也不牵连 `modules.img` 与 `/data` 卸载耗时）；同时通过 `pidfd_open` 监控 `update_engine` 进程存活，运行期意外退出时自动重注。
+3. 零冲突关机卸载：`pabld` 内部通过独立线程调用 Bionic `__system_property_wait()` 持续监听 `sys.powerctl`、`sys.shutdown.requested` 与 `init.svc.vold`（由 `running` 离开至 `stopping`/`stopped`），在系统重启或关机初期（先于 `sysrq: Terminate All Tasks` 与 `init` 首次尝试卸载 `/data`）立即置位退出状态、确保全局 `/system/bin/update_engine` 无任何残留挂载、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出。
+4. 零残留瞬态热切与私有命名空间接管：独立线程等待 `init.svc.update_engine=running` 且确认 `zygote`（含 `zygote_secondary`）已完成 `CLONE_NEWNS` 命名空间隔离后，执行一次毫秒级瞬态注入：`ctl.stop update_engine` -> 将 `/dev/pabl_ota/pabl_ue_shim` 临时 bind-mount 至 `/system/bin/update_engine` -> `ctl.start update_engine`。`pabl_ue_shim` 启动即调用 `unshare(CLONE_NEWNS)` 并发起 `PREPARE_NS <pid>`；`pabld` 通过 `setns()` 进入该私有命名空间，先调用 `umount2("/system/bin/update_engine", MNT_DETACH)` 揭掉顶层 shim 以露出底层原厂二进制，再以只读多 `lowerdir` OverlayFS（`lowerdir=/dev/pabl_ota/lib64_layer:/system/lib64`）将 `libpabl_ue_hook.so` 仅暴露给该私有命名空间，并用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name` 指向影子 loop（其余目标分区全部直通真实物理分区）。`PREPARE_NS` 返回或超时后，`pabld` 立即在全局命名空间无条件卸载 `/system/bin/update_engine` 临时挂载，从而做到全局 `/proc/self/mountinfo` 零残留（不依赖 `try_umount` 或 SUSFS，也不牵连 `modules.img` 与 `/data` 卸载耗时）；同时通过 `pidfd_open` 监控 `update_engine` 进程存活，运行期意外退出时自动重注。
 5. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
 
 ### 2. Fail-Closed 切槽拦截与自动迁移流水线
 
-`update_engine` 完成全部目标分区写入与 SHA-256 校验后，在发布“已更新，需要重启”状态前会调用 AIDL 接口 `BpBootControl::setActiveBootSlot(target_slot)`。`libpabl_ue_hook.so` 同步拦截该调用并向 `pabl_otad` 发起 `MIGRATE <target_slot>`：
+`update_engine` 完成全部目标分区写入与 SHA-256 校验后，在发布“已更新，需要重启”状态前会调用 AIDL 接口 `BpBootControl::setActiveBootSlot(target_slot)`。`libpabl_ue_hook.so` 同步拦截该调用并向 `pabld` 发起 `MIGRATE <target_slot>`：
 
 1. 预检 `/data/adb/pabl_ota/pinned/` 下全部固定启动链镜像（`abl.img`、`xbl.img`）的完整性、`.sha256` 校验与目标分区尺寸匹配性；启用 `ksud_patch_ota=1` 时同步预检 `ksud` 路径与 KMI 版本。
 2. 检查 3 个 GPT 洞的实时内容；若内容被本次 OTA 修改，则写回 `/dev/block/sde` 对应 LBA 并回读校验 SHA-256。
@@ -70,7 +70,7 @@ bash android_ota/build_module.sh
 
 按真实装机顺序，用户通常已经刷入 PABL-FB 与可用 NO_AVB `abl`/`xbl` 并开机进入 Android，随后安装 `pabl_ota_bridge.zip`：
 
-1. 安装模块时，`customize.sh` 会自动执行 `pabl_otad capture-pinned`（守护进程启动时亦会兜底执行），直接从当前已成功启动的活动槽位抓取可工作的 NO_AVB `abl`/`xbl` 存入 `/data/adb/pabl_ota/pinned/`（带 `.sha256` 与 `pinned.meta`）。此步骤不会触碰 `stock/` 目录，因此绝不会污染基线。
+1. 安装模块时，`customize.sh` 会自动执行 `pabld capture-pinned`（守护进程启动时亦会兜底执行），直接从当前已成功启动的活动槽位抓取可工作的 NO_AVB `abl`/`xbl` 存入 `/data/adb/pabl_ota/pinned/`（带 `.sha256` 与 `pinned.meta`）。此步骤不会触碰 `stock/` 目录，因此绝不会污染基线。
 2. 此时全量 OTA 已立即就绪；针对增量 OTA，请根据手头是否保留当前系统版本的纯净原厂镜像选择对应路径：
 
 路径 A：手头保留当前系统版本未修改的原厂 `abl`/`xbl`（可立即支持增量 OTA）
@@ -78,7 +78,7 @@ bash android_ota/build_module.sh
 通过 `init-baseline` 导入纯净原厂基线（`--slot` 省略时自动识别当前活动槽；`pinned/` 已有时无需重复传入 `--pinned-*`；若当前槽位仍为旧版 `LEGACY_V1` 尾随容器，可先刷入新版 PABL-FB 并重刷一次 `kernel_boot`，或附带 `--stock-boot`）：
 
 ```sh
-/data/adb/modules/pabl_ota_bridge/bin/pabl_otad init-baseline \
+/data/adb/modules/pabl_ota_bridge/bin/pabld init-baseline \
   --stock-abl /data/local/tmp/stock_abl_b.img \
   --stock-xbl /data/local/tmp/stock_xbl_b.img \
   --stock-boot /data/local/tmp/stock_boot_b.img
@@ -86,26 +86,26 @@ bash android_ota/build_module.sh
 
 路径 B：当前版本已预先替换 `abl`/`xbl` 且未留存当前版本的纯净原厂备份（先全量自愈）
 
-无需执行 `init-baseline`，切勿将已替换的现役 `/dev/block/by-name/abl_<active>` 或 `xbl_<active>` 导入 `stock/`（`pabl_otad` 内置脏基线拦截会主动拒绝任何与 `pinned/` 或现役已替换分区哈希一致的输入以及 `/dev/block/` 设备路径；仅当确认旧版系统原厂 `abl`/`xbl` 原生支持 NO_AVB 时才可显式附加 `--stock-is-native-noavb`）。直接执行一次全量 OTA，`pabl_otad` 会在迁移期间自动归档新槽纯净原厂 `abl`/`xbl` 并写入 `baseline.meta`（`state=CLEAN`）及无损 `LOSSLESS_V2` 尾随 `boot`，自此后续全部增量 OTA 即可全自动正常进行。
+无需执行 `init-baseline`，切勿将已替换的现役 `/dev/block/by-name/abl_<active>` 或 `xbl_<active>` 导入 `stock/`（`pabld` 内置脏基线拦截会主动拒绝任何与 `pinned/` 或现役已替换分区哈希一致的输入以及 `/dev/block/` 设备路径；仅当确认旧版系统原厂 `abl`/`xbl` 原生支持 NO_AVB 时才可显式附加 `--stock-is-native-noavb`）。直接执行一次全量 OTA，`pabld` 会在迁移期间自动归档新槽纯净原厂 `abl`/`xbl` 并写入 `baseline.meta`（`state=CLEAN`）及无损 `LOSSLESS_V2` 尾随 `boot`，自此后续全部增量 OTA 即可全自动正常进行。
 
 可通过以下命令随时检查基线纯净状态、当前活动槽 `boot` 容器状态以及全量/增量 OTA 就绪度：
 
 ```sh
-/data/adb/modules/pabl_ota_bridge/bin/pabl_otad status
-/data/adb/modules/pabl_ota_bridge/bin/pabl_otad verify-boot /dev/block/by-name/boot_b
+/data/adb/modules/pabl_ota_bridge/bin/pabld status
+/data/adb/modules/pabl_ota_bridge/bin/pabld verify-boot /dev/block/by-name/boot_b
 ```
 
 常用运行日志、状态反馈与 CLI 管理：
 
-- 动态模块描述：`pabl_otad` 会在安装、启动、基线变更以及 OTA 迁移成功/失败时自动原子更新 `/data/adb/modules/pabl_ota_bridge/module.prop` 的 `description=` 行，在 KernelSU 管理器模块列表直接展示实时状态（如 `[Status: Baseline ✅ | Pinned ✅]`、`[Status: Baseline ❌ | Pinned ✅, apply full OTA or init-baseline first]` 或 `[Status: ERROR ❌, boot signature mismatch!]`）。
-- 手动刷新与错误清理：可执行 `pabl_otad update-prop` 立即重新计算描述状态；若需清除持久化错误提示（`/data/adb/pabl_ota/last_error.txt`），可执行 `pabl_otad clear-error`。
-- 启动与守护进程日志：`/data/adb/pabl_ota/logs/otad.log`、`/data/adb/pabl_ota/logs/service.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`
+- 动态模块描述：`pabld` 会在安装、启动、基线变更以及 OTA 迁移成功/失败时自动原子更新 `/data/adb/modules/pabl_ota_bridge/module.prop` 的 `description=` 行，在 KernelSU 管理器模块列表直接展示实时状态（如 `[Status: Baseline ✅ | Pinned ✅]`、`[Status: Baseline ❌ | Pinned ✅, apply full OTA or init-baseline first]` 或 `[Status: ERROR ❌, boot signature mismatch!]`）。
+- 手动刷新与错误清理：可执行 `pabld update-prop` 立即重新计算描述状态；若需清除持久化错误提示（`/data/adb/pabl_ota/last_error.txt`），可执行 `pabld clear-error`。
+- 启动与守护进程日志：`/data/adb/pabl_ota/logs/pabld.log`、`/data/adb/pabl_ota/logs/service.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`
 - 最近一次迁移与错误摘要：`/data/adb/pabl_ota/last_migration.txt`、`/data/adb/pabl_ota/last_error.txt`
 - 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_patch_ota`、`ksud_kmi`、`update_manifest_url`）
 
 ## 模块自更新、极简 WebUI 与 `misc+0x2000` 更新联动
 
-模块通过 `module.prop` 中的 `updateJson` 对接 KernelSU 原生更新检查，并内置极简单页 WebUI（`webroot/index.html`，无 `action.sh`），通过 `ksu.exec()` 调用 `pabl_otad` 管理模块与 PABL-FB 的版本检测及状态同步：
+模块通过 `module.prop` 中的 `updateJson` 对接 KernelSU 原生更新检查，并内置极简单页 WebUI（`webroot/index.html`，无 `action.sh`），通过 `ksu.exec()` 调用 `pabld` 管理模块与 PABL-FB 的版本检测及状态同步：
 
 - 统一清单 `update.json`：仓库根目录 `update.json` 同时包含 KernelSU 标准字段（`version`、`versionCode`、`zipUrl`、`changelog`）与扩展对象 `pabl_fb`（`version`、`versionCode`、`imgUrl`、`sha256`、`changelog`）。模块与 PABL-FB 的整数版本号（`versionCode`）均由 `git rev-list --count HEAD` 生成，版本名读取根目录 `VERSION`（格式 `vx.y.z[-rc1|-rc2|-dev|-beta]`）。
 - WebUI 功能（KernelSU 管理器内打开）：
@@ -116,14 +116,14 @@ bash android_ota/build_module.sh
   - 支持在系统内直接就地刷入 PABL-FB 前段（自动探测并刷入所有包含有效 PABL-FB 魔数的 `boot_a`/`boot_b` 槽位，先写非活动槽再写活动槽，严格保留 `0x7FF000` `PABT` 元数据与尾随 Android 内核，并在完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 及 `.sha256`）：
     - 在线下载更新（`update.json`）：强制要求 `pabl_fb.sha256` 为有效 64 位 SHA-256 十六进制串，下载并校验哈希通过后分段写入暂存区刷入。
     - 本地文件或路径刷入：支持网页文件选择器上传或直接指定设备本地路径，对输入镜像执行 BootImg v3/v4 头、`PurePayloadEnd <= 0x7FF000`、零填充尾部、BootShim `ARMd`（`+0x38`）、UEFI `_FVH`（`+0x98`）及完整 gzip 流校验后刷入。
-  - 支持手动写入测试版本号、忽略当前远端版本（`dismissed_ver_code`）或清除 `misc+0x2000` 提示，以及刷新 `pabl_otad status`。
-- 新增 `pabl_otad` 更新联动与刷入子命令：
-  - `pabl_otad update-hint-get [--json] [--misc-file <path>]`：读取当前运行版本、模块版本、双槽 PABL-FB 状态、`pinned/pabl_fb.img` 哈希、`misc+0x1000` 的 `Primary Boot OS` / 一次性标志状态与 `misc+0x2000` 提示状态。
-  - `pabl_otad reboot-pabl [--no-reboot] [--force] [--misc-file <path>]`：校验当前活动槽位包含有效 PABL-FB（可通过 `--force` 跳过）后，向 `misc+0x1000` 写入一次性 `PABL-FB` 停留标志（保留原有 `Primary Boot OS` 与日志开关），并触发系统重启进入 PABL-FB；传入 `--no-reboot` 时仅写入标志而不立即重启。
-  - `pabl_otad update-hint-set --pabl-code <u32> --pabl-name <str> [--mod-code <u32>] [--mod-name <str>] [--module-upd <0|1>] [--enabled <0|1>] [--reset-dismiss] [--misc-file <path>]`：在 `misc+0x2000` 写入带 IEEE CRC32 校验的更新提示并回读验证，不触碰 `0x0000` BCB、`0x1000` 启动配置及 `0x8000` Virtual A/B 区域。
-  - `pabl_otad update-hint-dismiss [--pabl-code <u32>] [--misc-file <path>]`：记录已忽略版本号，抑制 PABL-FB 重复提示直到出现更高版本。
-  - `pabl_otad update-hint-clear [--misc-file <path>]`：清零 `misc+0x2000` 更新提示结构体并回读验证。
-  - `pabl_otad config-set-url <url>`：校验并原子更新 `config.conf` 中的 `update_manifest_url`。
-  - `pabl_otad stage-b64 <--begin b64|--append b64|--commit|--abort>`：供 WebUI 将浏览器下载或选取的 PABL-FB 镜像分片暂存至 `/data/adb/pabl_ota/work/pabl_stage.img`。
-  - `pabl_otad flash-pabl <img_path> [--sha256 <64hex>] [--slot auto|a|b|ab]`：校验并就地更新存在 PABL-FB 的槽位前段（刷前备份旧前段、写后全量回读 SHA-256 校验、校验 `PABT` 完整性，异常自动回滚），完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 并清理过期 `src_boot.meta`。
-  - `pabl_otad sync-rtc-anchor [--force] [--misc-file <path>]`：读取当前硬件 RTC 原始计数（`/sys/class/rtc/rtc0/since_epoch` 或 `/dev/rtc0`）、系统 UTC 时间与本地时区偏移，将其写入 `misc+0x2100`（`PABL_RTC_ANCHOR`，与 `+0x2000` 更新提示互不干扰）。该操作会在 `service.sh` 检测到 `sys.boot_completed=1` 以及 `pabl_otad` 收到关机/重启触发退出前自动执行；当未传 `--force` 且已有有效锚点的推算偏差不超过 60 秒且时区未变时自动跳过写入，以减少对 `misc` 闪存的无效擦写。
+  - 支持手动写入测试版本号、忽略当前远端版本（`dismissed_ver_code`）或清除 `misc+0x2000` 提示，以及刷新 `pabld status`。
+- 新增 `pabld` 更新联动与刷入子命令：
+  - `pabld update-hint-get [--json] [--misc-file <path>]`：读取当前运行版本、模块版本、双槽 PABL-FB 状态、`pinned/pabl_fb.img` 哈希、`misc+0x1000` 的 `Primary Boot OS` / 一次性标志状态与 `misc+0x2000` 提示状态。
+  - `pabld reboot-pabl [--no-reboot] [--force] [--misc-file <path>]`：校验当前活动槽位包含有效 PABL-FB（可通过 `--force` 跳过）后，向 `misc+0x1000` 写入一次性 `PABL-FB` 停留标志（保留原有 `Primary Boot OS` 与日志开关），并触发系统重启进入 PABL-FB；传入 `--no-reboot` 时仅写入标志而不立即重启。
+  - `pabld update-hint-set --pabl-code <u32> --pabl-name <str> [--mod-code <u32>] [--mod-name <str>] [--module-upd <0|1>] [--enabled <0|1>] [--reset-dismiss] [--misc-file <path>]`：在 `misc+0x2000` 写入带 IEEE CRC32 校验的更新提示并回读验证，不触碰 `0x0000` BCB、`0x1000` 启动配置及 `0x8000` Virtual A/B 区域。
+  - `pabld update-hint-dismiss [--pabl-code <u32>] [--misc-file <path>]`：记录已忽略版本号，抑制 PABL-FB 重复提示直到出现更高版本。
+  - `pabld update-hint-clear [--misc-file <path>]`：清零 `misc+0x2000` 更新提示结构体并回读验证。
+  - `pabld config-set-url <url>`：校验并原子更新 `config.conf` 中的 `update_manifest_url`。
+  - `pabld stage-b64 <--begin b64|--append b64|--commit|--abort>`：供 WebUI 将浏览器下载或选取的 PABL-FB 镜像分片暂存至 `/data/adb/pabl_ota/work/pabl_stage.img`。
+  - `pabld flash-pabl <img_path> [--sha256 <64hex>] [--slot auto|a|b|ab]`：校验并就地更新存在 PABL-FB 的槽位前段（刷前备份旧前段、写后全量回读 SHA-256 校验、校验 `PABT` 完整性，异常自动回滚），完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 并清理过期 `src_boot.meta`。
+  - `pabld sync-rtc-anchor [--force] [--misc-file <path>]`：读取当前硬件 RTC 原始计数（`/sys/class/rtc/rtc0/since_epoch` 或 `/dev/rtc0`）、系统 UTC 时间与本地时区偏移，将其写入 `misc+0x2100`（`PABL_RTC_ANCHOR`，与 `+0x2000` 更新提示互不干扰）。该操作会在 `service.sh` 检测到 `sys.boot_completed=1` 以及 `pabld` 收到关机/重启触发退出前自动执行；当未传 `--force` 且已有有效锚点的推算偏差不超过 60 秒且时区未变时自动跳过写入，以减少对 `misc` 闪存的无效擦写。

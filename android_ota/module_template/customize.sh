@@ -4,7 +4,7 @@ SKIPUNZIP=0
 ui_print "- Installing PABL-FB OTA Bridge"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
-set_perm "$MODPATH/bin/pabl_otad" 0 0 0755
+set_perm "$MODPATH/bin/pabld" 0 0 0755
 set_perm "$MODPATH/bin/pabl_ue_shim" 0 2000 0755 u:object_r:update_engine_exec:s0
 set_perm "$MODPATH/lib64/libpabl_ue_hook.so" 0 0 0644 u:object_r:system_lib_file:s0
 
@@ -35,14 +35,14 @@ fi
 rm -f /data/adb/pabl_ota/last_error.txt
 
 ui_print "- Capturing working NO_AVB abl/xbl from active slot into pinned/..."
-if PABL_MODULE_PROP="$MODPATH/module.prop" "$MODPATH/bin/pabl_otad" capture-pinned; then
+if PABL_MODULE_PROP="$MODPATH/module.prop" "$MODPATH/bin/pabld" capture-pinned; then
     ui_print "- Full OTA is ready immediately (target slot self-heals to CLEAN stock after 1st Full OTA)."
 else
     ui_print "! Warning: capture-pinned could not run in installer; daemon will retry at boot."
-    PABL_MODULE_PROP="$MODPATH/module.prop" "$MODPATH/bin/pabl_otad" update-prop 2>/dev/null || true
+    PABL_MODULE_PROP="$MODPATH/module.prop" "$MODPATH/bin/pabld" update-prop 2>/dev/null || true
 fi
 
 ui_print "- Data directory ready: /data/adb/pabl_ota"
 ui_print "- For immediate Incremental OTA on the current OS build, import genuine unmodified stock abl/xbl via:"
-ui_print "  pabl_otad init-baseline --stock-abl <clean_abl.img> --stock-xbl <clean_xbl.img>"
-ui_print "- Do NOT dump replaced live partitions into stock/ (pabl_otad refuses dirty baselines)."
+ui_print "  pabld init-baseline --stock-abl <clean_abl.img> --stock-xbl <clean_xbl.img>"
+ui_print "- Do NOT dump replaced live partitions into stock/ (pabld refuses dirty baselines)."

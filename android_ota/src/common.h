@@ -30,7 +30,7 @@ extern "C" {
 #define PABL_SECTOR_SIZE            4096ULL
 
 #define PABL_RUN_DIR                "/dev/pabl_ota"
-#define PABL_SOCK_PATH              "/dev/pabl_ota/otad.sock"
+#define PABL_SOCK_PATH              "/dev/pabl_ota/pabld.sock"
 #define PABL_SHIM_PATH              "/dev/pabl_ota/pabl_ue_shim"
 #define PABL_LIB64_LAYER_DIR        "/dev/pabl_ota/lib64_layer"
 #define PABL_LIB64_HOOK_FILE        "/dev/pabl_ota/lib64_layer/libpabl_ue_hook.so"
@@ -47,7 +47,7 @@ extern "C" {
 #define PABL_STAGE_TMP_PATH         "/data/adb/pabl_ota/work/pabl_stage.img.tmp"
 #define PABL_STAGE_IMG_PATH         "/data/adb/pabl_ota/work/pabl_stage.img"
 #define PABL_LOGS_DIR               "/data/adb/pabl_ota/logs"
-#define PABL_LOG_FILE               "/data/adb/pabl_ota/logs/otad.log"
+#define PABL_LOG_FILE               "/data/adb/pabl_ota/logs/pabld.log"
 #define PABL_KSUD_LOG_FILE          "/data/adb/pabl_ota/logs/ksud_patch.log"
 #define PABL_KSUD_TMP_DIR           "/data/adb/pabl_ota/work/ksud_tmp"
 #define PABL_LAST_MIG_FILE          "/data/adb/pabl_ota/last_migration.txt"

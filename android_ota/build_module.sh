@@ -107,14 +107,14 @@ echo "[2/5] Building libpabl_ue_hook.so (AArch64)..."
     -lbinder_ndk -ldl -llog \
     -o "$STAGE_DIR/lib64/libpabl_ue_hook.so"
 
-echo "[3/5] Building pabl_otad (AArch64)..."
+echo "[3/5] Building pabld (AArch64)..."
 "$CC" "${COMMON_CFLAGS[@]}" "${COMMON_LDFLAGS[@]}" -pthread \
-    "$SCRIPT_DIR/src/pabl_otad.c" \
+    "$SCRIPT_DIR/src/pabld.c" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     -lz \
-    -o "$STAGE_DIR/bin/pabl_otad"
+    -o "$STAGE_DIR/bin/pabld"
 
 echo "[4/5] Building and running host test binaries..."
 clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
@@ -139,7 +139,7 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."
 READELF_BIN="$(command -v llvm-readelf || echo "${NDK_BIN}/llvm-readelf")"
-"$READELF_BIN" -n "$STAGE_DIR/bin/pabl_ue_shim" "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/bin/pabl_otad" | grep -E "File:|BTI|PAC" || true
+"$READELF_BIN" -n "$STAGE_DIR/bin/pabl_ue_shim" "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/bin/pabld" | grep -E "File:|BTI|PAC" || true
 "$READELF_BIN" -Ws "$STAGE_DIR/lib64/libpabl_ue_hook.so" | grep "_ZN4aidl7android8hardware4boot13BpBootControl17setActiveBootSlotEi"
 
 if [[ -e "$STAGE_DIR/system" ]]; then
@@ -147,7 +147,7 @@ if [[ -e "$STAGE_DIR/system" ]]; then
     exit 1
 fi
 
-chmod 0755 "$STAGE_DIR/bin/pabl_otad" "$STAGE_DIR/bin/pabl_ue_shim" \
+chmod 0755 "$STAGE_DIR/bin/pabld" "$STAGE_DIR/bin/pabl_ue_shim" \
     "$STAGE_DIR/post-fs-data.sh" "$STAGE_DIR/service.sh" "$STAGE_DIR/customize.sh" "$STAGE_DIR/uninstall.sh"
 chmod 0644 "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/module.prop" "$STAGE_DIR/sepolicy.rule"
 find "$STAGE_DIR/webroot" -type d -exec chmod 0755 {} +
@@ -172,7 +172,7 @@ with zipfile.ZipFile(out, 'r') as zf:
         print('ERROR: unexpected system/ entries in zip:', bad, file=sys.stderr)
         sys.exit(1)
     required = {
-        'bin/pabl_otad',
+        'bin/pabld',
         'bin/pabl_ue_shim',
         'lib64/libpabl_ue_hook.so',
         'webroot/index.html',
@@ -180,6 +180,9 @@ with zipfile.ZipFile(out, 'r') as zf:
         'webroot/locales/en.js',
         'webroot/locales/zh-CN.js',
     }
+    if 'bin/pabl_otad' in names:
+        print('ERROR: stale bin/pabl_otad entry found in zip', file=sys.stderr)
+        sys.exit(1)
     missing = required - set(names)
     if missing:
         print('ERROR: missing required entries in zip:', sorted(missing), file=sys.stderr)

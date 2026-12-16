@@ -12,7 +12,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define PABL_SOCK_PATH "/dev/pabl_ota/otad.sock"
+#define PABL_SOCK_PATH "/dev/pabl_ota/pabld.sock"
 #define LOG_TAG "PablUeHook"
 
 namespace ndk {
@@ -182,9 +182,9 @@ static int request_migrate_slot(int32_t target_slot, char *err_buf, size_t err_s
             if (strncmp(resp, "ERR ", 4) == 0) {
                 snprintf(err_buf, err_sz, "%s", resp + 4);
             } else if (resp[0] != '\0') {
-                snprintf(err_buf, err_sz, "unexpected otad reply: %s", resp);
+                snprintf(err_buf, err_sz, "unexpected pabld reply: %s", resp);
             } else {
-                snprintf(err_buf, err_sz, "empty reply from pabl_otad");
+                snprintf(err_buf, err_sz, "empty reply from pabld");
             }
             return -1;
         }
@@ -192,13 +192,13 @@ static int request_migrate_slot(int32_t target_slot, char *err_buf, size_t err_s
         int saved_errno = errno;
         close(fd);
         if (saved_errno != ENOENT && saved_errno != ECONNREFUSED) {
-            snprintf(err_buf, err_sz, "connect otad.sock failed: %s", strerror(saved_errno));
+            snprintf(err_buf, err_sz, "connect pabld.sock failed: %s", strerror(saved_errno));
             return -1;
         }
         usleep(200000); /* 200ms * 50 = 10s */
     }
 
-    snprintf(err_buf, err_sz, "timed out connecting to pabl_otad");
+    snprintf(err_buf, err_sz, "timed out connecting to pabld");
     return -1;
 }
 

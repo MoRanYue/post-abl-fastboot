@@ -133,7 +133,7 @@
 
 <script src="i18n.js"></script>
 <script>
-var OTAD_BIN = "/data/adb/modules/pabl_ota_bridge/bin/pabl_otad";
+var PABLD_BIN = "/data/adb/modules/pabl_ota_bridge/bin/pabld";
 var STAGE_IMG = "/data/adb/pabl_ota/work/pabl_stage.img";
 var gState = null;
 var gRemotePabl = null;
@@ -311,8 +311,8 @@ function ksuExec(cmd) {
   });
 }
 
-async function runOtad(args) {
-  var cmd = "[ -x " + shQuote(OTAD_BIN) + " ] && BIN=" + shQuote(OTAD_BIN) + " || BIN=/dev/pabl_ota/pabl_otad; $BIN " + args;
+async function runPabld(args) {
+  var cmd = "[ -x " + shQuote(PABLD_BIN) + " ] && BIN=" + shQuote(PABLD_BIN) + " || BIN=/dev/pabl_ota/pabld; $BIN " + args;
   var res = await ksuExec(cmd);
   if (res.errno !== 0) {
     throw new Error((res.stderr || res.stdout || t("err.exitCode", { code: res.errno })).trim());
@@ -418,7 +418,7 @@ function renderDynamicUi() {
 
 async function loadState() {
   try {
-    var raw = await runOtad("update-hint-get --json");
+    var raw = await runPabld("update-hint-get --json");
     var st = JSON.parse(raw);
     gState = st;
     renderState();
@@ -435,7 +435,7 @@ async function loadState() {
 async function saveManifestUrl() {
   var url = document.getElementById("manifest_url").value.trim();
   try {
-    var out = await runOtad("config-set-url " + shQuote(url));
+    var out = await runPabld("config-set-url " + shQuote(url));
     setMsg(out.trim(), "ok");
     await loadState();
   } catch (e) {
@@ -493,7 +493,7 @@ async function checkUpdates() {
                 " --mod-name " + shQuote(rModVer) +
                 " --module-upd " + (modNew ? "1" : "0") +
                 " --enabled 1";
-      await runOtad(cmd);
+      await runPabld(cmd);
     }
     await loadState();
     setMsgKey("msg.checkUpdatesDone", null, (modNew || pablNew) ? "warn" : "ok");
@@ -542,14 +542,14 @@ async function stageAndFlashBytes(bytes, expectedSha256) {
     while (offset < total) {
       var end = Math.min(offset + chunkSz, total);
       var b64 = uint8ToB64(u8.subarray(offset, end));
-      await runOtad("stage-b64 " + (first ? "--begin " : "--append ") + shQuote(b64));
+      await runPabld("stage-b64 " + (first ? "--begin " : "--append ") + shQuote(b64));
       first = false;
       offset = end;
       if (offset === total || (offset % (chunkSz * 10) === 0)) {
         appendFlashLog(t("log.stagedProgress", { offset: offset, total: total }));
       }
     }
-    var commitOut = await runOtad("stage-b64 --commit");
+    var commitOut = await runPabld("stage-b64 --commit");
     appendFlashLog(t("log.stageCommit", { out: commitOut.trim() }));
 
     var flashCmd = "flash-pabl " + shQuote(STAGE_IMG);
@@ -557,10 +557,10 @@ async function stageAndFlashBytes(bytes, expectedSha256) {
       flashCmd += " --sha256 " + shQuote(expectedSha256);
     }
     appendFlashLog(t("log.flashingSlots", { targets: targetSlotDesc(gState) }));
-    var flashOut = await runOtad(flashCmd);
+    var flashOut = await runPabld(flashCmd);
     appendFlashLog(flashOut.trim());
   } finally {
-    try { await runOtad("stage-b64 --abort"); } catch (_) {}
+    try { await runPabld("stage-b64 --abort"); } catch (_) {}
   }
 }
 
@@ -650,7 +650,7 @@ async function flashLocalPath() {
   setFlashBusy(true);
   try {
     appendFlashLog(t("log.flashingPath", { path: p, targets: targetSlotDesc(gState) }));
-    var out = await runOtad("flash-pabl " + shQuote(p));
+    var out = await runPabld("flash-pabl " + shQuote(p));
     appendFlashLog(out.trim());
     await loadState();
     setMsgKey("msg.flashPathOk", null, "ok");
@@ -670,7 +670,7 @@ async function writeManualHint() {
     return;
   }
   try {
-    var out = await runOtad("update-hint-set --pabl-code " + shQuote(code) +
+    var out = await runPabld("update-hint-set --pabl-code " + shQuote(code) +
                             " --pabl-name " + shQuote(name) + " --enabled 1 --reset-dismiss");
     setMsg(out.trim(), "ok");
     await loadState();
@@ -685,7 +685,7 @@ async function dismissHint() {
     if (gState && gState.valid && gState.latest_pabl_code > 0) {
       args += " --pabl-code " + shQuote(gState.latest_pabl_code);
     }
-    var out = await runOtad(args);
+    var out = await runPabld(args);
     setMsg(out.trim(), "ok");
     await loadState();
   } catch (e) {
@@ -695,7 +695,7 @@ async function dismissHint() {
 
 async function clearHint() {
   try {
-    var out = await runOtad("update-hint-clear");
+    var out = await runPabld("update-hint-clear");
     setMsg(out.trim(), "ok");
     await loadState();
   } catch (e) {
@@ -709,7 +709,7 @@ async function refreshStatus() {
   gStatusErrorMsg = "";
   pre.textContent = t("sec5.loading");
   try {
-    var out = await runOtad("status");
+    var out = await runPabld("status");
     gStatusState = "loaded";
     pre.textContent = out;
   } catch (e) {
@@ -734,7 +734,7 @@ async function rebootToPablFb() {
   setFlashBusy(gFlashing);
   setMsgKey("msg.rebootArming", null, "warn");
   try {
-    var out = await runOtad("reboot-pabl");
+    var out = await runPabld("reboot-pabl");
     var trimmed = out.trim();
     if (trimmed) {
       setMsg(trimmed, "ok");

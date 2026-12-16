@@ -48,7 +48,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 
 ## `misc`（`+0x2000` 更新提示块）、版本透传与开机提示横幅
 
-在 UFS `misc` 分区偏移 `0x2000`（LBA 2，与 `0x0000` BCB、`0x1000` `POST_ABL_MISC_CFG` 及 `0x8000` Virtual A/B 物理隔离）存放 128 字节 `PABL_UPDATE_HINT` 结构体，由 Android 侧 `pabl_otad` 写入、PABL-FB 启动阶段严格只读解析：
+在 UFS `misc` 分区偏移 `0x2000`（LBA 2，与 `0x0000` BCB、`0x1000` `POST_ABL_MISC_CFG` 及 `0x8000` Virtual A/B 物理隔离）存放 128 字节 `PABL_UPDATE_HINT` 结构体，由 Android 侧 `pabld` 写入、PABL-FB 启动阶段严格只读解析：
 
 - 结构体布局（小端，共 128 字节）：
   - `+0x00`（4 B）：`Magic`（`'PABU'` / `0x55424150`）
@@ -72,7 +72,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 
 ## `misc`（`+0x2100` 本地时间锚点）与 Fastboot 深夜刷机提示
 
-由于 `RealTimeClockRuntimeDxe` 链接了虚拟时钟库，且高通 `PmicDxe` 的 `EFI_QCOM_PMIC_RTC_PROTOCOL`（GUID `1b596d0d-481f-cb9b-a305-34826d76c153`）只暴露原始单调秒计数器（不存储时区与 Unix 纪元偏移），在 UFS `misc` 分区偏移 `0x2100`（与 `+0x2000` 更新提示块位于同一 4096 字节扇区内且相互物理隔离、互不覆盖）预留 64 字节 `PABL_RTC_ANCHOR` 结构体，由 Android 侧 `pabl_otad` 在系统时钟就绪后同步、由 PABL-FB 严格只读解析：
+由于 `RealTimeClockRuntimeDxe` 链接了虚拟时钟库，且高通 `PmicDxe` 的 `EFI_QCOM_PMIC_RTC_PROTOCOL`（GUID `1b596d0d-481f-cb9b-a305-34826d76c153`）只暴露原始单调秒计数器（不存储时区与 Unix 纪元偏移），在 UFS `misc` 分区偏移 `0x2100`（与 `+0x2000` 更新提示块位于同一 4096 字节扇区内且相互物理隔离、互不覆盖）预留 64 字节 `PABL_RTC_ANCHOR` 结构体，由 Android 侧 `pabld` 在系统时钟就绪后同步、由 PABL-FB 严格只读解析：
 
 - 结构体布局（小端，共 64 字节）：
   - `+0x00`（4 B）：`Magic`（`'PABR'` / `0x52424150`）

@@ -24,9 +24,9 @@ if [ -f "$MODDIR/lib64/libpabl_ue_hook.so" ]; then
     chcon u:object_r:system_lib_file:s0 "$LIB64_LAYER/libpabl_ue_hook.so" 2>/dev/null || true
 fi
 
-if [ -x "$MODDIR/bin/pabl_otad" ]; then
-    cp -f "$MODDIR/bin/pabl_otad" "$RUN_DIR/pabl_otad"
-    chown 0:0 "$RUN_DIR/pabl_otad"
-    chmod 0755 "$RUN_DIR/pabl_otad"
-    "$RUN_DIR/pabl_otad" daemon >/dev/null 2>&1 &
+if [ -x "$MODDIR/bin/pabld" ]; then
+    cp -f "$MODDIR/bin/pabld" "$RUN_DIR/pabld"
+    chown 0:0 "$RUN_DIR/pabld"
+    chmod 0755 "$RUN_DIR/pabld"
+    "$RUN_DIR/pabld" daemon >/dev/null 2>&1 &
 fi

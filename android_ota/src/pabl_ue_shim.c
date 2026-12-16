@@ -76,7 +76,7 @@ int main(int argc, char **argv)
     }
 
     if (request_prepare_ns(getpid()) != 0) {
-        kmsg_log("pabl_ue_shim: pabl_otad PREPARE_NS failed or timed out\n");
+        kmsg_log("pabl_ue_shim: pabld PREPARE_NS failed or timed out\n");
         sleep(2);
         return 1;
     }

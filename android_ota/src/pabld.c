@@ -55,7 +55,7 @@ typedef struct {
     int               ksud_patch_ota;
     char              ksud_kmi[64];
     char              update_manifest_url[512];
-} otad_config_t;
+} pabld_config_t;
 
 typedef struct {
     char     byname_name[64]; /* e.g. "vbmeta_a", "boot_b", "abl_b" */
@@ -73,7 +73,7 @@ typedef struct {
     char target[PATH_MAX];
 } symlink_ent_t;
 
-static otad_config_t g_cfg;
+static pabld_config_t g_cfg;
 static int g_active_slot = -1; /* 0 = _a, 1 = _b */
 static shadow_loop_t g_loops[MAX_SHADOW_LOOPS];
 static size_t g_loop_count = 0;
@@ -129,7 +129,7 @@ static void log_msg(const char *level, const char *fmt, ...)
     if (strcmp(level, "ERROR") == 0 || strcmp(level, "WARN") == 0) {
         int kfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
         if (kfd >= 0) {
-            dprintf(kfd, "pabl_otad[%s]: %s\n", level, msg);
+            dprintf(kfd, "pabld[%s]: %s\n", level, msg);
             close(kfd);
         }
     }
@@ -1408,14 +1408,14 @@ static int handle_prepare_ns(pid_t target_pid)
                                   (st_now.st_dev != st_shim.st_dev ||
                                    st_now.st_ino != st_shim.st_ino));
             if (!already_peeled) {
-                log_kmsg_only("pabl_otad: private umount %s failed: %s\n",
+                log_kmsg_only("pabld: private umount %s failed: %s\n",
                               PABL_SYS_UE_PATH, strerror(uerr));
                 _exit(5);
             }
         }
         if (mount("overlay", "/system/lib64", "overlay", MS_RDONLY,
                   "lowerdir=" PABL_LIB64_LAYER_DIR ":/system/lib64") != 0) {
-            log_kmsg_only("pabl_otad: private overlay /system/lib64 failed: %s\n",
+            log_kmsg_only("pabld: private overlay /system/lib64 failed: %s\n",
                           strerror(errno));
             _exit(7);
         }
@@ -2305,7 +2305,7 @@ static void *powerctl_watch_thread(void *arg)
         }
 
         if (trigger_name != NULL) {
-            log_kmsg_only("pabl_otad: shutdown trigger (%s='%s') detected, detaching loops and exiting\n",
+            log_kmsg_only("pabld: shutdown trigger (%s='%s') detected, detaching loops and exiting\n",
                           trigger_name, val);
             g_running = 0;
             pthread_mutex_lock(&g_ue_lock);
@@ -2711,7 +2711,7 @@ static int run_daemon(void)
         log_msg("ERROR", "cannot detect active boot slot");
         return 1;
     }
-    log_msg("INFO", "pabl_otad starting (active_slot=%s, pinned=%zu)",
+    log_msg("INFO", "pabld starting (active_slot=%s, pinned=%zu)",
             slot_suffix(g_active_slot), g_cfg.pinned_count);
 
     (void)capture_pinned_from_active(0, 1);
@@ -2824,7 +2824,7 @@ static int run_daemon(void)
     detach_stale_loops();
     pthread_mutex_unlock(&g_mig_lock);
     (void)sync_misc_rtc_anchor(NULL, 0, 1);
-    log_kmsg_only("pabl_otad: clean shutdown complete\n");
+    log_kmsg_only("pabld: clean shutdown complete\n");
     return 0;
 }
 
@@ -3509,7 +3509,7 @@ static int sync_misc_rtc_anchor(const char *misc_override, int force_write, int 
 
     if (read_hw_rtc_raw_sec(&cur_rtc) != 0) {
         if (quiet_kmsg) {
-            log_kmsg_only("pabl_otad: sync_misc_rtc_anchor skipped (hw rtc unavailable/zero)\n");
+            log_kmsg_only("pabld: sync_misc_rtc_anchor skipped (hw rtc unavailable/zero)\n");
         } else {
             log_msg("WARN", "sync-rtc-anchor skipped: hardware RTC unavailable or zeroed");
         }
@@ -3517,7 +3517,7 @@ static int sync_misc_rtc_anchor(const char *misc_override, int force_write, int 
     }
     if (read_current_local_time_info(&cur_utc, &cur_tz) != 0) {
         if (quiet_kmsg) {
-            log_kmsg_only("pabl_otad: sync_misc_rtc_anchor skipped (system clock unsynced)\n");
+            log_kmsg_only("pabld: sync_misc_rtc_anchor skipped (system clock unsynced)\n");
         } else {
             log_msg("WARN", "sync-rtc-anchor skipped: system clock not synchronized");
         }
@@ -3547,7 +3547,7 @@ static int sync_misc_rtc_anchor(const char *misc_override, int force_write, int 
     next.anchor_utc_sec = cur_utc;
     if (write_misc_rtc_anchor_path(misc_override, &next, err, sizeof(err)) != 0) {
         if (quiet_kmsg) {
-            log_kmsg_only("pabl_otad: sync_misc_rtc_anchor write failed: %s\n", err);
+            log_kmsg_only("pabld: sync_misc_rtc_anchor write failed: %s\n", err);
         } else {
             log_msg("ERROR", "sync-rtc-anchor write failed: %s", err);
         }
@@ -3555,7 +3555,7 @@ static int sync_misc_rtc_anchor(const char *misc_override, int force_write, int 
     }
 
     if (quiet_kmsg) {
-        log_kmsg_only("pabl_otad: synced misc+0x2100 RTC anchor (rtc=%u, utc=%lld, tz=%d)\n",
+        log_kmsg_only("pabld: synced misc+0x2100 RTC anchor (rtc=%u, utc=%lld, tz=%d)\n",
                       cur_rtc, (long long)cur_utc, cur_tz);
     } else {
         log_msg("INFO", "Synced misc+0x2100 RTC anchor (rtc=%u, utc=%lld, tz=%d)",
@@ -4366,7 +4366,7 @@ static int cmd_sync_rtc_anchor(int argc, char **argv)
     }
 
     if (sync_misc_rtc_anchor(misc_override, force, 0) != 0) {
-        fprintf(stderr, "sync-rtc-anchor failed (check /data/adb/pabl_ota/logs/otad.log)\n");
+        fprintf(stderr, "sync-rtc-anchor failed (check /data/adb/pabl_ota/logs/pabld.log)\n");
         return 1;
     }
     printf("OK: synced misc+0x2100 RTC anchor\n");
@@ -4442,7 +4442,7 @@ static int trigger_android_reboot(char *err, size_t err_sz)
             }
         }
 
-        log_kmsg_only("pabl_otad: svc power reboot did not trigger shutdown, falling back to sys.powerctl=reboot\n");
+        log_kmsg_only("pabld: svc power reboot did not trigger shutdown, falling back to sys.powerctl=reboot\n");
         if (__system_property_set("sys.powerctl", "reboot") != 0) {
             execl("/system/bin/reboot", "reboot", (char *)NULL);
         }
