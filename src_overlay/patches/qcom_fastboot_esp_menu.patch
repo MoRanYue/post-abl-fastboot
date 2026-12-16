@@ -7215,12 +7215,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     97U
-+#define PABL_FB_VERSION_CODE_STR "97"
++#define PABL_FB_VERSION_CODE     98U
++#define PABL_FB_VERSION_CODE_STR "98"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "43852b3"
++#define PABL_FB_GIT_SHA1         "fe7dd12"
 +#define PABL_FB_BUILD_DATE       "2026-12-17"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#97, 43852b3, 2026-12-17)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#98, fe7dd12, 2026-12-17)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -18025,7 +18025,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +6252,97 @@
+@@ -4008,14 +6252,98 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -18120,13 +18120,15 @@
 +  FastbootPublishVar ("imei2", "NotSupport!");
 +  FastbootPublishVar ("meid", "NotSupport!");
  
-   AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", PRODUCT_NAME);
+-  AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", PRODUCT_NAME);
++  AsciiSPrint (FullProduct, sizeof (FullProduct), "%a",
++               (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct));
    FastbootPublishVar ("product", FullProduct);
 -  FastbootPublishVar ("serialno", StrSerialNum);
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6377,8 @@
+@@ -4050,6 +6378,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -18135,7 +18137,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4126,3 +6455,9 @@
+@@ -4126,3 +6456,9 @@
  {
    return mState;
  }

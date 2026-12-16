@@ -621,6 +621,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"meid\x00",
             b"NotSupport!\x00",
             b"is-userspace\x00",
+            b"\x00mojito\x00",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing Lenovo Fastboot string {s!r}"
@@ -649,7 +650,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         )
         # "psn" is legitimately present as a stock `oem oemowninfo-get` field name;
         # Fastboot getvar uses pserialno/gserialno (asserted above).
-        for old_s in [b"\x00gsn\x00"]:
+        for old_s in [b"\x00gsn\x00", b"\x00Andromeda\x00"]:
             assert old_s not in ll_pe, (
                 f"{img_path.name}: LinuxLoader still contains legacy variable {old_s!r}"
             )

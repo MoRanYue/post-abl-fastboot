@@ -6341,7 +6341,8 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   FastbootPublishVar ("imei2", "NotSupport!");
   FastbootPublishVar ("meid", "NotSupport!");
 
-  AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", PRODUCT_NAME);
+  AsciiSPrint (FullProduct, sizeof (FullProduct), "%a",
+               (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct));
   FastbootPublishVar ("product", FullProduct);
   FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
   if (MultiSlotBoot) {
