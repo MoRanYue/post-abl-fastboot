@@ -78,6 +78,7 @@ static int g_active_slot = -1; /* 0 = _a, 1 = _b */
 static shadow_loop_t g_loops[MAX_SHADOW_LOOPS];
 static size_t g_loop_count = 0;
 static int g_holes_ready = 0;
+static char g_lun4_dev[PATH_MAX] = {0};
 static pthread_mutex_t g_mig_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t g_ue_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_ue_cond;
@@ -429,6 +430,142 @@ static int resolve_real_part_dev(const char *part_name, char *out_dev, size_t ou
     return -1;
 }
 
+static int resolve_parent_disk_from_part(const char *part_dev, char *out_disk, size_t out_sz)
+{
+    if (!part_dev || !part_dev[0] || !out_disk || out_sz == 0) return -1;
+    const char *part_base = strrchr(part_dev, '/');
+    part_base = part_base ? (part_base + 1) : part_dev;
+    if (!part_base[0]) return -1;
+
+    char sys_part[PATH_MAX + 64];
+    char real_sys[PATH_MAX];
+    snprintf(sys_part, sizeof(sys_part), "/sys/class/block/%s", part_base);
+    if (realpath(sys_part, real_sys) != NULL) {
+        char part_marker[PATH_MAX + 32];
+        snprintf(part_marker, sizeof(part_marker), "%s/partition", real_sys);
+        if (access(part_marker, F_OK) == 0) {
+            char *slash = strrchr(real_sys, '/');
+            if (slash && slash != real_sys) {
+                *slash = '\0';
+                char parent_part_marker[PATH_MAX + 32];
+                char parent_dev_marker[PATH_MAX + 32];
+                snprintf(parent_part_marker, sizeof(parent_part_marker), "%s/partition", real_sys);
+                snprintf(parent_dev_marker, sizeof(parent_dev_marker), "%s/dev", real_sys);
+                if (access(parent_part_marker, F_OK) != 0 && access(parent_dev_marker, R_OK) == 0) {
+                    const char *disk_name = strrchr(real_sys, '/');
+                    disk_name = disk_name ? (disk_name + 1) : real_sys;
+                    int valid_name = (disk_name[0] != '\0');
+                    for (size_t i = 0; disk_name[i] != '\0'; i++) {
+                        unsigned char c = (unsigned char)disk_name[i];
+                        if (!isalnum(c) && c != '_' && c != '-') {
+                            valid_name = 0;
+                            break;
+                        }
+                    }
+                    if (valid_name) {
+                        char cand[PATH_MAX + 32];
+                        int n = snprintf(cand, sizeof(cand), "/dev/block/%s", disk_name);
+                        if (n > 0 && (size_t)n < sizeof(cand) && (size_t)n < out_sz) {
+                            struct stat st;
+                            if (stat(cand, &st) == 0 && S_ISBLK(st.st_mode)) {
+                                snprintf(out_disk, out_sz, "%s", cand);
+                                return 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    char disk_name[64];
+    if (pabl_extract_sd_parent_name(part_base, disk_name, sizeof(disk_name)) == 0) {
+        char cand[PATH_MAX];
+        int n = snprintf(cand, sizeof(cand), "/dev/block/%s", disk_name);
+        if (n > 0 && (size_t)n < sizeof(cand) && (size_t)n < out_sz) {
+            struct stat st;
+            if (stat(cand, &st) == 0 && S_ISBLK(st.st_mode)) {
+                snprintf(out_disk, out_sz, "%s", cand);
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
+static int resolve_lun4_dev(char *out_dev, size_t out_sz, uint64_t *out_disk_sz,
+                            char *err, size_t err_sz)
+{
+    static const char *const anchors[] = { "vbmeta_b", "boot_a", "boot_b", "abl_a", "abl_b" };
+    const size_t num_anchors = sizeof(anchors) / sizeof(anchors[0]);
+
+    char resolved_disk[PATH_MAX] = {0};
+    size_t matched = 0;
+
+    for (int attempt = 0; attempt < 20; attempt++) {
+        resolved_disk[0] = '\0';
+        matched = 0;
+        for (size_t i = 0; i < num_anchors; i++) {
+            char part_dev[PATH_MAX];
+            if (resolve_real_part_dev(anchors[i], part_dev, sizeof(part_dev)) != 0) {
+                continue;
+            }
+            char parent_disk[PATH_MAX];
+            if (resolve_parent_disk_from_part(part_dev, parent_disk, sizeof(parent_disk)) != 0) {
+                if (err && err_sz > 0) {
+                    snprintf(err, err_sz, "cannot resolve parent whole-disk for %s (%s)",
+                             anchors[i], part_dev);
+                }
+                return -1;
+            }
+            if (resolved_disk[0] == '\0') {
+                snprintf(resolved_disk, sizeof(resolved_disk), "%s", parent_disk);
+            } else if (strcmp(resolved_disk, parent_disk) != 0) {
+                if (err && err_sz > 0) {
+                    snprintf(err, err_sz,
+                             "LUN4 anchor mismatch: %s -> %s vs prior %s",
+                             anchors[i], parent_disk, resolved_disk);
+                }
+                return -1;
+            }
+            matched++;
+        }
+        if (matched >= 2) {
+            break;
+        }
+        if (attempt < 19) {
+            usleep(100000);
+        }
+    }
+
+    if (matched < 2 || resolved_disk[0] == '\0') {
+        if (err && err_sz > 0) {
+            snprintf(err, err_sz,
+                     "failed to resolve LUN4 whole-disk from anchor partitions (matched=%zu)",
+                     matched);
+        }
+        return -1;
+    }
+
+    int fd = open(resolved_disk, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (err && err_sz > 0) {
+            snprintf(err, err_sz, "open %s failed: %s", resolved_disk, strerror(errno));
+        }
+        return -1;
+    }
+    uint64_t disk_sz = 0;
+    int vrc = pabl_validate_lun4_gpt_fd(fd, resolved_disk, &disk_sz, err, err_sz);
+    close(fd);
+    if (vrc != 0) {
+        return -1;
+    }
+
+    snprintf(out_dev, out_sz, "%s", resolved_disk);
+    if (out_disk_sz) *out_disk_sz = disk_sz;
+    return 0;
+}
+
 static int atomic_backup_partition(const char *part_dev, const char *dst_path, char *err, size_t err_sz);
 
 static int copy_fd_region(int src_fd, uint64_t src_off, int dst_fd, uint64_t dst_off, uint64_t len)
@@ -444,7 +581,10 @@ static int copy_fd_region(int src_fd, uint64_t src_off, int dst_fd, uint64_t dst
             if (errno == EINTR) continue;
             return -1;
         }
-        if (n == 0) return -1;
+        if (n == 0) {
+            errno = ENODATA;
+            return -1;
+        }
         size_t wdone = 0;
         while (wdone < (size_t)n) {
             ssize_t w = pwrite(dst_fd, buf + wdone, (size_t)n - wdone, (off_t)(d + wdone));
@@ -592,40 +732,64 @@ static int ensure_loop_node(int nr, const char *loop_dev)
 static int attach_loop_device(const char *backing_path, int readonly, const char *selinux_ctx,
                               int *out_loop_nr, char *out_loop_dev, size_t out_sz)
 {
-    int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
-    if (ctl < 0) {
-        log_msg("ERROR", "open /dev/loop-control failed: %s", strerror(errno));
-        return -1;
-    }
+    int nr = -1;
+    int bfd = -1;
+    int lfd = -1;
+    int attached = 0;
 
-    int nr = ioctl(ctl, LOOP_CTL_GET_FREE);
-    close(ctl);
-    if (nr < 0) {
-        log_msg("ERROR", "LOOP_CTL_GET_FREE failed: %s", strerror(errno));
-        return -1;
-    }
+    for (int attempt = 0; attempt < 8; attempt++) {
+        int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
+        if (ctl < 0) {
+            log_msg("ERROR", "open /dev/loop-control failed: %s", strerror(errno));
+            return -1;
+        }
 
-    snprintf(out_loop_dev, out_sz, "/dev/block/loop%d", nr);
-    if (ensure_loop_node(nr, out_loop_dev) != 0) {
-        return -1;
-    }
+        nr = ioctl(ctl, LOOP_CTL_GET_FREE);
+        close(ctl);
+        if (nr < 0) {
+            log_msg("ERROR", "LOOP_CTL_GET_FREE failed: %s", strerror(errno));
+            return -1;
+        }
 
-    int bfd = open(backing_path, (readonly ? O_RDONLY : O_RDWR) | O_CLOEXEC);
-    if (bfd < 0) {
-        log_msg("ERROR", "open backing %s failed: %s", backing_path, strerror(errno));
-        return -1;
-    }
-    int lfd = open(out_loop_dev, (readonly ? O_RDONLY : O_RDWR) | O_CLOEXEC);
-    if (lfd < 0) {
-        close(bfd);
-        log_msg("ERROR", "open %s failed: %s", out_loop_dev, strerror(errno));
-        return -1;
-    }
+        snprintf(out_loop_dev, out_sz, "/dev/block/loop%d", nr);
+        if (ensure_loop_node(nr, out_loop_dev) != 0) {
+            return -1;
+        }
 
-    if (ioctl(lfd, LOOP_SET_FD, bfd) != 0) {
-        log_msg("ERROR", "LOOP_SET_FD %s -> %s failed: %s", out_loop_dev, backing_path, strerror(errno));
+        bfd = open(backing_path, (readonly ? O_RDONLY : O_RDWR) | O_CLOEXEC);
+        if (bfd < 0) {
+            log_msg("ERROR", "open backing %s failed: %s", backing_path, strerror(errno));
+            return -1;
+        }
+        lfd = open(out_loop_dev, (readonly ? O_RDONLY : O_RDWR) | O_CLOEXEC);
+        if (lfd < 0) {
+            close(bfd);
+            log_msg("ERROR", "open %s failed: %s", out_loop_dev, strerror(errno));
+            return -1;
+        }
+
+        if (ioctl(lfd, LOOP_SET_FD, bfd) == 0) {
+            attached = 1;
+            break;
+        }
+
+        int serr = errno;
         close(lfd);
         close(bfd);
+        lfd = -1;
+        bfd = -1;
+
+        if ((serr == EBUSY || serr == EAGAIN) && attempt < 7) {
+            log_msg("WARN", "LOOP_SET_FD %s -> %s returned %s (attempt %d/8), retrying",
+                    out_loop_dev, backing_path, strerror(serr), attempt + 1);
+            usleep(50000);
+            continue;
+        }
+        log_msg("ERROR", "LOOP_SET_FD %s -> %s failed: %s", out_loop_dev, backing_path, strerror(serr));
+        return -1;
+    }
+
+    if (!attached) {
         return -1;
     }
 
@@ -1076,9 +1240,22 @@ static int setup_shadow_devices(void)
     detach_stale_loops();
     g_loop_count = 0;
 
-    int sde_fd = open(PABL_LUN4_DEV, O_RDONLY | O_CLOEXEC);
+    char lun4_dev[PATH_MAX] = {0};
+    uint64_t lun4_sz = 0;
+    char lun4_err[256] = {0};
+    if (resolve_lun4_dev(lun4_dev, sizeof(lun4_dev), &lun4_sz, lun4_err, sizeof(lun4_err)) != 0) {
+        log_msg("ERROR", "resolve LUN4 failed: %s", lun4_err);
+        return -1;
+    }
+    pthread_mutex_lock(&g_ue_lock);
+    snprintf(g_lun4_dev, sizeof(g_lun4_dev), "%s", lun4_dev);
+    pthread_mutex_unlock(&g_ue_lock);
+    log_msg("INFO", "Resolved LUN4 whole-disk device: %s (%llu B)",
+            lun4_dev, (unsigned long long)lun4_sz);
+
+    int sde_fd = open(lun4_dev, O_RDONLY | O_CLOEXEC);
     if (sde_fd < 0) {
-        log_msg("ERROR", "open %s failed: %s", PABL_LUN4_DEV, strerror(errno));
+        log_msg("ERROR", "open %s failed: %s", lun4_dev, strerror(errno));
         return -1;
     }
 
@@ -1099,13 +1276,33 @@ static int setup_shadow_devices(void)
             log_msg("ERROR", "create %s failed: %s", sl->backing_path, strerror(errno));
             return -1;
         }
+        uint64_t off = h->first_lba * PABL_SECTOR_SIZE;
         uint64_t byte_len = h->num_lbas * PABL_SECTOR_SIZE;
-        if (copy_fd_region(sde_fd, h->first_lba * PABL_SECTOR_SIZE, bfd, 0, byte_len) != 0 ||
-            fsync(bfd) != 0 ||
-            pabl_sha256_fd(bfd, 0, byte_len, sl->init_sha256) != 0) {
+        if (copy_fd_region(sde_fd, off, bfd, 0, byte_len) != 0) {
+            int cerr = errno;
             close(bfd);
             close(sde_fd);
-            log_msg("ERROR", "failed seeding GPT hole %s", h->name);
+            log_msg("ERROR",
+                    "failed seeding GPT hole %s: copy from %s (off=%llu len=%llu disk_sz=%llu) failed: %s",
+                    h->name, lun4_dev, (unsigned long long)off,
+                    (unsigned long long)byte_len, (unsigned long long)lun4_sz,
+                    (cerr == ENODATA) ? "unexpected EOF" : strerror(cerr));
+            return -1;
+        }
+        if (fsync(bfd) != 0) {
+            int ferr = errno;
+            close(bfd);
+            close(sde_fd);
+            log_msg("ERROR", "failed seeding GPT hole %s: fsync %s failed: %s",
+                    h->name, sl->backing_path, strerror(ferr));
+            return -1;
+        }
+        if (pabl_sha256_fd(bfd, 0, byte_len, sl->init_sha256) != 0) {
+            int herr = errno;
+            close(bfd);
+            close(sde_fd);
+            log_msg("ERROR", "failed seeding GPT hole %s: sha256 %s failed: %s",
+                    h->name, sl->backing_path, strerror(herr));
             return -1;
         }
         close(bfd);
@@ -1877,7 +2074,10 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         pthread_mutex_unlock(&g_mig_lock);
         return 0;
     }
-    if (!g_holes_ready) {
+    pthread_mutex_lock(&g_ue_lock);
+    int holes_ready = g_holes_ready;
+    pthread_mutex_unlock(&g_ue_lock);
+    if (!holes_ready) {
         snprintf(err, err_sz, "shadow GPT hole loop devices were not initialized");
         goto fail;
     }
@@ -2008,15 +2208,32 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         close(pfd);
     }
 
-    /* 3. Flush modified GPT holes to /dev/block/sde */
+    /* 3. Flush modified GPT holes to validated LUN4 whole-disk */
     {
-        int sde_had_fro = 0, sde_old_fro = 0, sde_old_blkro = 0;
-        prepare_block_rw(PABL_LUN4_DEV, &sde_had_fro, &sde_old_fro, &sde_old_blkro);
-        int sde_fd = open(PABL_LUN4_DEV, O_RDWR | O_CLOEXEC);
-        if (sde_fd < 0) {
-            restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
+        char lun4_dev[PATH_MAX] = {0};
+        uint64_t lun4_sz = 0;
+        if (resolve_lun4_dev(lun4_dev, sizeof(lun4_dev), &lun4_sz, err, err_sz) != 0) {
             free(front_buf);
-            snprintf(err, err_sz, "open %s rw failed: %s", PABL_LUN4_DEV, strerror(errno));
+            goto fail;
+        }
+        pthread_mutex_lock(&g_ue_lock);
+        char initial_lun4[PATH_MAX];
+        snprintf(initial_lun4, sizeof(initial_lun4), "%s", g_lun4_dev);
+        pthread_mutex_unlock(&g_ue_lock);
+        if (initial_lun4[0] != '\0' && strcmp(lun4_dev, initial_lun4) != 0) {
+            free(front_buf);
+            snprintf(err, err_sz, "LUN4 device changed unexpectedly (%s -> %s)",
+                     initial_lun4, lun4_dev);
+            goto fail;
+        }
+
+        int sde_had_fro = 0, sde_old_fro = 0, sde_old_blkro = 0;
+        prepare_block_rw(lun4_dev, &sde_had_fro, &sde_old_fro, &sde_old_blkro);
+        int sde_fd = open(lun4_dev, O_RDWR | O_CLOEXEC);
+        if (sde_fd < 0) {
+            restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
+            free(front_buf);
+            snprintf(err, err_sz, "open %s rw failed: %s", lun4_dev, strerror(errno));
             goto fail;
         }
         for (size_t i = 0; i < g_loop_count; i++) {
@@ -2033,7 +2250,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
             int bfd = open(sl->backing_path, O_RDONLY | O_CLOEXEC);
             if (bfd < 0) {
                 close(sde_fd);
-                restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
+                restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
                 free(front_buf);
                 snprintf(err, err_sz, "open hole backing %s failed", sl->backing_path);
                 goto fail;
@@ -2042,7 +2259,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
             if (pabl_sha256_fd(bfd, 0, byte_len, cur_sha) != 0) {
                 close(bfd);
                 close(sde_fd);
-                restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
+                restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
                 free(front_buf);
                 snprintf(err, err_sz, "hash hole %s failed", h->name);
                 goto fail;
@@ -2052,10 +2269,10 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
                     fsync(sde_fd) != 0) {
                     close(bfd);
                     close(sde_fd);
-                    restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
+                    restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
                     free(front_buf);
-                    snprintf(err, err_sz, "flush hole %s -> sde LBA %llu failed",
-                             h->name, (unsigned long long)h->first_lba);
+                    snprintf(err, err_sz, "flush hole %s -> %s LBA %llu failed",
+                             h->name, lun4_dev, (unsigned long long)h->first_lba);
                     goto fail;
                 }
                 (void)ioctl(sde_fd, BLKFLSBUF, 0);
@@ -2064,19 +2281,19 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
                     memcmp(rb_sha, cur_sha, 32) != 0) {
                     close(bfd);
                     close(sde_fd);
-                    restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
+                    restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
                     free(front_buf);
                     snprintf(err, err_sz, "readback verify failed on GPT hole %s", h->name);
                     goto fail;
                 }
                 memcpy(sl->init_sha256, cur_sha, 32);
-                log_msg("INFO", "Flushed & verified modified GPT hole %s -> sde LBA %llu",
-                        h->name, (unsigned long long)h->first_lba);
+                log_msg("INFO", "Flushed & verified modified GPT hole %s -> %s LBA %llu",
+                        h->name, lun4_dev, (unsigned long long)h->first_lba);
             }
             close(bfd);
         }
         close(sde_fd);
-        restore_block_ro(PABL_LUN4_DEV, sde_had_fro, sde_old_fro, sde_old_blkro);
+        restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
     }
 
     /* 4. Archive pure stock target pinned partitions (abl, xbl) before overwriting */
@@ -2228,10 +2445,15 @@ static void *client_thread(void *arg)
         int hooked = g_ue_hook_active;
         pid_t pid = g_hooked_ue_pid;
         int gmnt = g_global_ue_mounted;
+        int holes_ready = g_holes_ready;
+        size_t loops = g_loop_count;
+        char lun4[128];
+        snprintf(lun4, sizeof(lun4), "%s", g_lun4_dev[0] ? g_lun4_dev : "unknown");
         pthread_mutex_unlock(&g_ue_lock);
-        char resp[128];
-        snprintf(resp, sizeof(resp), "OK hooked=%d pid=%d global_mount=%d\n",
-                 hooked, (int)pid, gmnt);
+        char resp[256];
+        snprintf(resp, sizeof(resp),
+                 "OK hooked=%d pid=%d global_mount=%d holes_ready=%d loops=%zu lun4=%s\n",
+                 hooked, (int)pid, gmnt, holes_ready, loops, lun4);
         (void)write(cfd, resp, strlen(resp));
     } else if (strcmp(cmd, "PING") == 0) {
         const char *msg = "OK PONG\n";
@@ -2716,13 +2938,18 @@ static int run_daemon(void)
 
     (void)capture_pinned_from_active(0, 1);
 
+    pthread_mutex_lock(&g_ue_lock);
     g_holes_ready = 0;
+    g_lun4_dev[0] = '\0';
+    pthread_mutex_unlock(&g_ue_lock);
     if (setup_shadow_devices() != 0) {
         log_msg("ERROR", "setup_shadow_devices failed; continuing socket listener for update_engine hook (MIGRATE fail-closed)");
         record_last_error("shadow loop setup failed");
         update_module_prop_description(NULL);
     } else {
+        pthread_mutex_lock(&g_ue_lock);
         g_holes_ready = 1;
+        pthread_mutex_unlock(&g_ue_lock);
         clear_last_error();
         update_module_prop_description(NULL);
     }
@@ -4733,18 +4960,15 @@ static int cmd_status(void)
     if (read_last_error(last_err, sizeof(last_err)) == 0) {
         printf("Last Error        : %s\n", last_err);
     }
-    printf("Full OTA Ready    : %s\n",
-           all_pinned_ok ? "READY (self-heals target slot to CLEAN)" : "NOT READY (run capture-pinned)");
-    printf("Incr OTA Ready    : %s\n",
-           (all_pinned_ok && stock_clean && boot_ok)
-               ? "READY"
-               : "NOT READY (requires CLEAN stock abl/xbl + lossless boot; 1 Full OTA self-heals)");
 
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     int alive = 0;
     int ue_hooked = 0;
     int ue_pid = -1;
     int ue_global_mnt = 0;
+    int holes_ready = -1;
+    unsigned long loops = 0;
+    char lun4[128] = "unknown";
     if (fd >= 0) {
         struct sockaddr_un addr;
         memset(&addr, 0, sizeof(addr));
@@ -4752,14 +4976,19 @@ static int cmd_status(void)
         snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", PABL_SOCK_PATH);
         if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
             (void)write(fd, "UE_STATUS\n", 10);
-            char resp[128] = {0};
+            char resp[256] = {0};
             ssize_t n = read(fd, resp, sizeof(resp) - 1);
             if (n > 0) {
                 resp[n] = '\0';
                 if (strncmp(resp, "OK ", 3) == 0) {
                     alive = 1;
-                    (void)sscanf(resp, "OK hooked=%d pid=%d global_mount=%d",
-                                 &ue_hooked, &ue_pid, &ue_global_mnt);
+                    int parsed = sscanf(
+                        resp,
+                        "OK hooked=%d pid=%d global_mount=%d holes_ready=%d loops=%lu lun4=%127s",
+                        &ue_hooked, &ue_pid, &ue_global_mnt, &holes_ready, &loops, lun4);
+                    if (parsed < 4) {
+                        holes_ready = -1;
+                    }
                 } else if (strncmp(resp, "ERR", 3) == 0) {
                     alive = 1;
                 }
@@ -4782,6 +5011,46 @@ static int cmd_status(void)
             }
             fclose(mfp);
         }
+    }
+
+    if (!alive) {
+        printf("Shadow Devices    : UNKNOWN (daemon offline)\n");
+    } else if (holes_ready == 1) {
+        printf("Shadow Devices    : READY (loops=%lu, lun4=%s)\n", loops, lun4);
+    } else if (holes_ready == 0) {
+        printf("Shadow Devices    : NOT READY (setup failed, loops=%lu, lun4=%s; MIGRATE fail-closed)\n",
+               loops, lun4);
+    } else {
+        printf("Shadow Devices    : UNKNOWN (daemon does not report holes_ready)\n");
+    }
+
+    int hook_ready = (alive && ue_hooked && ue_pid > 1);
+    int shadow_ready = (alive && holes_ready == 1);
+
+    if (!all_pinned_ok) {
+        printf("Full OTA Ready    : NOT READY (run capture-pinned)\n");
+    } else if (!alive) {
+        printf("Full OTA Ready    : NOT READY (daemon offline)\n");
+    } else if (!shadow_ready) {
+        printf("Full OTA Ready    : NOT READY (%s)\n",
+               (holes_ready == 0) ? "shadow loop setup failed" : "shadow device status unknown");
+    } else if (!hook_ready) {
+        printf("Full OTA Ready    : PENDING (update_engine hook not active yet)\n");
+    } else {
+        printf("Full OTA Ready    : READY (self-heals target slot to CLEAN)\n");
+    }
+
+    if (!all_pinned_ok || !stock_clean || !boot_ok) {
+        printf("Incr OTA Ready    : NOT READY (requires CLEAN stock abl/xbl + lossless boot; 1 Full OTA self-heals)\n");
+    } else if (!alive) {
+        printf("Incr OTA Ready    : NOT READY (daemon offline)\n");
+    } else if (!shadow_ready) {
+        printf("Incr OTA Ready    : NOT READY (%s)\n",
+               (holes_ready == 0) ? "shadow loop setup failed" : "shadow device status unknown");
+    } else if (!hook_ready) {
+        printf("Incr OTA Ready    : PENDING (update_engine hook not active yet)\n");
+    } else {
+        printf("Incr OTA Ready    : READY\n");
     }
 
     printf("Daemon Socket     : %s\n", alive ? "ONLINE" : "OFFLINE");

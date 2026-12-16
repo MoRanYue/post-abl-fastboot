@@ -113,6 +113,7 @@ echo "[3/5] Building pabld (AArch64)..."
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
+    "$SCRIPT_DIR/src/lun4_gpt.c" \
     -lz \
     -o "$STAGE_DIR/bin/pabld"
 
@@ -134,8 +135,13 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     -lz \
     -o "$BUILD_DIR/test_flash_pabl"
+clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+    "$SCRIPT_DIR/src/test_lun4_gpt.c" \
+    "$SCRIPT_DIR/src/lun4_gpt.c" \
+    -o "$BUILD_DIR/test_lun4_gpt"
 "$BUILD_DIR/test_misc_hint"
 "$BUILD_DIR/test_flash_pabl"
+"$BUILD_DIR/test_lun4_gpt"
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."
 READELF_BIN="$(command -v llvm-readelf || echo "${NDK_BIN}/llvm-readelf")"

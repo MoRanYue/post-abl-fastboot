@@ -93,7 +93,6 @@ extern "C" {
 
 #define PABL_BYNAME_DIR_A           "/dev/block/by-name"
 #define PABL_BYNAME_DIR_B           "/dev/block/platform/soc/1d84000.ufshc/by-name"
-#define PABL_LUN4_DEV               "/dev/block/sde"
 
 #define SELINUX_CTX_BOOT_BLK        "u:object_r:boot_block_device:s0"
 #define SELINUX_CTX_VENDOR_AB_BLK   "u:object_r:vendor_custom_ab_block_device:s0"
@@ -259,6 +258,11 @@ int pabl_read_rtc_anchor_fd(int fd, pabl_rtc_anchor_t *out_anchor, int *out_stat
 int pabl_write_rtc_anchor_fd(int fd, const pabl_rtc_anchor_t *anchor_in,
                              char *err, size_t err_sz);
 int pabl_clear_rtc_anchor_fd(int fd, char *err, size_t err_sz);
+
+/* lun4_gpt.c */
+int pabl_extract_sd_parent_name(const char *part_base, char *out_disk, size_t out_sz);
+int pabl_validate_lun4_gpt_fd(int fd, const char *dev_path, uint64_t *out_disk_sz,
+                              char *err, size_t err_sz);
 
 #ifdef __cplusplus
 }
