@@ -518,135 +518,51 @@ GetDeviceInfoSourceString (VOID)
 }
 
 EFI_STATUS
-ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen)
+ReadDeviceInfoOemPayload (OUT VOID *OutBuf, IN UINT32 BufLen)
 {
-  BOOLEAN Magic1Ok;
-  BOOLEAN Magic2Ok;
-  UINT32 MaxCopy;
-  UINT32 OutLen = 0;
-  UINT32 i;
-
-  if ((RegionBuf == NULL) || (RegionBufLen < LENOVO_REGION_STR_LEN)) {
-    if ((RegionBuf != NULL) && (RegionBufLen > 0)) {
-      RegionBuf[0] = '\0';
-    }
+  if ((OutBuf == NULL) || (BufLen == 0) || (BufLen > DEVINFO_OEM_PAYLOAD_SIZE)) {
     return EFI_INVALID_PARAMETER;
   }
 
-  RegionBuf[0] = '\0';
-
   if (FirstReadDevInfo || (DevInfoSource != DEVICE_INFO_SOURCE_RPMB)) {
-    AsciiStrCpyS (RegionBuf, RegionBufLen, "unavailable");
     return EFI_NOT_READY;
   }
 
-  Magic1Ok = (CompareMem (DevInfo.OemRegion.Magic1,
-                          LENOVO_REGION_MAGIC1,
-                          LENOVO_REGION_MAGIC_LEN) == 0);
-  Magic2Ok = (CompareMem (DevInfo.OemRegion.Magic2,
-                          LENOVO_REGION_MAGIC2,
-                          LENOVO_REGION_MAGIC_LEN) == 0);
-
-  if (!Magic1Ok && !Magic2Ok) {
-    CONST UINT8 *Raw = (CONST UINT8 *)&DevInfo.OemRegion;
-    BOOLEAN AllZero = TRUE;
-    BOOLEAN AllFf = TRUE;
-
-    for (i = 0; i < sizeof (DevInfo.OemRegion); i++) {
-      if (Raw[i] != 0x00) {
-        AllZero = FALSE;
-      }
-      if (Raw[i] != 0xFF) {
-        AllFf = FALSE;
-      }
-    }
-
-    if (AllZero || AllFf) {
-      AsciiStrCpyS (RegionBuf, RegionBufLen, "unset");
-      return EFI_NOT_FOUND;
-    }
-
-    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
-    return EFI_COMPROMISED_DATA;
-  }
-
-  if (!Magic1Ok || !Magic2Ok ||
-      (DevInfo.OemRegion.Version >= LENOVO_REGION_MAX_VER)) {
-    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
-    return EFI_COMPROMISED_DATA;
-  }
-
-  MaxCopy = MIN (LENOVO_REGION_STR_LEN, RegionBufLen - 1);
-  for (i = 0; i < MaxCopy; i++) {
-    CHAR8 Ch = DevInfo.OemRegion.Region[i];
-    if (Ch == '\0') {
-      break;
-    }
-    if ((Ch < ' ') || (Ch >= 0x7F)) {
-      AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
-      return EFI_COMPROMISED_DATA;
-    }
-    RegionBuf[OutLen++] = Ch;
-  }
-
-  while ((OutLen > 0) &&
-         ((RegionBuf[OutLen - 1] == ' ') || (RegionBuf[OutLen - 1] == '\t'))) {
-    OutLen--;
-  }
-  RegionBuf[OutLen] = '\0';
-
-  if (OutLen != 3) {
-    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
-    return EFI_COMPROMISED_DATA;
-  }
-
+  gBS->CopyMem (OutBuf, DevInfo.OemPayload, BufLen);
   return EFI_SUCCESS;
 }
 
 EFI_STATUS
-WriteOemRegion (IN CONST CHAR8 *Region)
+WriteDeviceInfoOemPayload (IN CONST VOID *InBuf, IN UINT32 BufLen)
 {
   EFI_STATUS Status;
-  OemRegionInfo Backup;
-  UINTN RegionLen;
+  UINT8 Backup[DEVINFO_OEM_PAYLOAD_SIZE];
 
   if (FirstReadDevInfo) {
-    DEBUG ((EFI_D_ERROR, "WriteOemRegion DeviceInfo not initalized \n"));
+    DEBUG ((EFI_D_ERROR, "WriteDeviceInfoOemPayload DeviceInfo not initialized\n"));
     return EFI_NOT_STARTED;
   }
 
-  if (Region == NULL) {
-    return EFI_INVALID_PARAMETER;
-  }
-
-  RegionLen = AsciiStrLen (Region);
-  if ((RegionLen == 0) || (RegionLen > LENOVO_REGION_STR_LEN)) {
+  if ((InBuf == NULL) || (BufLen == 0) || (BufLen > DEVINFO_OEM_PAYLOAD_SIZE)) {
     return EFI_INVALID_PARAMETER;
   }
 
   if (DevInfoSource != DEVICE_INFO_SOURCE_RPMB) {
     DEBUG ((EFI_D_ERROR,
-            "WriteOemRegion: RPMB DeviceInfo unavailable (source=%a)\n",
+            "WriteDeviceInfoOemPayload: RPMB DeviceInfo unavailable (source=%a)\n",
             GetDeviceInfoSourceString ()));
     return EFI_NOT_READY;
   }
 
-  gBS->CopyMem (&Backup, &DevInfo.OemRegion, sizeof (Backup));
-
-  gBS->SetMem (&DevInfo.OemRegion, sizeof (DevInfo.OemRegion), 0);
-  gBS->CopyMem (DevInfo.OemRegion.Magic1, LENOVO_REGION_MAGIC1,
-                LENOVO_REGION_MAGIC_LEN);
-  DevInfo.OemRegion.Version = LENOVO_REGION_VERSION;
-  AsciiStrnCpyS (DevInfo.OemRegion.Region, sizeof (DevInfo.OemRegion.Region),
-                 Region, RegionLen);
-  gBS->CopyMem (DevInfo.OemRegion.Magic2, LENOVO_REGION_MAGIC2,
-                LENOVO_REGION_MAGIC_LEN);
+  gBS->CopyMem (Backup, DevInfo.OemPayload, sizeof (Backup));
+  gBS->SetMem (DevInfo.OemPayload, sizeof (DevInfo.OemPayload), 0);
+  CopyMem (DevInfo.OemPayload, InBuf, BufLen);
 
   Status =
       ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
   if (EFI_ERROR (Status)) {
-    gBS->CopyMem (&DevInfo.OemRegion, &Backup, sizeof (Backup));
-    DEBUG ((EFI_D_ERROR, "Unable to write RPMB region lock: %r\n", Status));
+    gBS->CopyMem (DevInfo.OemPayload, Backup, sizeof (Backup));
+    DEBUG ((EFI_D_ERROR, "Unable to write DeviceInfo OEM payload: %r\n", Status));
   }
 
   return Status;

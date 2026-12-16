@@ -442,7 +442,26 @@ DefaultExceptionHandler (
       );
   }
 
-  ExcPrint ("\n[EXC] Holding 5s before warm reset (LIVE_RING preserved at 0xF3100000)...\n");
+  {
+    ARM_MEMORY_REGION_DESCRIPTOR_EX  *MemMap = GetPlatformMemoryMap ();
+    EFI_PHYSICAL_ADDRESS             LiveRingAddr = 0;
+    if (MemMap != NULL) {
+      while (MemMap->Length != 0) {
+        if (AsciiStrCmp (MemMap->Name, "Kernel Log") == 0 &&
+            MemMap->Length >= 0x120000ULL) {
+          LiveRingAddr = MemMap->Address + 0x100000ULL;
+          break;
+        }
+        MemMap++;
+      }
+    }
+    if (LiveRingAddr != 0) {
+      ExcPrint ("\n[EXC] Holding 5s before warm reset (LIVE_RING preserved at 0x%llx)...\n",
+                (UINT64)LiveRingAddr);
+    } else {
+      ExcPrint ("\n[EXC] Holding 5s before warm reset...\n");
+    }
+  }
   HoldBeforeWarmReset (5U);
 
   TriggerControlledReset ();

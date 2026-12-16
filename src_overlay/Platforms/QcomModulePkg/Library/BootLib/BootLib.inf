@@ -77,6 +77,7 @@
 	AvbLib
 	UbsanLib
 	SerialPortLib
+	OemPlatformLib
 
 [Guids]
 	gEfiFileInfoGuid
@@ -102,7 +103,7 @@
 	gEfiUfsLU6Guid
 	gEfiUfsLU7Guid
 	gEfiNvme0Guid
-	gPakalaAblFdtHobGuid
+	gPablAblFdtHobGuid
 
 [Protocols]
 	gEfiSimpleTextInputExProtocolGuid
@@ -156,6 +157,7 @@
 	gQcomTokenSpaceGuid.EnableUpdateRankChannel
 	gQcomTokenSpaceGuid.EnableForceBootAlternateSlot
 	gAndromedaPkgTokenSpaceGuid.PcdABLProduct
+	gAndromedaPkgTokenSpaceGuid.PcdSmbiosSystemModel
 
 [Depex]
 	TRUE

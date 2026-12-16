@@ -70,6 +70,7 @@
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
+#include <Library/OemPlatformLib.h>
 #include <Protocol/EFIChipInfo.h>
 #include <Protocol/EFIPlatformInfo.h>
 #include <Protocol/EFIPmicVersion.h>
@@ -77,36 +78,6 @@
 #include <Protocol/EFISoftSkuInfo.h>
 
 #define HANDLE_MAX_INFO_LIST 128
-#define LENOVO_OEMOWNINFO_PARTITION_LABEL L"oemowninfo"
-#define LENOVO_OEMOWNINFO_GSN_OFFSET              0x0000
-#define LENOVO_OEMOWNINFO_GSN_LEN                 0x0020
-#define LENOVO_OEMOWNINFO_PSN_OFFSET              0x0021
-#define LENOVO_OEMOWNINFO_PSN_LEN                 0x0020
-#define LENOVO_OEMOWNINFO_SKUID_OFFSET            0x0042
-#define LENOVO_OEMOWNINFO_SKUID_LEN               0x0020
-#define LENOVO_OEMOWNINFO_FINGERPRINT_OFFSET      0x0063
-#define LENOVO_OEMOWNINFO_FINGERPRINT_LEN         0x0080
-#define LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET      0x00E4
-#define LENOVO_OEMOWNINFO_COUNTRYCODE_LEN         0x0020
-#define LENOVO_OEMOWNINFO_BTMAC_OFFSET            0x0105
-#define LENOVO_OEMOWNINFO_BTMAC_LEN               0x0020
-#define LENOVO_OEMOWNINFO_WIFIMAC_OFFSET          0x0126
-#define LENOVO_OEMOWNINFO_WIFIMAC_LEN             0x0020
-#define LENOVO_OEMOWNINFO_USBDEBUGFLAG_OFFSET     0x0147
-#define LENOVO_OEMOWNINFO_USBDEBUGFLAG_LEN        0x0020
-#define LENOVO_OEMOWNINFO_VIBCALIL_OFFSET         0x0168
-#define LENOVO_OEMOWNINFO_VIBCALIL_LEN            0x0010
-#define LENOVO_OEMOWNINFO_VIBCALIR_OFFSET         0x0179
-#define LENOVO_OEMOWNINFO_VIBCALIR_LEN            0x0010
-#define LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET 0x018A
-#define LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN    0x0080
-#define LENOVO_OEMOWNINFO_MODELNAME_OFFSET        0x020B
-#define LENOVO_OEMOWNINFO_MODELNAME_LEN           0x0020
-#define LENOVO_OEMOWNINFO_CHANNELID_OFFSET        0x022E
-#define LENOVO_OEMOWNINFO_CHANNELID_LEN           0x0001
-#define LENOVO_OEMOWNINFO_MAC_RAW_LEN             6
-#define LENOVO_OEMOWNINFO_MAC_STR_LEN             18
-#define LENOVO_BL_UNLOCK_SN_HALF_LEN              32
 #define CHIP_BASE_BAND_LEN 4
 #define CHIP_BASE_BAND_MSM "msm"
 #define CHIP_BASE_BAND_APQ "apq"
@@ -172,28 +143,20 @@ EFI_STATUS BoardInit (VOID);
 EFI_STATUS
 BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len);
 EFI_STATUS
-BoardReadLenovoOemOwnInfoRaw (UINT32 Offset, UINT32 FieldLen, VOID *OutBuf);
+BoardReadPartitionRaw (
+  IN  CONST CHAR16 *PartitionLabel,
+  IN  UINT32        Offset,
+  IN  UINT32        FieldLen,
+  OUT VOID         *OutBuf
+  );
 EFI_STATUS
-BoardReadLenovoGsn (CHAR8 *StrGsn, UINT32 Len);
-EFI_STATUS
-BoardReadLenovoPsn (CHAR8 *StrPsn, UINT32 Len);
-EFI_STATUS
-BoardReadLenovoBuildDisplayId (CHAR8 *StrBuildDisplayId, UINT32 Len);
-EFI_STATUS
-BoardReadLenovoModelName (CHAR8 *StrModelName, UINT32 Len);
-EFI_STATUS
-BoardReadLenovoCountryCode (CHAR8 *StrCountryCode, UINT32 Len);
-EFI_STATUS
-BoardReadLenovoWifiMac (CHAR8 *StrWifiMac, UINT32 Len);
-EFI_STATUS
-BoardReadLenovoBtMac (CHAR8 *StrBtMac, UINT32 Len);
-EFI_STATUS
-BoardReadLenovoHwBoardId (CHAR8 *StrHwBoardId, UINT32 Len);
-EFI_STATUS
-BoardReadLenovoUnlockSn (CHAR8 *StrUnlockSn1,
-                         UINT32 Sn1Len,
-                         CHAR8 *StrUnlockSn2,
-                         UINT32 Sn2Len);
+BoardGetRootCardSerial (
+  OUT UINT8  *OutSerial,
+  IN  UINT32  MaxLen,
+  OUT UINT32 *OutLen
+  );
+CONST OEM_BOOT_OPS *
+GetOemBootOps (VOID);
 UINT32 BoardPlatformRawChipId (VOID);
 CHAR8 *BoardPlatformChipBaseBand (VOID);
 EFIChipInfoVersionType BoardPlatformChipVersion (VOID);

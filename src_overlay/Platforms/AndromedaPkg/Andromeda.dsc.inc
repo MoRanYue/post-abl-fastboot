@@ -641,6 +641,7 @@
 			FastbootLib|QcomModulePkg/Library/FastbootLib/FastbootLib.inf
 			AvbLib|QcomModulePkg/Library/avb/AvbLib.inf
 			UbsanLib|QcomModulePkg/Library/UbsanLib/UbsanLib.inf
+			OemPlatformLib|$(OEM_PLATFORM_LIB_INF)
 	}
 
 ###################################################################################################

@@ -175,7 +175,7 @@ PrePiMain (
   Status = MemoryPeim (UefiMemoryBase, UefiMemorySize);
   ASSERT_EFI_ERROR (Status);
 
-  BuildGuidDataHob (&gPakalaAblFdtHobGuid, &AblFdtAddr, sizeof (AblFdtAddr));
+  BuildGuidDataHob (&gPablAblFdtHobGuid, &AblFdtAddr, sizeof (AblFdtAddr));
 
   BuildStackHob (StacksBase, StacksSize);
 

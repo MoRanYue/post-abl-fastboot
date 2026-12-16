@@ -14,6 +14,13 @@
 
   gAndromedaPkgTokenSpaceGuid.PcdABLProduct|"mojito"
 
+  # Lenovo OEM platform capabilities (TB522FU has oemowninfo + RPMB region + BoardIdDxe + UnlockSN + Wi-Fi-only)
+  gQcomTokenSpaceGuid.PcdOemLenovoHasOemOwnInfo|TRUE
+  gQcomTokenSpaceGuid.PcdOemLenovoHasRpmbRegion|TRUE
+  gQcomTokenSpaceGuid.PcdOemLenovoHasBoardIdDxe|TRUE
+  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn|TRUE
+  gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei|TRUE
+
 [PcdsDynamicDefault.common]
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution|3840
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution|2560

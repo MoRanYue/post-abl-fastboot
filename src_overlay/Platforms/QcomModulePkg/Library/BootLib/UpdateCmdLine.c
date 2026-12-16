@@ -77,6 +77,7 @@
 #include <Protocol/EFIPmicPon.h>
 #include <Protocol/Print2.h>
 #include <Library/EarlyUsbInit.h>
+#include <Library/OemPlatformLib.h>
 #include <Library/PartialGoods.h>
 
 #include "AutoGen.h"
@@ -116,28 +117,22 @@ STATIC CONST CHAR8 *BootDeviceCmdLine = " androidboot.bootdevice=";
 
 STATIC CONST CHAR8 *UsbSerialCmdLine = " androidboot.serialno=";
 
-STATIC CHAR8 mLenovoPsnBuf[LENOVO_OEMOWNINFO_PSN_LEN + 1];
-STATIC CHAR8 mLenovoGsnBuf[LENOVO_OEMOWNINFO_GSN_LEN + 1];
-STATIC CHAR8 mLenovoWifiAddrBuf[LENOVO_OEMOWNINFO_MAC_STR_LEN];
-STATIC CHAR8 mLenovoBtAddrBuf[LENOVO_OEMOWNINFO_MAC_STR_LEN];
-STATIC CHAR8 mLenovoCountryCodeBuf[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
-
-typedef EFI_STATUS (*LENOVO_FIELD_READER) (CHAR8 *Buf, UINT32 Len);
+#define MAX_OEM_BOOT_PARAMS     16
+#define MAX_OEM_BOOT_PARAM_VAL  128
 
 typedef struct {
   CONST CHAR8 *Key;
-  CHAR8 *Buf;
-  UINT32 BufSize;
-  LENOVO_FIELD_READER Reader;
-} LENOVO_BOOT_PARAM_ENTRY;
+  CHAR8        Val[MAX_OEM_BOOT_PARAM_VAL];
+} OEM_BOOT_PARAM_ENTRY;
 
-STATIC CONST LENOVO_BOOT_PARAM_ENTRY mLenovoBootParams[] = {
-    {" androidboot.lenovo.psn=",      mLenovoPsnBuf,         sizeof (mLenovoPsnBuf),         BoardReadLenovoPsn},
-    {" androidboot.lenovo.gsn=",      mLenovoGsnBuf,         sizeof (mLenovoGsnBuf),         BoardReadLenovoGsn},
-    {" androidboot.lenovo.wifiaddr=", mLenovoWifiAddrBuf,    sizeof (mLenovoWifiAddrBuf),    BoardReadLenovoWifiMac},
-    {" androidboot.lenovo.btaddr=",   mLenovoBtAddrBuf,      sizeof (mLenovoBtAddrBuf),      BoardReadLenovoBtMac},
-    {" androidboot.countrycode=",     mLenovoCountryCodeBuf, sizeof (mLenovoCountryCodeBuf), BoardReadLenovoCountryCode},
-};
+STATIC OEM_BOOT_PARAM_ENTRY mOemBootParams[MAX_OEM_BOOT_PARAMS];
+STATIC UINTN mOemBootParamCount = 0;
+
+typedef struct {
+  UINT32  HeaderVersion;
+  UINT32 *CmdLineLen;
+  UINT32 *BootConfigLen;
+} OEM_BOOT_PARAM_CTX;
 
 typedef struct {
   CONST CHAR8 *Key;
@@ -170,10 +165,6 @@ STATIC CHAR8 *SilentBootNForCmdLine =
 STATIC CHAR8 *AndroidSlotSuffix = " androidboot.slot_suffix=";
 STATIC CHAR8 *RootCmdLine = " rootwait ro init=";
 STATIC CHAR8 *InitCmdline = INIT_BIN;
-STATIC CONST CHAR8 *RamoopsCmdLine =
-    " ramoops.mem_address=0xf3000000 ramoops.mem_size=0x100000"
-    " ramoops.console_size=0x40000 ramoops.record_size=0x20000"
-    " ramoops.pmsg_size=0x0 ramoops.ftrace_size=0x0 ramoops.dump_oops=1";
 STATIC CHAR8 *SkipRamFs = " skip_initramfs";
 
 STATIC CHAR8 IPv4AddrBufCmdLine[MAX_IP_ADDR_BUF];
@@ -849,10 +840,10 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
     Src = Param->StrSerialNum;
     AsciiStrCatS (Dst, MaxCmdLineLen, Src);
 
-    for (i = 0; i < ARRAY_SIZE (mLenovoBootParams); i++) {
-      CONST CHAR8 *Key = mLenovoBootParams[i].Key;
-      CONST CHAR8 *Val = mLenovoBootParams[i].Buf;
-      if ((Val[0] != '\0') &&
+    for (i = 0; i < mOemBootParamCount; i++) {
+      CONST CHAR8 *Key = mOemBootParams[i].Key;
+      CONST CHAR8 *Val = mOemBootParams[i].Val;
+      if ((Key != NULL) && (Val[0] != '\0') &&
           (AsciiStrLen (Dst) + AsciiStrLen (Key) + AsciiStrLen (Val) < MaxCmdLineLen)) {
         AsciiStrCatS (Dst, MaxCmdLineLen, Key);
         AsciiStrCatS (Dst, MaxCmdLineLen, Val);
@@ -1069,9 +1060,12 @@ UpdateCmdLineParams (UpdateCmdLineParamList *Param, CHAR8 **FinalCmdLine,
 
   if (IsRecordEarlyKlogEnabled () &&
       !(Param->HaveCmdLine && AsciiStrStr (Param->CmdLine, "ramoops.mem_address=")) &&
-      !(Param->VBCmdLine != NULL && AsciiStrStr (Param->VBCmdLine, "ramoops.mem_address=")) &&
-      (AsciiStrLen (Dst) + AsciiStrLen (RamoopsCmdLine) < MaxCmdLineLen)) {
-    AsciiStrCatS (Dst, MaxCmdLineLen, RamoopsCmdLine);
+      !(Param->VBCmdLine != NULL && AsciiStrStr (Param->VBCmdLine, "ramoops.mem_address="))) {
+    CHAR8 RamoopsArgs[192] = "";
+    if (!EFI_ERROR (FormatPablRamoopsCmdLine (RamoopsArgs, sizeof (RamoopsArgs))) &&
+        (AsciiStrLen (Dst) + AsciiStrLen (RamoopsArgs) < MaxCmdLineLen)) {
+      AsciiStrCatS (Dst, MaxCmdLineLen, RamoopsArgs);
+    }
   }
 
   return EFI_SUCCESS;
@@ -1337,11 +1331,11 @@ Update_PartialGoods_Bootconfig (UINT32 HeaderVersion,
 }
 #endif
 STATIC VOID
-AddLenovoBootParam (CONST CHAR8 *ParamKey,
-                    CONST CHAR8 *ParamValue,
-                    UINT32 HeaderVersion,
-                    UINT32 *CmdLineLen,
-                    UINT32 *BootConfigLen)
+AddExtraBootParam (CONST CHAR8 *ParamKey,
+                   CONST CHAR8 *ParamValue,
+                   UINT32 HeaderVersion,
+                   UINT32 *CmdLineLen,
+                   UINT32 *BootConfigLen)
 {
   UINT32 KeyLen;
   UINT32 ValLen;
@@ -1357,6 +1351,31 @@ AddLenovoBootParam (CONST CHAR8 *ParamKey,
   AddtoBootConfigList (BootConfigFlag, ParamKey, ParamValue,
                        BootConfigListHead, KeyLen, ValLen);
   ADD_PARAM_LEN (BootConfigFlag, ValLen, *CmdLineLen, *BootConfigLen);
+}
+
+STATIC VOID
+CollectOemBootParam (IN CONST CHAR8 *Key,
+                     IN CONST CHAR8 *Value,
+                     IN VOID        *Ctx)
+{
+  OEM_BOOT_PARAM_CTX *BootCtx = (OEM_BOOT_PARAM_CTX *)Ctx;
+
+  if ((BootCtx == NULL) || (Key == NULL) || (Value == NULL) ||
+      (Value[0] == '\0')) {
+    return;
+  }
+
+  if (mOemBootParamCount < ARRAY_SIZE (mOemBootParams)) {
+    mOemBootParams[mOemBootParamCount].Key = Key;
+    AsciiStrnCpyS (mOemBootParams[mOemBootParamCount].Val,
+                   sizeof (mOemBootParams[mOemBootParamCount].Val),
+                   Value,
+                   sizeof (mOemBootParams[mOemBootParamCount].Val) - 1U);
+    mOemBootParamCount++;
+  }
+
+  AddExtraBootParam (Key, Value, BootCtx->HeaderVersion,
+                     BootCtx->CmdLineLen, BootCtx->BootConfigLen);
 }
 
 /*Update command line: appends boot information to the original commandline
@@ -1498,29 +1517,22 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
                                        BootConfigLen);
 
   {
+    OEM_BOOT_PARAM_CTX OemCtx;
     UINTN i;
 
-    for (i = 0; i < ARRAY_SIZE (mLenovoBootParams); i++) {
-      ZeroMem (mLenovoBootParams[i].Buf, mLenovoBootParams[i].BufSize);
-      Status = mLenovoBootParams[i].Reader (mLenovoBootParams[i].Buf,
-                                            mLenovoBootParams[i].BufSize);
-      if (!EFI_ERROR (Status) && (mLenovoBootParams[i].Buf[0] != '\0')) {
-        AddLenovoBootParam (mLenovoBootParams[i].Key,
-                            mLenovoBootParams[i].Buf,
-                            HeaderVersion,
-                            &CmdLineLen,
-                            &BootConfigLen);
-      } else {
-        mLenovoBootParams[i].Buf[0] = '\0';
-      }
-    }
+    ZeroMem (mOemBootParams, sizeof (mOemBootParams));
+    mOemBootParamCount = 0;
+    OemCtx.HeaderVersion = HeaderVersion;
+    OemCtx.CmdLineLen = &CmdLineLen;
+    OemCtx.BootConfigLen = &BootConfigLen;
+    OemPlatformAppendBootParams (GetOemBootOps (), CollectOemBootParam, &OemCtx);
 
     for (i = 0; i < ARRAY_SIZE (mPablStaticBootParams); i++) {
-      AddLenovoBootParam (mPablStaticBootParams[i].Key,
-                          mPablStaticBootParams[i].Val,
-                          HeaderVersion,
-                          &CmdLineLen,
-                          &BootConfigLen);
+      AddExtraBootParam (mPablStaticBootParams[i].Key,
+                         mPablStaticBootParams[i].Val,
+                         HeaderVersion,
+                         &CmdLineLen,
+                         &BootConfigLen);
     }
   }
 
@@ -1871,7 +1883,10 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
   if (IsRecordEarlyKlogEnabled () &&
       !(HaveCmdLine && AsciiStrStr (CmdLine, "ramoops.mem_address=")) &&
       !(VBCmdLine != NULL && AsciiStrStr (VBCmdLine, "ramoops.mem_address="))) {
-    CmdLineLen += AsciiStrLen (RamoopsCmdLine);
+    CHAR8 RamoopsArgs[192] = "";
+    if (!EFI_ERROR (FormatPablRamoopsCmdLine (RamoopsArgs, sizeof (RamoopsArgs)))) {
+      CmdLineLen += AsciiStrLen (RamoopsArgs);
+    }
   }
 
   /* 1 extra byte for NULL */

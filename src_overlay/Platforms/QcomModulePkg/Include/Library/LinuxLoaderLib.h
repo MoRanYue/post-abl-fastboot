@@ -273,4 +273,17 @@ GetLiveMuRingLogAddress (VOID);
 
 VOID
 SealLiveMuRingLogAt (IN EFI_PHYSICAL_ADDRESS LiveRingAddr);
+
+EFI_STATUS
+GetPablRamoopsRegion (
+  OUT EFI_PHYSICAL_ADDRESS *Base,
+  OUT UINT64 *TotalSize OPTIONAL,
+  OUT UINT64 *RamoopsSize OPTIONAL
+  );
+
+EFI_STATUS
+FormatPablRamoopsCmdLine (
+  OUT CHAR8 *Buf,
+  IN  UINTN  BufSize
+  );
 #endif

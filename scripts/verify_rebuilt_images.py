@@ -612,7 +612,8 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"RPMB/oemowninfo Region - %a/%a (invalid)\x00",
             b"RPMB/oemowninfo Region - %a/%a (abnormal)\x00",
             b"PABL-FB Version - %a\x00",
-            b"\nPost-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\nVolume up/down to browse menu, Power to select\n\n",
+            b"\nPost-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\nVolume up/down to browse menu, Power to select\n\n",
+            b"TB522FU\x00",
             b"Gemini\x00",
             b"DeepSeek\x00",
             b"No region lock info detected in RPMB, this is abnormal!\n",
@@ -791,7 +792,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             "FASTBOOT".encode("utf-16le"),
             "INDEX.TXT".encode("utf-16le"),
             "FBLOG%u.TXT".encode("utf-16le"),
-            b"=== Pakala MU_RING_LOG",
+            b"=== PABL-FB MU_RING_LOG",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing MU_RING_LOG logfs persistence symbol {s!r}"
@@ -808,8 +809,8 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             )
 
         for s in [
-            b"ramoops.mem_address=0xf3000000",
-            b"pakala_ramoops@f3000000",
+            b"ramoops.mem_address=0x%llx",
+            b"pabl_ramoops@%llx",
             "KERNEL".encode("utf-16le"),
             "KLOG%u.TXT".encode("utf-16le"),
             "KPANIC.TXT".encode("utf-16le"),
@@ -819,6 +820,14 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing kernel/crash logfs symbol {s!r}"
+            )
+        for legacy_s in [
+            b"ramoops.mem_address=0xf3000000",
+            b"pakala_ramoops@f3000000",
+            b"tb522fastboot",
+        ]:
+            assert legacy_s not in ll_pe, (
+                f"{img_path.name}: LinuxLoader still contains hardcoded Core string {legacy_s!r}"
             )
 
         for s in [
@@ -857,7 +866,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             f"{img_path.name}: PeiUniCore missing ABL FDT handoff log string"
         )
         assert abl_hob_guid_bytes in pei_pe, (
-            f"{img_path.name}: PeiUniCore missing gPakalaAblFdtHobGuid"
+            f"{img_path.name}: PeiUniCore missing gPablAblFdtHobGuid"
         )
         for s in [
             b"QueryKernelMemoryRegion: using PlatformMemoryMap Kernel",
@@ -1002,6 +1011,35 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             "UEFI FD": check_mem_pair(pei_pe, 0xFF300000, 0x00400000) and b"UEFI FD" in pei_pe,
         }
         assert all(mem_checks.values()), f"{img_path.name}: RM10 memory map mismatch {mem_checks}"
+
+        for s in [
+            b"Serialno - %a\x00",
+            b"=== PABL-FB MU_RING_LOG",
+            b"ramoops.mem_address=0x%llx",
+        ]:
+            assert s in ll_pe, f"{img_path.name}: RM10 LinuxLoader missing Core symbol {s!r}"
+
+        for oem_leak in [
+            "oemowninfo".encode("utf-16le"),
+            b"deadbeef",
+            b"beefdead",
+            b"BL_UNLOCK_SN1\x00",
+            b"BL_UNLOCK_SN2\x00",
+            b"gserialno\x00",
+            b"pserialno\x00",
+            b"hwboardid\x00",
+            b"oem toggle-region\x00",
+            b"oem oemowninfo-get\x00",
+            b"androidboot.lenovo.gsn=",
+            b"RPMB/oemowninfo Region",
+            b"GSerialno - %a\x00",
+            b"PSerialno - %a\x00",
+            b"NotSupport!\x00",
+            b"tb522fastboot",
+        ]:
+            assert oem_leak not in ll_pe, (
+                f"{img_path.name}: RM10 LinuxLoader unexpectedly leaked Lenovo/OEM symbol {oem_leak!r}"
+            )
 
     return {
         "file": str(img_path),

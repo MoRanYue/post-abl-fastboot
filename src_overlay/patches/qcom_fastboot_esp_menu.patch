@@ -98,7 +98,7 @@
 +
 +  DEBUG ((EFI_D_WARN, "\f"));
 +  gST->ConOut->ClearScreen (gST->ConOut);
-+  Print (L"Pakala UEFI: Connecting block & filesystem devices...\r\n");
++  Print (L"PABL-FB UEFI: Connecting block & filesystem devices...\r\n");
 +
 +  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL,
 +                                    &HandleCount, &Handles);
@@ -113,7 +113,7 @@
 +  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid,
 +                                    NULL, &HandleCount, &Handles);
 +  if (EFI_ERROR (Status) || Handles == NULL || HandleCount == 0) {
-+    Print (L"Pakala UEFI: No SimpleFileSystem partitions found.\r\n");
++    Print (L"PABL-FB UEFI: No SimpleFileSystem partitions found.\r\n");
 +    Print (L"Returning to UEFI Boot Manager / Shell...\r\n");
 +    gBS->Stall (1500000);
 +    return EFI_NOT_FOUND;
@@ -757,70 +757,33 @@
  	TRUE
 --- a/QcomModulePkg/Include/Library/Board.h
 +++ b/QcomModulePkg/Include/Library/Board.h
-@@ -77,6 +77,36 @@
- #include <Protocol/EFISoftSkuInfo.h>
- 
- #define HANDLE_MAX_INFO_LIST 128
-+#define LENOVO_OEMOWNINFO_PARTITION_LABEL L"oemowninfo"
-+#define LENOVO_OEMOWNINFO_GSN_OFFSET              0x0000
-+#define LENOVO_OEMOWNINFO_GSN_LEN                 0x0020
-+#define LENOVO_OEMOWNINFO_PSN_OFFSET              0x0021
-+#define LENOVO_OEMOWNINFO_PSN_LEN                 0x0020
-+#define LENOVO_OEMOWNINFO_SKUID_OFFSET            0x0042
-+#define LENOVO_OEMOWNINFO_SKUID_LEN               0x0020
-+#define LENOVO_OEMOWNINFO_FINGERPRINT_OFFSET      0x0063
-+#define LENOVO_OEMOWNINFO_FINGERPRINT_LEN         0x0080
-+#define LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET      0x00E4
-+#define LENOVO_OEMOWNINFO_COUNTRYCODE_LEN         0x0020
-+#define LENOVO_OEMOWNINFO_BTMAC_OFFSET            0x0105
-+#define LENOVO_OEMOWNINFO_BTMAC_LEN               0x0020
-+#define LENOVO_OEMOWNINFO_WIFIMAC_OFFSET          0x0126
-+#define LENOVO_OEMOWNINFO_WIFIMAC_LEN             0x0020
-+#define LENOVO_OEMOWNINFO_USBDEBUGFLAG_OFFSET     0x0147
-+#define LENOVO_OEMOWNINFO_USBDEBUGFLAG_LEN        0x0020
-+#define LENOVO_OEMOWNINFO_VIBCALIL_OFFSET         0x0168
-+#define LENOVO_OEMOWNINFO_VIBCALIL_LEN            0x0010
-+#define LENOVO_OEMOWNINFO_VIBCALIR_OFFSET         0x0179
-+#define LENOVO_OEMOWNINFO_VIBCALIR_LEN            0x0010
-+#define LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET 0x018A
-+#define LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN    0x0080
-+#define LENOVO_OEMOWNINFO_MODELNAME_OFFSET        0x020B
-+#define LENOVO_OEMOWNINFO_MODELNAME_LEN           0x0020
-+#define LENOVO_OEMOWNINFO_CHANNELID_OFFSET        0x022E
-+#define LENOVO_OEMOWNINFO_CHANNELID_LEN           0x0001
-+#define LENOVO_OEMOWNINFO_MAC_RAW_LEN             6
-+#define LENOVO_OEMOWNINFO_MAC_STR_LEN             18
-+#define LENOVO_BL_UNLOCK_SN_HALF_LEN              32
- #define CHIP_BASE_BAND_LEN 4
- #define CHIP_BASE_BAND_MSM "msm"
- #define CHIP_BASE_BAND_APQ "apq"
-@@ -141,6 +171,29 @@
+@@ -70,6 +70,7 @@
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
+ #include <Library/UefiLib.h>
++#include <Library/OemPlatformLib.h>
+ #include <Protocol/EFIChipInfo.h>
+ #include <Protocol/EFIPlatformInfo.h>
+ #include <Protocol/EFIPmicVersion.h>
+@@ -141,6 +142,21 @@
  
  EFI_STATUS
  BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len);
 +EFI_STATUS
-+BoardReadLenovoOemOwnInfoRaw (UINT32 Offset, UINT32 FieldLen, VOID *OutBuf);
++BoardReadPartitionRaw (
++  IN  CONST CHAR16 *PartitionLabel,
++  IN  UINT32        Offset,
++  IN  UINT32        FieldLen,
++  OUT VOID         *OutBuf
++  );
 +EFI_STATUS
-+BoardReadLenovoGsn (CHAR8 *StrGsn, UINT32 Len);
-+EFI_STATUS
-+BoardReadLenovoPsn (CHAR8 *StrPsn, UINT32 Len);
-+EFI_STATUS
-+BoardReadLenovoBuildDisplayId (CHAR8 *StrBuildDisplayId, UINT32 Len);
-+EFI_STATUS
-+BoardReadLenovoModelName (CHAR8 *StrModelName, UINT32 Len);
-+EFI_STATUS
-+BoardReadLenovoCountryCode (CHAR8 *StrCountryCode, UINT32 Len);
-+EFI_STATUS
-+BoardReadLenovoWifiMac (CHAR8 *StrWifiMac, UINT32 Len);
-+EFI_STATUS
-+BoardReadLenovoBtMac (CHAR8 *StrBtMac, UINT32 Len);
-+EFI_STATUS
-+BoardReadLenovoHwBoardId (CHAR8 *StrHwBoardId, UINT32 Len);
-+EFI_STATUS
-+BoardReadLenovoUnlockSn (CHAR8 *StrUnlockSn1,
-+                         UINT32 Sn1Len,
-+                         CHAR8 *StrUnlockSn2,
-+                         UINT32 Sn2Len);
++BoardGetRootCardSerial (
++  OUT UINT8  *OutSerial,
++  IN  UINT32  MaxLen,
++  OUT UINT32 *OutLen
++  );
++CONST OEM_BOOT_OPS *
++GetOemBootOps (VOID);
  UINT32 BoardPlatformRawChipId (VOID);
  CHAR8 *BoardPlatformChipBaseBand (VOID);
  EFIChipInfoVersionType BoardPlatformChipVersion (VOID);
@@ -959,22 +922,16 @@
   * IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
   * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
   * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
-@@ -80,6 +80,14 @@
+@@ -80,6 +80,8 @@
  #define MAX_AUDIO_FW_LENGTH 16
  #define DICE_HIDDEN_SIZE 32
  
-+#define LENOVO_REGION_MAGIC1    "deadbeef"
-+#define LENOVO_REGION_MAGIC2    "beefdead"
-+#define LENOVO_REGION_MAGIC_LEN 8
-+#define LENOVO_REGION_STR_LEN   16
-+#define LENOVO_REGION_RSVD_LEN  40
-+#define LENOVO_REGION_MAX_VER   2
-+#define LENOVO_REGION_VERSION   1
++#define DEVINFO_OEM_PAYLOAD_SIZE 76
 +
  #ifdef HIBERNATION_SWAP_PARTITION_NAME
  #define SWAP_PARTITION_NAME     HIBERNATION_SWAP_PARTITION_NAME
  #else
-@@ -91,6 +99,13 @@
+@@ -91,6 +93,13 @@
    UNLOCK_CRITICAL,
  };
  
@@ -988,46 +945,30 @@
  typedef struct {
    UINT16  in_use;
    UINT16  name_size;
-@@ -99,6 +114,14 @@
-   UINT8   value[MAX_VALUE_SIZE];
- } persistent_value_type;
- 
-+typedef struct {
-+  CHAR8  Magic1[LENOVO_REGION_MAGIC_LEN];
-+  UINT32 Version;
-+  CHAR8  Region[LENOVO_REGION_STR_LEN];
-+  CHAR8  Magic2[LENOVO_REGION_MAGIC_LEN];
-+  UINT8  Reserved[LENOVO_REGION_RSVD_LEN];
-+} OemRegionInfo;
-+
- typedef struct device_info {
-   CHAR8 magic[DEVICE_MAGIC_SIZE];
- #ifdef AUTO_VIRT_ABL
-@@ -120,8 +143,16 @@
+@@ -120,8 +129,15 @@
    UINT8 FdrFlag;
    UINT32 FrsSecLen; /*Holds length of FRS secret*/
    UINT8 FrsSec[DICE_HIDDEN_SIZE]; /*Holds plain secret*/
-+  OemRegionInfo OemRegion;
++  UINT8 OemPayload[DEVINFO_OEM_PAYLOAD_SIZE];
  } DeviceInfo;
  
 +#ifndef AUTO_VIRT_ABL
-+STATIC_ASSERT (sizeof (OemRegionInfo) == 76, "OemRegionInfo size mismatch");
 +STATIC_ASSERT (OFFSET_OF (DeviceInfo, rollback_index) == 2200, "rollback_index offset mismatch");
-+STATIC_ASSERT (OFFSET_OF (DeviceInfo, OemRegion) == 3272, "OemRegion offset mismatch");
++STATIC_ASSERT (OFFSET_OF (DeviceInfo, OemPayload) == 3272, "OemPayload offset mismatch");
 +STATIC_ASSERT (sizeof (DeviceInfo) == 3352, "DeviceInfo size mismatch");
 +#endif
 +
  struct verified_boot_verity_mode {
    BOOLEAN verity_mode_enforcing;
    CHAR8 *name;
-@@ -143,6 +174,11 @@
+@@ -143,6 +159,11 @@
  EFI_STATUS EnableEnforcingMode (BOOLEAN IsEnabled);
  EFI_STATUS SetDeviceUnlockValue (UINT32 Type, BOOLEAN State);
  EFI_STATUS DeviceInfoInit (VOID);
 +DEVICE_INFO_SOURCE GetDeviceInfoSource (VOID);
 +CONST CHAR8 *GetDeviceInfoSourceString (VOID);
-+EFI_STATUS ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen);
-+EFI_STATUS WriteOemRegion (IN CONST CHAR8 *Region);
++EFI_STATUS ReadDeviceInfoOemPayload (OUT VOID *OutBuf, IN UINT32 BufLen);
++EFI_STATUS WriteDeviceInfoOemPayload (IN CONST VOID *InBuf, IN UINT32 BufLen);
 +EFI_STATUS ClearAllRollbackIndices (VOID);
  EFI_STATUS ReadRollbackIndex (UINT32 Loc, UINT64 *RollbackIndex);
  EFI_STATUS WriteRollbackIndex (UINT32 Loc, UINT64 RollbackIndex);
@@ -1215,7 +1156,7 @@
  VOID FdtUpdateNodeOffsetInList (INT32 NodeOffset, INT32 DiffLen);
 --- a/QcomModulePkg/Include/Library/LinuxLoaderLib.h
 +++ b/QcomModulePkg/Include/Library/LinuxLoaderLib.h
-@@ -262,4 +262,15 @@
+@@ -262,4 +262,28 @@
  }
  #endif
  
@@ -1230,6 +1171,19 @@
 +
 +VOID
 +SealLiveMuRingLogAt (IN EFI_PHYSICAL_ADDRESS LiveRingAddr);
++
++EFI_STATUS
++GetPablRamoopsRegion (
++  OUT EFI_PHYSICAL_ADDRESS *Base,
++  OUT UINT64 *TotalSize OPTIONAL,
++  OUT UINT64 *RamoopsSize OPTIONAL
++  );
++
++EFI_STATUS
++FormatPablRamoopsCmdLine (
++  OUT CHAR8 *Buf,
++  IN  UINTN  BufSize
++  );
  #endif
 --- a/QcomModulePkg/Include/Library/LocateDeviceTree.h
 +++ b/QcomModulePkg/Include/Library/LocateDeviceTree.h
@@ -1241,6 +1195,144 @@
  VOID DeleteDtList (struct fdt_entry_node** DtList);
  BOOLEAN AppendToDtList (struct fdt_entry_node **DtList,
                  UINT64 Address,
+--- a/QcomModulePkg/Include/Library/OemPlatformLib.h
++++ b/QcomModulePkg/Include/Library/OemPlatformLib.h
+@@ -0,0 +1,135 @@
++#ifndef __OEM_PLATFORM_LIB_H__
++#define __OEM_PLATFORM_LIB_H__
++
++#include <Uefi.h>
++
++typedef enum {
++  OEM_UI_COLOR_WHITE = 0,
++  OEM_UI_COLOR_YELLOW,
++  OEM_UI_COLOR_RED,
++  OEM_UI_COLOR_GREEN,
++  OEM_UI_COLOR_CYAN,
++} OEM_UI_COLOR;
++
++typedef EFI_STATUS (*OEM_READ_PARTITION_RAW_FN) (
++  IN  CONST CHAR16 *PartitionLabel,
++  IN  UINT32        Offset,
++  IN  UINT32        FieldLen,
++  OUT VOID         *OutBuf
++  );
++
++typedef EFI_STATUS (*OEM_READ_DEVINFO_OEM_PAYLOAD_FN) (
++  OUT VOID   *OutBuf,
++  IN  UINT32  BufLen
++  );
++
++typedef EFI_STATUS (*OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN) (
++  IN CONST VOID *InBuf,
++  IN UINT32      BufLen
++  );
++
++typedef EFI_STATUS (*OEM_GET_ROOT_CARD_SERIAL_FN) (
++  OUT UINT8  *OutSerial,
++  IN  UINT32  MaxLen,
++  OUT UINT32 *OutLen
++  );
++
++typedef struct {
++  OEM_READ_PARTITION_RAW_FN        ReadPartitionRaw;
++  OEM_READ_DEVINFO_OEM_PAYLOAD_FN  ReadDevInfoOemPayload;
++  OEM_GET_ROOT_CARD_SERIAL_FN      GetRootCardSerial;
++} OEM_BOOT_OPS;
++
++typedef VOID (*OEM_FB_CMD_CALLBACK) (
++  CONST CHAR8 *Arg,
++  VOID        *Data,
++  UINT32       Size
++  );
++
++typedef struct {
++  OEM_BOOT_OPS                     BootOps;
++  OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload;
++  VOID (*PublishVar) (IN CONST CHAR8 *Name, IN CONST CHAR8 *Value);
++  VOID (*RegisterCmd) (IN CONST CHAR8 *Name, IN OEM_FB_CMD_CALLBACK Callback);
++  VOID (*SendInfoLine) (IN CONST CHAR8 *Line);
++  VOID (*Okay) (IN CONST CHAR8 *Result);
++  VOID (*Fail) (IN CONST CHAR8 *Reason);
++  BOOLEAN (*IsRpmbOperationAllowed) (VOID);
++  VOID (*RefreshRpmbUi) (VOID);
++} OEM_FASTBOOT_OPS;
++
++typedef VOID (*OEM_BOOT_PARAM_EMITTER) (
++  IN CONST CHAR8 *Key,
++  IN CONST CHAR8 *Value,
++  IN VOID        *Ctx
++  );
++
++EFI_STATUS
++OemPlatformGetSerialNum (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *SerialBuf,
++  IN  UINT32              BufLen
++  );
++
++BOOLEAN
++OemPlatformIsProtectedPartition (
++  IN CONST CHAR16 *PartitionName
++  );
++
++VOID
++OemPlatformPublishFastbootVars (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  );
++
++VOID
++OemPlatformRegisterFastbootCmds (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  );
++
++VOID
++OemPlatformRefreshRpmbVars (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  );
++
++VOID
++OemPlatformAppendRpmbInfo (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  );
++
++BOOLEAN
++OemPlatformFormatBuildDisplayIdLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize
++  );
++
++VOID
++OemPlatformFormatSerialLine (
++  IN  CONST CHAR8 *SerialStr,
++  OUT CHAR8       *Msg,
++  IN  UINTN        MsgSize
++  );
++
++BOOLEAN
++OemPlatformFormatSecondarySerialLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize
++  );
++
++BOOLEAN
++OemPlatformFormatRegionLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize,
++  OUT OEM_UI_COLOR       *OutColor
++  );
++
++VOID
++OemPlatformAppendBootParams (
++  IN CONST OEM_BOOT_OPS     *Ops,
++  IN OEM_BOOT_PARAM_EMITTER  Emit,
++  IN VOID                   *Ctx
++  );
++
++#endif /* __OEM_PLATFORM_LIB_H__ */
 --- a/QcomModulePkg/Include/Library/PartitionTableUpdate.h
 +++ b/QcomModulePkg/Include/Library/PartitionTableUpdate.h
 @@ -112,16 +112,21 @@
@@ -1828,7 +1920,15 @@
    AC_VM_MAX = 0x7FFFFFFF,
 --- a/QcomModulePkg/Library/BootLib/Board.c
 +++ b/QcomModulePkg/Library/BootLib/Board.c
-@@ -234,7 +234,7 @@
+@@ -66,6 +66,7 @@
+ #include "AutoGen.h"
+ #include <Board.h>
+ #include <Library/BootImage.h>
++#include <Library/PartitionTableUpdate.h>
+ #include <Library/UpdateCmdLine.h>
+ #include <Library/UpdateDeviceTree.h>
+ #include <Protocol/EFICardInfo.h>
+@@ -234,7 +235,7 @@
    if (EFI_ERROR (Status))
      return Status;
    Status = pChipInfoProtocol->GetChipId (pChipInfoProtocol,
@@ -1837,7 +1937,7 @@
    if (EFI_ERROR (Status))
      return Status;
    Status = pChipInfoProtocol->GetChipVersion (
-@@ -382,10 +382,13 @@
+@@ -382,10 +383,13 @@
    case NVME:
      HandleFilter.RootDeviceType = &gEfiNvme0Guid;
      break;
@@ -1851,20 +1951,23 @@
      DEBUG ((EFI_D_ERROR, "Device type unknown\n"));
      return Status;
    }
-@@ -740,6 +743,543 @@
+@@ -740,6 +744,144 @@
  }
  
  EFI_STATUS
-+BoardReadLenovoOemOwnInfoRaw (UINT32 Offset,
-+                              UINT32 FieldLen,
-+                              VOID *OutBuf)
++BoardReadPartitionRaw (
++  IN  CONST CHAR16 *PartitionLabel,
++  IN  UINT32        Offset,
++  IN  UINT32        FieldLen,
++  OUT VOID         *OutBuf
++  )
 +{
 +  EFI_STATUS Status;
 +  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
 +  PartiSelectFilter PartiSelectFilter;
 +  HandleInfo HandleInfoList[1];
 +  UINT32 MaxHandles = ARRAY_SIZE (HandleInfoList);
-+  CHAR16 OemOwnInfoLabel[] = LENOVO_OEMOWNINFO_PARTITION_LABEL;
++  CHAR16 LabelBuf[MAX_GPT_NAME_SIZE];
 +  UINT32 BlockSize;
 +  UINT64 RequiredBytes;
 +  EFI_LBA StartLba;
@@ -1872,12 +1975,17 @@
 +  UINTN AlignedSize;
 +  UINT8 *Buf = NULL;
 +
-+  if ((OutBuf == NULL) || (FieldLen == 0)) {
++  if ((PartitionLabel == NULL) || (PartitionLabel[0] == L'\0') ||
++      (OutBuf == NULL) || (FieldLen == 0)) {
 +    return EFI_INVALID_PARAMETER;
 +  }
 +
++  ZeroMem (LabelBuf, sizeof (LabelBuf));
++  StrnCpyS (LabelBuf, ARRAY_SIZE (LabelBuf), PartitionLabel,
++            ARRAY_SIZE (LabelBuf) - 1);
++
 +  ZeroMem (&PartiSelectFilter, sizeof (PartiSelectFilter));
-+  PartiSelectFilter.PartitionLabel = OemOwnInfoLabel;
++  PartiSelectFilter.PartitionLabel = LabelBuf;
 +
 +  Status = GetBlkIOHandles (BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
 +                            BLK_IO_SEL_PARTITIONED_GPT |
@@ -1920,431 +2028,25 @@
 +  return EFI_SUCCESS;
 +}
 +
-+STATIC EFI_STATUS
-+ReadLenovoOemOwnInfoField (UINT32 Offset,
-+                           UINT32 FieldLen,
-+                           CHAR8 *OutBuf,
-+                           UINT32 OutBufLen)
++EFI_STATUS
++BoardGetRootCardSerial (
++  OUT UINT8  *OutSerial,
++  IN  UINT32  MaxLen,
++  OUT UINT32 *OutLen
++  )
 +{
 +  EFI_STATUS Status;
-+  UINT8 *RawBuf = NULL;
-+  UINT32 CopyLen;
-+  UINT32 OutLen = 0;
-+  UINT32 i;
-+
-+  if ((OutBuf == NULL) || (OutBufLen == 0) || (FieldLen == 0)) {
-+    return EFI_INVALID_PARAMETER;
-+  }
-+
-+  OutBuf[0] = '\0';
-+  if (OutBufLen < 2) {
-+    return EFI_BUFFER_TOO_SMALL;
-+  }
-+
-+  RawBuf = AllocateZeroPool (FieldLen);
-+  if (RawBuf == NULL) {
-+    return EFI_OUT_OF_RESOURCES;
-+  }
-+
-+  Status = BoardReadLenovoOemOwnInfoRaw (Offset, FieldLen, RawBuf);
-+  if (EFI_ERROR (Status)) {
-+    FreePool (RawBuf);
-+    return Status;
-+  }
-+
-+  {
-+    BOOLEAN AllZero = TRUE;
-+    BOOLEAN AllFf = TRUE;
-+    BOOLEAN AllBlank = TRUE;
-+
-+    for (i = 0; i < FieldLen; i++) {
-+      UINT8 Byte = RawBuf[i];
-+      if (Byte != 0x00) {
-+        AllZero = FALSE;
-+      }
-+      if (Byte != 0xFF) {
-+        AllFf = FALSE;
-+      }
-+      if ((Byte != 0x00) && (Byte != 0xFF) &&
-+          (Byte != ' ') && (Byte != '\r') && (Byte != '\n')) {
-+        AllBlank = FALSE;
-+      }
-+    }
-+
-+    if (AllZero || AllFf) {
-+      FreePool (RawBuf);
-+      return EFI_NOT_FOUND;
-+    }
-+
-+    CopyLen = MIN (FieldLen, OutBufLen - 1);
-+    for (i = 0; i < CopyLen; i++) {
-+      UINT8 Byte = RawBuf[i];
-+      if ((Byte == '\0') || (Byte == 0xFF)) {
-+        break;
-+      }
-+      OutBuf[OutLen++] = (CHAR8)Byte;
-+    }
-+    OutBuf[OutLen] = '\0';
-+
-+    while ((OutLen > 0) &&
-+           ((OutBuf[OutLen - 1] == ' ') ||
-+            (OutBuf[OutLen - 1] == '\r') ||
-+            (OutBuf[OutLen - 1] == '\n'))) {
-+      OutBuf[--OutLen] = '\0';
-+    }
-+
-+    if (OutLen == 0) {
-+      FreePool (RawBuf);
-+      return AllBlank ? EFI_NOT_FOUND : EFI_COMPROMISED_DATA;
-+    }
-+  }
-+
-+  for (i = 0; i < OutLen; i++) {
-+    UINT8 Byte = (UINT8)OutBuf[i];
-+    if ((Byte < 0x20) || (Byte > 0x7E)) {
-+      OutBuf[0] = '\0';
-+      FreePool (RawBuf);
-+      return EFI_COMPROMISED_DATA;
-+    }
-+  }
-+
-+  FreePool (RawBuf);
-+  return EFI_SUCCESS;
-+}
-+
-+EFI_STATUS
-+BoardReadLenovoGsn (CHAR8 *StrGsn, UINT32 Len)
-+{
-+  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_GSN_OFFSET,
-+                                    LENOVO_OEMOWNINFO_GSN_LEN,
-+                                    StrGsn,
-+                                    Len);
-+}
-+
-+EFI_STATUS
-+BoardReadLenovoPsn (CHAR8 *StrPsn, UINT32 Len)
-+{
-+  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_PSN_OFFSET,
-+                                    LENOVO_OEMOWNINFO_PSN_LEN,
-+                                    StrPsn,
-+                                    Len);
-+}
-+
-+EFI_STATUS
-+BoardReadLenovoBuildDisplayId (CHAR8 *StrBuildDisplayId, UINT32 Len)
-+{
-+  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET,
-+                                    LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN,
-+                                    StrBuildDisplayId,
-+                                    Len);
-+}
-+
-+EFI_STATUS
-+BoardReadLenovoModelName (CHAR8 *StrModelName, UINT32 Len)
-+{
-+  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_MODELNAME_OFFSET,
-+                                    LENOVO_OEMOWNINFO_MODELNAME_LEN,
-+                                    StrModelName,
-+                                    Len);
-+}
-+
-+EFI_STATUS
-+BoardReadLenovoCountryCode (CHAR8 *StrCountryCode, UINT32 Len)
-+{
-+  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET,
-+                                    LENOVO_OEMOWNINFO_COUNTRYCODE_LEN,
-+                                    StrCountryCode,
-+                                    Len);
-+}
-+
-+EFI_STATUS
-+BoardReadLenovoWifiMac (CHAR8 *StrWifiMac, UINT32 Len)
-+{
-+  EFI_STATUS Status;
-+  UINT8 Raw[LENOVO_OEMOWNINFO_MAC_RAW_LEN];
-+
-+  if ((StrWifiMac == NULL) || (Len == 0)) {
-+    return EFI_INVALID_PARAMETER;
-+  }
-+
-+  StrWifiMac[0] = '\0';
-+  if (Len < LENOVO_OEMOWNINFO_MAC_STR_LEN) {
-+    return EFI_BUFFER_TOO_SMALL;
-+  }
-+
-+  Status = BoardReadLenovoOemOwnInfoRaw (LENOVO_OEMOWNINFO_WIFIMAC_OFFSET,
-+                                         sizeof (Raw),
-+                                         Raw);
-+  if (EFI_ERROR (Status)) {
-+    return Status;
-+  }
-+
-+  AsciiSPrint (StrWifiMac, Len, "%02x:%02x:%02x:%02x:%02x:%02x",
-+               Raw[0], Raw[1], Raw[2], Raw[3], Raw[4], Raw[5]);
-+  return EFI_SUCCESS;
-+}
-+
-+EFI_STATUS
-+BoardReadLenovoBtMac (CHAR8 *StrBtMac, UINT32 Len)
-+{
-+  EFI_STATUS Status;
-+  UINT8 Raw[LENOVO_OEMOWNINFO_MAC_RAW_LEN];
-+
-+  if ((StrBtMac == NULL) || (Len == 0)) {
-+    return EFI_INVALID_PARAMETER;
-+  }
-+
-+  StrBtMac[0] = '\0';
-+  if (Len < LENOVO_OEMOWNINFO_MAC_STR_LEN) {
-+    return EFI_BUFFER_TOO_SMALL;
-+  }
-+
-+  Status = BoardReadLenovoOemOwnInfoRaw (LENOVO_OEMOWNINFO_BTMAC_OFFSET,
-+                                         sizeof (Raw),
-+                                         Raw);
-+  if (EFI_ERROR (Status)) {
-+    return Status;
-+  }
-+
-+  AsciiSPrint (StrBtMac, Len, "%02x:%02x:%02x:%02x:%02x:%02x",
-+               Raw[5], Raw[4], Raw[3], Raw[2], Raw[1], Raw[0]);
-+  return EFI_SUCCESS;
-+}
-+
-+STATIC EFI_GUID mQcomBoardIdProtocolGuid = {
-+    0xb1289d2a, 0x80f5, 0x4034, {0x88, 0xf0, 0x57, 0x6d, 0x1f, 0x7d, 0xd2, 0xb2}
-+};
-+
-+typedef EFI_STATUS (EFIAPI *EFI_QCOM_BOARDID_GET_STRING) (OUT CHAR8 *Buf);
-+
-+typedef struct {
-+  UINT64 Revision;
-+  EFI_QCOM_BOARDID_GET_STRING GetProjectStage;
-+  EFI_QCOM_BOARDID_GET_STRING GetProjectHwID;
-+  EFI_QCOM_BOARDID_GET_STRING GetProjectConfig;
-+} EFI_QCOM_BOARDID_PROTOCOL;
-+
-+EFI_STATUS
-+BoardReadLenovoHwBoardId (CHAR8 *StrHwBoardId, UINT32 Len)
-+{
-+  EFI_STATUS Status;
-+  EFI_QCOM_BOARDID_PROTOCOL *BoardIdProtocol = NULL;
-+  CHAR8 TmpBuf[64];
-+  UINT32 OutLen;
-+  UINT32 i;
-+
-+  if ((StrHwBoardId == NULL) || (Len == 0)) {
-+    return EFI_INVALID_PARAMETER;
-+  }
-+  StrHwBoardId[0] = '\0';
-+  if (Len < 2) {
-+    return EFI_BUFFER_TOO_SMALL;
-+  }
-+
-+  Status = gBS->LocateProtocol (&mQcomBoardIdProtocolGuid, NULL,
-+                                (VOID **)&BoardIdProtocol);
-+  if (EFI_ERROR (Status) || (BoardIdProtocol == NULL) ||
-+      (BoardIdProtocol->GetProjectHwID == NULL)) {
-+    return EFI_NOT_FOUND;
-+  }
-+
-+  ZeroMem (TmpBuf, sizeof (TmpBuf));
-+  Status = BoardIdProtocol->GetProjectHwID (TmpBuf);
-+  if (EFI_ERROR (Status)) {
-+    return Status;
-+  }
-+
-+  TmpBuf[sizeof (TmpBuf) - 1] = '\0';
-+  OutLen = (UINT32)AsciiStrLen (TmpBuf);
-+  while ((OutLen > 0) &&
-+         ((TmpBuf[OutLen - 1] == ' ') ||
-+          (TmpBuf[OutLen - 1] == '\r') ||
-+          (TmpBuf[OutLen - 1] == '\n'))) {
-+    TmpBuf[--OutLen] = '\0';
-+  }
-+
-+  if (OutLen == 0) {
-+    return EFI_NOT_FOUND;
-+  }
-+
-+  for (i = 0; i < OutLen; i++) {
-+    UINT8 Byte = (UINT8)TmpBuf[i];
-+    if ((Byte < 0x20) || (Byte > 0x7E)) {
-+      return EFI_NOT_FOUND;
-+    }
-+  }
-+
-+  AsciiStrnCpyS (StrHwBoardId, Len, TmpBuf, Len - 1);
-+  return EFI_SUCCESS;
-+}
-+
-+#define SHA256_ROTR(x, n) (((x) >> (n)) | ((x) << (32U - (n))))
-+
-+STATIC VOID
-+Sha256Transform (UINT32 State[8], CONST UINT8 Block[64])
-+{
-+  STATIC CONST UINT32 K[64] = {
-+      0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
-+      0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
-+      0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
-+      0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
-+      0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
-+      0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
-+      0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
-+      0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
-+      0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
-+      0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
-+      0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U,
-+      0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
-+      0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U,
-+      0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
-+      0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
-+      0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
-+  };
-+  UINT32 W[64];
-+  UINT32 a, b, c, d, e, f, g, h;
-+  UINT32 i;
-+
-+  for (i = 0; i < 16; i++) {
-+    W[i] = ((UINT32)Block[i * 4] << 24) |
-+           ((UINT32)Block[i * 4 + 1] << 16) |
-+           ((UINT32)Block[i * 4 + 2] << 8) |
-+           ((UINT32)Block[i * 4 + 3]);
-+  }
-+  for (i = 16; i < 64; i++) {
-+    UINT32 s0 = SHA256_ROTR (W[i - 15], 7) ^ SHA256_ROTR (W[i - 15], 18) ^ (W[i - 15] >> 3);
-+    UINT32 s1 = SHA256_ROTR (W[i - 2], 17) ^ SHA256_ROTR (W[i - 2], 19) ^ (W[i - 2] >> 10);
-+    W[i] = W[i - 16] + s0 + W[i - 7] + s1;
-+  }
-+
-+  a = State[0];
-+  b = State[1];
-+  c = State[2];
-+  d = State[3];
-+  e = State[4];
-+  f = State[5];
-+  g = State[6];
-+  h = State[7];
-+
-+  for (i = 0; i < 64; i++) {
-+    UINT32 S1 = SHA256_ROTR (e, 6) ^ SHA256_ROTR (e, 11) ^ SHA256_ROTR (e, 25);
-+    UINT32 ch = (e & f) ^ ((~e) & g);
-+    UINT32 temp1 = h + S1 + ch + K[i] + W[i];
-+    UINT32 S0 = SHA256_ROTR (a, 2) ^ SHA256_ROTR (a, 13) ^ SHA256_ROTR (a, 22);
-+    UINT32 maj = (a & b) ^ (a & c) ^ (b & c);
-+    UINT32 temp2 = S0 + maj;
-+
-+    h = g;
-+    g = f;
-+    f = e;
-+    e = d + temp1;
-+    d = c;
-+    c = b;
-+    b = a;
-+    a = temp1 + temp2;
-+  }
-+
-+  State[0] += a;
-+  State[1] += b;
-+  State[2] += c;
-+  State[3] += d;
-+  State[4] += e;
-+  State[5] += f;
-+  State[6] += g;
-+  State[7] += h;
-+}
-+
-+STATIC VOID
-+Sha256Compute (IN CONST UINT8 *Data, IN UINTN Len, OUT UINT8 Digest[32])
-+{
-+  UINT32 State[8] = {
-+      0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
-+      0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
-+  };
-+  UINT8 Block[64];
-+  UINTN Offset = 0;
-+  UINTN Rem;
-+  UINT64 BitLen = (UINT64)Len * 8ULL;
-+  UINT32 i;
-+
-+  while (Len - Offset >= 64) {
-+    Sha256Transform (State, Data + Offset);
-+    Offset += 64;
-+  }
-+
-+  Rem = Len - Offset;
-+  ZeroMem (Block, sizeof (Block));
-+  if (Rem > 0) {
-+    CopyMem (Block, Data + Offset, Rem);
-+  }
-+  Block[Rem] = 0x80;
-+
-+  if (Rem >= 56) {
-+    Sha256Transform (State, Block);
-+    ZeroMem (Block, sizeof (Block));
-+  }
-+
-+  for (i = 0; i < 8; i++) {
-+    Block[56 + i] = (UINT8)((BitLen >> ((7 - i) * 8)) & 0xFF);
-+  }
-+  Sha256Transform (State, Block);
-+
-+  for (i = 0; i < 8; i++) {
-+    Digest[i * 4]     = (UINT8)((State[i] >> 24) & 0xFF);
-+    Digest[i * 4 + 1] = (UINT8)((State[i] >> 16) & 0xFF);
-+    Digest[i * 4 + 2] = (UINT8)((State[i] >> 8) & 0xFF);
-+    Digest[i * 4 + 3] = (UINT8)(State[i] & 0xFF);
-+  }
-+}
-+
-+EFI_STATUS
-+BoardReadLenovoUnlockSn (CHAR8 *StrUnlockSn1,
-+                         UINT32 Sn1Len,
-+                         CHAR8 *StrUnlockSn2,
-+                         UINT32 Sn2Len)
-+{
-+  STATIC CONST CHAR8 HexUpper[] = "0123456789ABCDEF";
-+  EFI_STATUS Status;
-+  EFI_CHIPINFO_PROTOCOL *pChipInfoProtocol = NULL;
-+  EFIChipInfoSerialNumType ChipSerial = 0;
 +  MEM_CARD_INFO CardInfoData;
 +  EFI_MEM_CARDINFO_PROTOCOL *CardInfo = NULL;
 +  HandleInfo HandleInfoList[HANDLE_MAX_INFO_LIST];
 +  UINT32 MaxHandles = ARRAY_SIZE (HandleInfoList);
 +  MemCardType Type;
-+  CHAR8 BoardSn[256];
-+  UINT32 PrefixLen;
 +  UINT32 CopyLen;
-+  UINT32 TotalLen;
-+  UINT8 Digest[32];
-+  UINT32 i;
 +
-+  if ((StrUnlockSn1 == NULL) || (StrUnlockSn2 == NULL) ||
-+      (Sn1Len == 0) || (Sn2Len == 0)) {
++  if ((OutSerial == NULL) || (OutLen == NULL)) {
 +    return EFI_INVALID_PARAMETER;
 +  }
-+  StrUnlockSn1[0] = '\0';
-+  StrUnlockSn2[0] = '\0';
-+  if ((Sn1Len <= LENOVO_BL_UNLOCK_SN_HALF_LEN) ||
-+      (Sn2Len <= LENOVO_BL_UNLOCK_SN_HALF_LEN)) {
-+    return EFI_BUFFER_TOO_SMALL;
-+  }
-+
-+  Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL,
-+                                (VOID **)&pChipInfoProtocol);
-+  if (EFI_ERROR (Status) || (pChipInfoProtocol == NULL) ||
-+      (pChipInfoProtocol->GetSerialNumber == NULL)) {
-+    return EFI_ERROR (Status) ? Status : EFI_NOT_FOUND;
-+  }
-+
-+  Status = pChipInfoProtocol->GetSerialNumber (pChipInfoProtocol, &ChipSerial);
-+  if (EFI_ERROR (Status)) {
-+    return Status;
-+  }
-+
-+  ZeroMem (BoardSn, sizeof (BoardSn));
-+  AsciiSPrint (BoardSn, sizeof (BoardSn), "%x-", ChipSerial);
-+  PrefixLen = (UINT32)AsciiStrLen (BoardSn);
++  *OutLen = 0;
 +
 +  Type = CheckRootDeviceType ();
 +  if (Type == UNKNOWN) {
@@ -2370,32 +2072,31 @@
 +    return Status;
 +  }
 +
-+  CopyLen = MIN ((UINT32)(sizeof (BoardSn) - 1U) - PrefixLen,
-+                 CardInfoData.serial_num_len);
++  CopyLen = MIN (MaxLen, CardInfoData.serial_num_len);
 +  if (CopyLen > 0) {
-+    CopyMem (BoardSn + PrefixLen, CardInfoData.product_serial_num, CopyLen);
++    CopyMem (OutSerial, CardInfoData.product_serial_num, CopyLen);
 +  }
-+  TotalLen = PrefixLen + CopyLen;
-+
-+  Sha256Compute ((CONST UINT8 *)BoardSn, TotalLen, Digest);
-+
-+  for (i = 0; i < 16; i++) {
-+    StrUnlockSn1[i * 2]     = HexUpper[(Digest[i] >> 4) & 0x0F];
-+    StrUnlockSn1[i * 2 + 1] = HexUpper[Digest[i] & 0x0F];
-+    StrUnlockSn2[i * 2]     = HexUpper[(Digest[i + 16] >> 4) & 0x0F];
-+    StrUnlockSn2[i * 2 + 1] = HexUpper[Digest[i + 16] & 0x0F];
-+  }
-+  StrUnlockSn1[LENOVO_BL_UNLOCK_SN_HALF_LEN] = '\0';
-+  StrUnlockSn2[LENOVO_BL_UNLOCK_SN_HALF_LEN] = '\0';
-+
++  *OutLen = CopyLen;
 +  return EFI_SUCCESS;
++}
++
++STATIC CONST OEM_BOOT_OPS mOemBootOps = {
++    BoardReadPartitionRaw,
++    ReadDeviceInfoOemPayload,
++    BoardGetRootCardSerial,
++};
++
++CONST OEM_BOOT_OPS *
++GetOemBootOps (VOID)
++{
++  return &mOemBootOps;
 +}
 +
 +EFI_STATUS
  BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len)
  {
    EFI_STATUS Status = EFI_INVALID_PARAMETER;
-@@ -749,6 +1289,15 @@
+@@ -749,6 +891,15 @@
    UINT32 SerialNo;
    MemCardType Type = EMMC;
  
@@ -2403,7 +2104,7 @@
 +    return EFI_INVALID_PARAMETER;
 +  }
 +
-+  Status = BoardReadLenovoGsn (StrSerialNum, Len);
++  Status = OemPlatformGetSerialNum (GetOemBootOps (), StrSerialNum, Len);
 +  if ((Status == EFI_SUCCESS) && (StrSerialNum[0] != '\0')) {
 +    return EFI_SUCCESS;
 +  }
@@ -2526,7 +2227,7 @@
  
  [LibraryClasses]
  	DxeServicesTableLib
-@@ -136,13 +72,11 @@
+@@ -136,13 +72,12 @@
  	FdtLib
  	TimerLib
  	MemoryAllocationLib
@@ -2539,21 +2240,22 @@
 -	AesLib
 -	OpenDice
 +	SerialPortLib
++	OemPlatformLib
  
  [Guids]
  	gEfiFileInfoGuid
-@@ -167,8 +101,8 @@
+@@ -167,8 +102,8 @@
  	gEfiUfsLU5Guid
  	gEfiUfsLU6Guid
  	gEfiUfsLU7Guid
 -        gEfiNvme0Guid
 -	gVirtioMmioTransportGuid
 +	gEfiNvme0Guid
-+	gPakalaAblFdtHobGuid
++	gPablAblFdtHobGuid
  
  [Protocols]
  	gEfiSimpleTextInputExProtocolGuid
-@@ -191,6 +125,7 @@
+@@ -191,6 +126,7 @@
  	gEfiResetReasonProtocolGuid
  	gEfiRmVmProtocolGuid
  	gQcomPmicPonProtocolGuid
@@ -2561,13 +2263,14 @@
  	gChargerExProtocolGuid
  	gEfiLimitsProtocolGuid
  	gEfiQcomVerifiedBootProtocolGuid
-@@ -219,7 +154,8 @@
+@@ -219,7 +155,9 @@
  	gQcomTokenSpaceGuid.EnableNewNodeSearchFuc
  	gQcomTokenSpaceGuid.EnableDdrRegion
  	gQcomTokenSpaceGuid.EnableUpdateRankChannel
 -    gQcomTokenSpaceGuid.EnableForceBootAlternateSlot
 +	gQcomTokenSpaceGuid.EnableForceBootAlternateSlot
 +	gAndromedaPkgTokenSpaceGuid.PcdABLProduct
++	gAndromedaPkgTokenSpaceGuid.PcdSmbiosSystemModel
  
  [Depex]
  	TRUE
@@ -2604,7 +2307,7 @@
  
  #ifndef DISABLE_KERNEL_PROTOCOL
  #include <Protocol/EFIKernelInterface.h>
-@@ -103,6 +115,601 @@
+@@ -103,6 +115,596 @@
  UINT32 NumUpdPartitions;
  BOOLEAN UpdRamPartitionsAvail = FALSE;
  
@@ -2616,11 +2319,6 @@
 +STATIC VOID *mStockAblFdtBlob = NULL;
 +STATIC UINT32 mStockAblFdtSize = 0;
 +STATIC UINT32 mStockAblInitrdPropLen = 8;
-+
-+STATIC CONST CHAR8 *mPakalaRamoopsArgs =
-+    " ramoops.mem_address=0xf3000000 ramoops.mem_size=0x100000"
-+    " ramoops.console_size=0x40000 ramoops.record_size=0x20000"
-+    " ramoops.pmsg_size=0x0 ramoops.ftrace_size=0x0 ramoops.dump_oops=1";
 +
 +STATIC BOOLEAN
 +IsRangeInMappedArea (
@@ -2744,7 +2442,7 @@
 +  }
 +  mStockAblProbed = TRUE;
 +
-+  GuidHob = GetFirstGuidHob (&gPakalaAblFdtHobGuid);
++  GuidHob = GetFirstGuidHob (&gPablAblFdtHobGuid);
 +  if (GuidHob == NULL || GET_GUID_HOB_DATA_SIZE (GuidHob) < sizeof (UINT64)) {
 +    DEBUG ((EFI_D_WARN, "StockABL: FDT HOB not found\n"));
 +    return;
@@ -3206,7 +2904,7 @@
  STATIC VOID
  SetLinuxBootCpu (UINT32 BootCpu)
  {
-@@ -173,6 +780,11 @@
+@@ -173,6 +775,11 @@
    EFI_STATUS Status;
    EFI_STATUS SizeStatus;
    UINTN DataSize = 0;
@@ -3218,7 +2916,7 @@
  
    DataSize = sizeof (*KernelLoadAddr);
    Status = gRT->GetVariable ((CHAR16 *)L"KernelBaseAddr", &gQcomTokenSpaceGuid,
-@@ -182,8 +794,34 @@
+@@ -182,8 +789,34 @@
    SizeStatus = gRT->GetVariable ((CHAR16 *)L"KernelSize", &gQcomTokenSpaceGuid,
                                NULL, &DataSize, KernelSizeReserved);
  
@@ -3255,7 +2953,7 @@
  }
  
  #ifdef ENABLE_EARLY_SERVICES
-@@ -319,13 +957,22 @@
+@@ -319,13 +952,22 @@
       and DT maximum supported size. This allows best possible utilization
       of buffer for kernel relocation and take care of dynamic change in size
       of ramdisk. Add pagesize as a buffer space */
@@ -3285,7 +2983,7 @@
    BootParamlistPtr->DeviceTreeLoadAddr = (BootParamlistPtr->RamdiskLoadAddr -
                                            (DT_SIZE_2MB +
                                            BootParamlistPtr->PageSize));
-@@ -444,7 +1091,7 @@
+@@ -444,7 +1086,7 @@
      }
    }
  
@@ -3294,21 +2992,35 @@
    PartitionNameLen = AsciiStrLen (PartitionNameAscii);
    if (Info->MultiSlotBoot)
      PartitionNameLen -= (MAX_SLOT_SUFFIX_SZ - 1);
-@@ -1196,6 +1843,1094 @@
+@@ -1196,6 +1838,1111 @@
  }
  #endif
  
 +STATIC VOID
-+AddPakalaRamoopsReservedMemory (IN VOID *Fdt)
++AddPablRamoopsReservedMemory (IN VOID *Fdt)
 +{
 +  INT32 Ret;
 +  INT32 ResvOff;
 +  INT32 NodeOff;
 +  INT32 SubOff;
 +  BOOLEAN Covered = FALSE;
++  EFI_PHYSICAL_ADDRESS RamoopsBase = 0;
++  UINT64 RamoopsTotalSize = 0;
++  UINT64 RamoopsEnd;
++  CHAR8 NodeName[48];
++  CHAR8 NodePath[64];
 +  UINT64 Reg[2];
 +
 +  if (Fdt == NULL) {
++    return;
++  }
++
++  if (EFI_ERROR (GetPablRamoopsRegion (&RamoopsBase, &RamoopsTotalSize, NULL)) ||
++      (RamoopsBase == 0) || (RamoopsTotalSize == 0)) {
++    return;
++  }
++  RamoopsEnd = (UINT64)RamoopsBase + RamoopsTotalSize;
++  if (RamoopsEnd <= (UINT64)RamoopsBase) {
 +    return;
 +  }
 +
@@ -3347,12 +3059,12 @@
 +      Size = fdt64_to_cpu (RawSize);
 +      End = Base + Size;
 +      if (Size > 0 && End > Base &&
-+          Base < 0xF3200000ULL && End > 0xF3000000ULL) {
++          Base < RamoopsEnd && End > (UINT64)RamoopsBase) {
 +        CONST CHAR8 *SubName = fdt_get_name (Fdt, SubOff, NULL);
 +        DEBUG ((EFI_D_WARN,
 +                "BootLinux: reserved-memory overlap existing=%a [0x%llx..0x%llx)\n",
 +                SubName != NULL ? SubName : "<noname>", Base, End));
-+        if (Base <= 0xF3000000ULL && End >= 0xF3200000ULL) {
++        if (Base <= (UINT64)RamoopsBase && End >= RamoopsEnd) {
 +          Covered = TRUE;
 +        }
 +      }
@@ -3363,25 +3075,28 @@
 +    goto PackOut;
 +  }
 +
-+  NodeOff = fdt_path_offset (Fdt, "/reserved-memory/pakala_ramoops@f3000000");
++  AsciiSPrint (NodeName, sizeof (NodeName), "pabl_ramoops@%llx", (UINT64)RamoopsBase);
++  AsciiSPrint (NodePath, sizeof (NodePath), "/reserved-memory/%a", NodeName);
++  NodeOff = fdt_path_offset (Fdt, NodePath);
 +  if (NodeOff < 0) {
-+    NodeOff = fdt_add_subnode (Fdt, ResvOff, "pakala_ramoops@f3000000");
++    NodeOff = fdt_add_subnode (Fdt, ResvOff, NodeName);
 +    if (NodeOff < 0) {
-+      DEBUG ((EFI_D_ERROR, "BootLinux: add pakala_ramoops failed: %d\n", NodeOff));
++      DEBUG ((EFI_D_ERROR, "BootLinux: add %a failed: %d\n", NodeName, NodeOff));
 +      goto PackOut;
 +    }
 +  }
 +
-+  Reg[0] = cpu_to_fdt64 (0x00000000F3000000ULL);
-+  Reg[1] = cpu_to_fdt64 (0x0000000000200000ULL);
++  Reg[0] = cpu_to_fdt64 ((UINT64)RamoopsBase);
++  Reg[1] = cpu_to_fdt64 (RamoopsTotalSize);
 +  Ret = fdt_setprop (Fdt, NodeOff, "reg", Reg, sizeof (Reg));
 +  if (Ret == 0) {
 +    Ret = fdt_setprop (Fdt, NodeOff, "no-map", NULL, 0);
 +  }
 +  if (Ret != 0) {
-+    DEBUG ((EFI_D_ERROR, "BootLinux: set pakala_ramoops props failed: %d\n", Ret));
++    DEBUG ((EFI_D_ERROR, "BootLinux: set %a props failed: %d\n", NodeName, Ret));
 +  } else {
-+    DEBUG ((EFI_D_WARN, "BootLinux: reserved-memory pakala_ramoops@f3000000 (2 MiB) updated\n"));
++    DEBUG ((EFI_D_WARN, "BootLinux: reserved-memory %a (0x%llx B) updated\n",
++            NodeName, RamoopsTotalSize));
 +  }
 +
 +PackOut:
@@ -4389,7 +4104,7 @@
  STATIC EFI_STATUS
  LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
  {
-@@ -1285,6 +3020,174 @@
+@@ -1285,6 +3032,174 @@
  
    RamdiskLoadAddr +=BootParamlistPtr->RamdiskSize;
  
@@ -4564,7 +4279,7 @@
  #ifdef PVMFW_BCC
    PvmFwLoadAddr = BootParamlistPtr->PvmFwLoadAddr;
  
-@@ -1351,20 +3254,127 @@
+@@ -1351,20 +3266,127 @@
          VDtbSizePageAligned+
          VRamdiskTablesizePageAligned);
  
@@ -4706,7 +4421,7 @@
      }
  
      if (End == 0) {
-@@ -1374,13 +3384,25 @@
+@@ -1374,13 +3396,25 @@
        TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
      }
    }
@@ -4732,13 +4447,13 @@
 +    }
 +  }
 +
-+  AddPakalaRamoopsReservedMemory ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
++  AddPablRamoopsReservedMemory ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
 +  if (IsRecordEarlyKlogEnabled ()) {
 +    DisableStockQcomRamoopsNode ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
    }
  
    return EFI_SUCCESS;
-@@ -1552,6 +3574,54 @@
+@@ -1552,6 +3586,54 @@
    return EFI_SUCCESS;
  }
  
@@ -4793,7 +4508,7 @@
  EFI_STATUS
  BootLinux (BootInfo *Info)
  {
-@@ -1571,14 +3641,15 @@
+@@ -1571,14 +3653,15 @@
    /*Boot Image header information variables*/
    CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
    BOOLEAN IsModeSwitch = FALSE;
@@ -4811,7 +4526,7 @@
    VOID *StackBase = NULL;
    VOID **StackCurrent = NULL;
  #endif
-@@ -1782,6 +3853,14 @@
+@@ -1782,6 +3865,14 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
@@ -4826,7 +4541,7 @@
    SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
    Status = GZipPkgCheck (&BootParamlistPtr);
    if (Status != EFI_SUCCESS) {
-@@ -1835,6 +3914,15 @@
+@@ -1835,6 +3926,15 @@
        (EFI_D_VERBOSE, "Device Tree Load Address: 0x%x\n",
                               BootParamlistPtr.DeviceTreeLoadAddr));
  
@@ -4842,7 +4557,7 @@
    if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
      BootDevImage = TRUE;
    }
-@@ -1882,12 +3970,93 @@
+@@ -1882,12 +3982,99 @@
      return Status;
    }
  
@@ -4868,8 +4583,13 @@
 +    }
 +    BootHdrCmdLine[BootHdrMaxLen] = '\0';
 +
++    CHAR8 RamoopsArgs[192] = "";
++    BOOLEAN HasRamoopsArgs = (IsRecordEarlyKlogEnabled () &&
++                              !EFI_ERROR (FormatPablRamoopsCmdLine (RamoopsArgs,
++                                                                    sizeof (RamoopsArgs))));
++
 +    MergedMaxLen = StockLen + AsciiStrLen (BootHdrCmdLine) +
-+                   AsciiStrLen (mPakalaRamoopsArgs) + 64U;
++                   AsciiStrLen (RamoopsArgs) + 64U;
 +    MergedCmdLine = AllocateZeroPool (MergedMaxLen);
 +    if (MergedCmdLine == NULL) {
 +      DEBUG ((EFI_D_ERROR, "BootLinux: Failed to allocate MergedCmdLine\n"));
@@ -4907,8 +4627,9 @@
 +    }
 +
 +    if (IsRecordEarlyKlogEnabled ()) {
-+      if (AsciiStrStr (MergedCmdLine, "ramoops.mem_address=") == NULL) {
-+        AsciiStrCatS (MergedCmdLine, MergedMaxLen, mPakalaRamoopsArgs);
++      if (HasRamoopsArgs &&
++          (AsciiStrStr (MergedCmdLine, "ramoops.mem_address=") == NULL)) {
++        AsciiStrCatS (MergedCmdLine, MergedMaxLen, RamoopsArgs);
 +      }
 +    } else {
 +      DEBUG ((EFI_D_INFO,
@@ -4936,7 +4657,7 @@
  #ifdef VERFIEID_BOOT_LE
    FreeVerifiedBootResource (Info);
  #endif
-@@ -1908,24 +4077,35 @@
+@@ -1908,24 +4095,35 @@
  
    if ((Status != EFI_SUCCESS) ||
        (KernIntf == NULL)) {
@@ -4986,7 +4707,7 @@
    }
  #endif
  
-@@ -1933,58 +4113,135 @@
+@@ -1933,58 +4131,135 @@
      SetLinuxBootCpu (BootCpuId);
    }
  
@@ -5346,7 +5067,7 @@
  #ifdef AUTO_VIRT_ABL
      if (DevInfo.IsResetDeviceState == TRUE) {
        DEBUG ((EFI_D_VERBOSE, "Call ResetDeviceStateAndRecovery\n"));
-@@ -383,12 +489,196 @@
+@@ -383,12 +489,112 @@
      }
      DevInfo.is_charger_screen_enabled = FALSE;
      DevInfo.verity_mode = TRUE;
@@ -5355,6 +5076,7 @@
 -    if (Status != EFI_SUCCESS) {
 -      DEBUG ((EFI_D_ERROR, "Unable to Write Device Info: %r\n", Status));
 -      return Status;
+-    }
 +    DevInfoSource = DEVICE_INFO_SOURCE_DEFAULTS;
 +    /* Keep strictly read-only during init so RPMB/devinfo is never overwritten. */
 +  }
@@ -5384,135 +5106,51 @@
 +}
 +
 +EFI_STATUS
-+ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen)
++ReadDeviceInfoOemPayload (OUT VOID *OutBuf, IN UINT32 BufLen)
 +{
-+  BOOLEAN Magic1Ok;
-+  BOOLEAN Magic2Ok;
-+  UINT32 MaxCopy;
-+  UINT32 OutLen = 0;
-+  UINT32 i;
-+
-+  if ((RegionBuf == NULL) || (RegionBufLen < LENOVO_REGION_STR_LEN)) {
-+    if ((RegionBuf != NULL) && (RegionBufLen > 0)) {
-+      RegionBuf[0] = '\0';
-+    }
++  if ((OutBuf == NULL) || (BufLen == 0) || (BufLen > DEVINFO_OEM_PAYLOAD_SIZE)) {
 +    return EFI_INVALID_PARAMETER;
 +  }
 +
-+  RegionBuf[0] = '\0';
-+
 +  if (FirstReadDevInfo || (DevInfoSource != DEVICE_INFO_SOURCE_RPMB)) {
-+    AsciiStrCpyS (RegionBuf, RegionBufLen, "unavailable");
 +    return EFI_NOT_READY;
 +  }
 +
-+  Magic1Ok = (CompareMem (DevInfo.OemRegion.Magic1,
-+                          LENOVO_REGION_MAGIC1,
-+                          LENOVO_REGION_MAGIC_LEN) == 0);
-+  Magic2Ok = (CompareMem (DevInfo.OemRegion.Magic2,
-+                          LENOVO_REGION_MAGIC2,
-+                          LENOVO_REGION_MAGIC_LEN) == 0);
-+
-+  if (!Magic1Ok && !Magic2Ok) {
-+    CONST UINT8 *Raw = (CONST UINT8 *)&DevInfo.OemRegion;
-+    BOOLEAN AllZero = TRUE;
-+    BOOLEAN AllFf = TRUE;
-+
-+    for (i = 0; i < sizeof (DevInfo.OemRegion); i++) {
-+      if (Raw[i] != 0x00) {
-+        AllZero = FALSE;
-+      }
-+      if (Raw[i] != 0xFF) {
-+        AllFf = FALSE;
-+      }
-+    }
-+
-+    if (AllZero || AllFf) {
-+      AsciiStrCpyS (RegionBuf, RegionBufLen, "unset");
-+      return EFI_NOT_FOUND;
-+    }
-+
-+    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
-+    return EFI_COMPROMISED_DATA;
-+  }
-+
-+  if (!Magic1Ok || !Magic2Ok ||
-+      (DevInfo.OemRegion.Version >= LENOVO_REGION_MAX_VER)) {
-+    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
-+    return EFI_COMPROMISED_DATA;
-+  }
-+
-+  MaxCopy = MIN (LENOVO_REGION_STR_LEN, RegionBufLen - 1);
-+  for (i = 0; i < MaxCopy; i++) {
-+    CHAR8 Ch = DevInfo.OemRegion.Region[i];
-+    if (Ch == '\0') {
-+      break;
-     }
-+    if ((Ch < ' ') || (Ch >= 0x7F)) {
-+      AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
-+      return EFI_COMPROMISED_DATA;
-+    }
-+    RegionBuf[OutLen++] = Ch;
-+  }
-+
-+  while ((OutLen > 0) &&
-+         ((RegionBuf[OutLen - 1] == ' ') || (RegionBuf[OutLen - 1] == '\t'))) {
-+    OutLen--;
-+  }
-+  RegionBuf[OutLen] = '\0';
-+
-+  if (OutLen != 3) {
-+    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
-+    return EFI_COMPROMISED_DATA;
-+  }
-+
++  gBS->CopyMem (OutBuf, DevInfo.OemPayload, BufLen);
 +  return EFI_SUCCESS;
 +}
 +
 +EFI_STATUS
-+WriteOemRegion (IN CONST CHAR8 *Region)
++WriteDeviceInfoOemPayload (IN CONST VOID *InBuf, IN UINT32 BufLen)
 +{
 +  EFI_STATUS Status;
-+  OemRegionInfo Backup;
-+  UINTN RegionLen;
++  UINT8 Backup[DEVINFO_OEM_PAYLOAD_SIZE];
 +
 +  if (FirstReadDevInfo) {
-+    DEBUG ((EFI_D_ERROR, "WriteOemRegion DeviceInfo not initalized \n"));
++    DEBUG ((EFI_D_ERROR, "WriteDeviceInfoOemPayload DeviceInfo not initialized\n"));
 +    return EFI_NOT_STARTED;
 +  }
 +
-+  if (Region == NULL) {
-+    return EFI_INVALID_PARAMETER;
-+  }
-+
-+  RegionLen = AsciiStrLen (Region);
-+  if ((RegionLen == 0) || (RegionLen > LENOVO_REGION_STR_LEN)) {
++  if ((InBuf == NULL) || (BufLen == 0) || (BufLen > DEVINFO_OEM_PAYLOAD_SIZE)) {
 +    return EFI_INVALID_PARAMETER;
 +  }
 +
 +  if (DevInfoSource != DEVICE_INFO_SOURCE_RPMB) {
 +    DEBUG ((EFI_D_ERROR,
-+            "WriteOemRegion: RPMB DeviceInfo unavailable (source=%a)\n",
++            "WriteDeviceInfoOemPayload: RPMB DeviceInfo unavailable (source=%a)\n",
 +            GetDeviceInfoSourceString ()));
 +    return EFI_NOT_READY;
 +  }
 +
-+  gBS->CopyMem (&Backup, &DevInfo.OemRegion, sizeof (Backup));
-+
-+  gBS->SetMem (&DevInfo.OemRegion, sizeof (DevInfo.OemRegion), 0);
-+  gBS->CopyMem (DevInfo.OemRegion.Magic1, LENOVO_REGION_MAGIC1,
-+                LENOVO_REGION_MAGIC_LEN);
-+  DevInfo.OemRegion.Version = LENOVO_REGION_VERSION;
-+  AsciiStrnCpyS (DevInfo.OemRegion.Region, sizeof (DevInfo.OemRegion.Region),
-+                 Region, RegionLen);
-+  gBS->CopyMem (DevInfo.OemRegion.Magic2, LENOVO_REGION_MAGIC2,
-+                LENOVO_REGION_MAGIC_LEN);
++  gBS->CopyMem (Backup, DevInfo.OemPayload, sizeof (Backup));
++  gBS->SetMem (DevInfo.OemPayload, sizeof (DevInfo.OemPayload), 0);
++  CopyMem (DevInfo.OemPayload, InBuf, BufLen);
 +
 +  Status =
 +      ReadWriteDeviceInfo (WRITE_CONFIG, (VOID *)&DevInfo, sizeof (DevInfo));
 +  if (EFI_ERROR (Status)) {
-+    gBS->CopyMem (&DevInfo.OemRegion, &Backup, sizeof (Backup));
-+    DEBUG ((EFI_D_ERROR, "Unable to write RPMB region lock: %r\n", Status));
++    gBS->CopyMem (DevInfo.OemPayload, Backup, sizeof (Backup));
++    DEBUG ((EFI_D_ERROR, "Unable to write DeviceInfo OEM payload: %r\n", Status));
 +  }
 +
 +  return Status;
@@ -5992,7 +5630,7 @@
  #include <Library/BaseLib.h>
  #include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
-@@ -72,13 +76,58 @@
+@@ -72,13 +76,59 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
@@ -6005,6 +5643,7 @@
 +#include <Library/UefiRuntimeServicesTableLib.h>
  #include <Library/UpdateDeviceTree.h>
  #include <Library/BootLinux.h>
++#include <Library/OemPlatformLib.h>
 +#include <Protocol/EFIChargerEx.h>
 +#include <Protocol/EFIPmicRtc.h>
  #include <Protocol/EFIVerifiedBoot.h>
@@ -6051,7 +5690,7 @@
  
  STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
      {{"START"},
-@@ -88,7 +137,35 @@
+@@ -88,7 +138,35 @@
       OPTION_ITEM,
       0,
       RESTART},
@@ -6088,7 +5727,7 @@
       BIG_FACTOR,
       BGR_RED,
       BGR_BLACK,
-@@ -102,6 +179,13 @@
+@@ -102,6 +180,13 @@
       OPTION_ITEM,
       0,
       RECOVER},
@@ -6102,7 +5741,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +194,524 @@
+@@ -110,144 +195,468 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -6118,19 +5757,18 @@
 +     OPTION_ITEM,
 +     0,
 +     ALTERNATE_SLOT},
-+};
-+
-+STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
-+    {"Gemini", 0x4796E3U, 0x9177C7U},
-+    {"DeepSeek", 0x4D6BFEU, 0x4D6BFEU},
  };
  
 -STATIC MENU_MSG_INFO mFastbootCommonWarnMsgInfo[] = {
 -    {{"Press volume key to select, "
 -      "and press power key to select."},
++STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
++    {"Gemini", 0x4796E3U, 0x9177C7U},
++    {"DeepSeek", 0x4D6BFEU, 0x4D6BFEU},
++};
++
 +STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
-+    {{"\nPost-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\n"
-+      "Volume up/down to browse menu, Power to select\n\n"},
++    {{""},
       COMMON_FACTOR,
       BGR_WHITE,
       BGR_BLACK,
@@ -6180,7 +5818,7 @@
       0,
       NOACTION},
 -    {{"BOOTLOADER VERSION - "},
-+    {{"Build Display ID - "},
++    {{""},
       COMMON_FACTOR,
       BGR_WHITE,
       BGR_BLACK,
@@ -6188,7 +5826,7 @@
       0,
       NOACTION},
 -    {{"BASEBAND VERSION - "},
-+    {{"GSerialno - "},
++    {{""},
       COMMON_FACTOR,
       BGR_WHITE,
       BGR_BLACK,
@@ -6196,7 +5834,7 @@
       0,
       NOACTION},
 -    {{"SERIAL NUMBER - "},
-+    {{"PSerialno - "},
++    {{""},
       COMMON_FACTOR,
       BGR_WHITE,
       BGR_BLACK,
@@ -6240,7 +5878,7 @@
 +     ALIGN_LEFT,
 +     0,
 +     NOACTION},
-+    {{"RPMB/oemowninfo Region - "},
++    {{""},
 +     COMMON_FACTOR,
 +     BGR_WHITE,
 +     BGR_BLACK,
@@ -6539,76 +6177,21 @@
 +  }
 +}
 +
-+STATIC VOID
-+FormatFastbootRegionInfo (OUT CHAR8 *Msg,
-+                          IN UINTN MsgSize,
-+                          OUT UINT32 *FgColor)
++STATIC UINT32
++MapOemUiColor (IN OEM_UI_COLOR Color)
 +{
-+  EFI_STATUS RpmbStatus;
-+  EFI_STATUS CountryStatus;
-+  CHAR8 RpmbStr[MAX_RSP_SIZE];
-+  CHAR8 CountryStr[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
-+  BOOLEAN IsRpmbPrc = FALSE;
-+  BOOLEAN IsRpmbRow = FALSE;
-+  BOOLEAN HasCountry = FALSE;
-+  BOOLEAN IsCountryCnxx = FALSE;
-+
-+  ZeroMem (RpmbStr, sizeof (RpmbStr));
-+  RpmbStatus = ReadOemRegionString (RpmbStr, sizeof (RpmbStr));
-+  if (RpmbStatus == EFI_NOT_FOUND) {
-+    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unset");
-+  } else if (RpmbStatus == EFI_COMPROMISED_DATA) {
-+    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "corrupt");
-+  } else if (EFI_ERROR (RpmbStatus) || (RpmbStr[0] == '\0')) {
-+    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unavailable");
-+  } else {
-+    IsRpmbPrc = (AsciiStriCmp (RpmbStr, "PRC") == 0);
-+    IsRpmbRow = (AsciiStriCmp (RpmbStr, "ROW") == 0);
-+  }
-+
-+  ZeroMem (CountryStr, sizeof (CountryStr));
-+  CountryStatus = BoardReadLenovoCountryCode (CountryStr, sizeof (CountryStr));
-+  if (!EFI_ERROR (CountryStatus) && (CountryStr[0] != '\0')) {
-+    HasCountry = TRUE;
-+    IsCountryCnxx = (AsciiStriCmp (CountryStr, "CNXX") == 0);
-+  } else if (CountryStatus == EFI_NOT_FOUND) {
-+    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unset");
-+  } else if (CountryStatus == EFI_COMPROMISED_DATA) {
-+    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "corrupt");
-+  } else {
-+    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unavailable");
-+  }
-+
-+  if ((RpmbStatus == EFI_NOT_FOUND) ||
-+      (RpmbStatus == EFI_COMPROMISED_DATA) ||
-+      (CountryStatus == EFI_COMPROMISED_DATA)) {
-+    AsciiSPrint (Msg, MsgSize,
-+                 "RPMB/oemowninfo Region - %a/%a (abnormal)",
-+                 RpmbStr, CountryStr);
-+    *FgColor = BGR_RED;
-+  } else if ((RpmbStatus == EFI_SUCCESS) && !IsRpmbPrc && !IsRpmbRow) {
-+    AsciiSPrint (Msg, MsgSize,
-+                 "RPMB/oemowninfo Region - %a/%a (invalid)",
-+                 RpmbStr, CountryStr);
-+    *FgColor = BGR_RED;
-+  } else if ((IsRpmbPrc && IsCountryCnxx) ||
-+             (IsRpmbRow && HasCountry && !IsCountryCnxx)) {
-+    AsciiSPrint (Msg, MsgSize,
-+                 "RPMB/oemowninfo Region - %a/%a",
-+                 RpmbStr, CountryStr);
-+    *FgColor = BGR_WHITE;
-+  } else if ((IsRpmbPrc && !IsCountryCnxx) ||
-+             (IsRpmbRow && IsCountryCnxx) ||
-+             (IsRpmbRow && !HasCountry)) {
-+    AsciiSPrint (Msg, MsgSize,
-+                 "RPMB/oemowninfo Region - %a/%a (mismatch)",
-+                 RpmbStr, CountryStr);
-+    *FgColor = BGR_RED;
-+  } else {
-+    AsciiSPrint (Msg, MsgSize,
-+                 "RPMB/oemowninfo Region - %a/%a",
-+                 RpmbStr, CountryStr);
-+    *FgColor = BGR_YELLOW;
++  switch (Color) {
++  case OEM_UI_COLOR_YELLOW:
++    return BGR_YELLOW;
++  case OEM_UI_COLOR_RED:
++    return BGR_RED;
++  case OEM_UI_COLOR_GREEN:
++    return BGR_GREEN;
++  case OEM_UI_COLOR_CYAN:
++    return BGR_CYAN;
++  case OEM_UI_COLOR_WHITE:
++  default:
++    return BGR_WHITE;
 +  }
 +}
 +
@@ -6686,7 +6269,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +727,6 @@
+@@ -263,7 +672,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -6694,7 +6277,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +738,7 @@
+@@ -275,38 +683,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -6734,7 +6317,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,12 +750,6 @@
+@@ -318,12 +695,6 @@
    return Status;
  }
  
@@ -6747,13 +6330,12 @@
  STATIC EFI_STATUS
  FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
  {
-@@ -334,20 +760,23 @@
+@@ -334,20 +705,22 @@
    UINT32 i = 0;
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
 -  CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
 -  UINT32 OptionTotal = ARRAY_SIZE (mFastbootOptionTitle);
-+  CHAR8 StrBuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1] = "";
 +  CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 RegionMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 SuperMsg[MAX_MSG_SIZE] = "";
@@ -6781,7 +6363,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,85 +785,361 @@
+@@ -356,85 +729,385 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -6789,7 +6371,18 @@
    for (i = 0; i < ARRAY_SIZE (mFastbootCommonMsgInfo); i++) {
      switch (i) {
      case 0:
--      break;
++      {
++        CONST CHAR8 *BannerModel = (CONST CHAR8 *)FixedPcdGetPtr (PcdSmbiosSystemModel);
++        if ((BannerModel == NULL) || (BannerModel[0] == '\0')) {
++          BannerModel = (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct);
++        }
++        AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                     sizeof (mFastbootCommonMsgInfo[i].Msg),
++                     "\nPost-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\n"
++                     "Volume up/down to browse menu, Power to select\n\n",
++                     BannerModel);
++      }
+       break;
      case 1:
 -      /* Get product name */
 -      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
@@ -6860,15 +6453,12 @@
 -      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
 -                     sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp,
 -                     sizeof (StrTemp));
-+      ZeroMem (StrBuildDisplayId, sizeof (StrBuildDisplayId));
-+      if (EFI_ERROR (BoardReadLenovoBuildDisplayId (StrBuildDisplayId,
-+                                                    sizeof (StrBuildDisplayId))) ||
-+          (StrBuildDisplayId[0] == '\0')) {
-+        AsciiStrCpyS (StrBuildDisplayId, sizeof (StrBuildDisplayId), "N/A");
++      if (!OemPlatformFormatBuildDisplayIdLine (GetOemBootOps (),
++                                                mFastbootCommonMsgInfo[i].Msg,
++                                                sizeof (mFastbootCommonMsgInfo[i].Msg))) {
++        mFastbootCommonMsgInfo[i].Location = 0;
++        continue;
 +      }
-+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "Build Display ID - %a", StrBuildDisplayId);
        break;
      case 6:
 -      /* Get secure boot value */
@@ -6878,9 +6468,9 @@
 -          IsSecureBootEnabled () ? AsciiStrLen ("yes") : AsciiStrLen ("no"));
 +      ZeroMem (StrTemp, sizeof (StrTemp));
 +      BoardSerialNum (StrTemp, MAX_RSP_SIZE);
-+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "GSerialno - %a", StrTemp);
++      OemPlatformFormatSerialLine (StrTemp,
++                                   mFastbootCommonMsgInfo[i].Msg,
++                                   sizeof (mFastbootCommonMsgInfo[i].Msg));
        break;
      case 7:
 -      /* Get device status */
@@ -6888,14 +6478,12 @@
 -          mFastbootCommonMsgInfo[i].Msg, sizeof (mFastbootCommonMsgInfo[i].Msg),
 -          IsUnlocked () ? "unlocked" : "locked",
 -          IsUnlocked () ? AsciiStrLen ("unlocked") : AsciiStrLen ("locked"));
-+      ZeroMem (StrTemp, sizeof (StrTemp));
-+      if (EFI_ERROR (BoardReadLenovoPsn (StrTemp, sizeof (StrTemp))) ||
-+          (StrTemp[0] == '\0')) {
-+        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "N/A");
++      if (!OemPlatformFormatSecondarySerialLine (GetOemBootOps (),
++                                                 mFastbootCommonMsgInfo[i].Msg,
++                                                 sizeof (mFastbootCommonMsgInfo[i].Msg))) {
++        mFastbootCommonMsgInfo[i].Location = 0;
++        continue;
 +      }
-+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "PSerialno - %a", StrTemp);
 +      break;
 +    case 8:
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
@@ -6938,13 +6526,23 @@
 +      mTrailingBootRefreshInitialized = TRUE;
 +      break;
 +    case FASTBOOT_REGION_INFO_INDEX:
-+      FormatFastbootRegionInfo (RegionMsg, sizeof (RegionMsg),
-+                                &mFastbootCommonMsgInfo[i].FgColor);
-+      AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
-+                    sizeof (mFastbootCommonMsgInfo[i].Msg), RegionMsg);
-+      AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RegionMsg);
-+      mLastRegionFgColor = mFastbootCommonMsgInfo[i].FgColor;
-+      mRegionRefreshInitialized = TRUE;
++      {
++        OEM_UI_COLOR OemColor = OEM_UI_COLOR_WHITE;
++        if (!OemPlatformFormatRegionLine (GetOemBootOps (),
++                                          RegionMsg,
++                                          sizeof (RegionMsg),
++                                          &OemColor)) {
++          mFastbootCommonMsgInfo[i].Location = 0;
++          mRegionRefreshInitialized = FALSE;
++          continue;
++        }
++        mFastbootCommonMsgInfo[i].FgColor = MapOemUiColor (OemColor);
++        AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
++                      sizeof (mFastbootCommonMsgInfo[i].Msg), RegionMsg);
++        AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RegionMsg);
++        mLastRegionFgColor = mFastbootCommonMsgInfo[i].FgColor;
++        mRegionRefreshInitialized = TRUE;
++      }
 +      break;
 +    case FASTBOOT_SUPER_INFO_INDEX:
 +      FormatFastbootSuperInfo (SuperMsg, sizeof (SuperMsg),
@@ -7134,6 +6732,7 @@
 +  EFI_STATUS Status;
 +  UINT32 Height = 0;
 +  UINT32 FgColor = BGR_WHITE;
++  OEM_UI_COLOR OemColor = OEM_UI_COLOR_WHITE;
 +  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
 +
 +  if (!IsEnableDisplayMenuFlagSupported () ||
@@ -7143,7 +6742,13 @@
 +    return;
 +  }
 +
-+  FormatFastbootRegionInfo (RawMsg, sizeof (RawMsg), &FgColor);
++  if (!OemPlatformFormatRegionLine (GetOemBootOps (),
++                                    RawMsg,
++                                    sizeof (RawMsg),
++                                    &OemColor)) {
++    return;
++  }
++  FgColor = MapOemUiColor (OemColor);
 +  if ((AsciiStrCmp (RawMsg, mLastRegionRawMsg) != 0) ||
 +      (FgColor != mLastRegionFgColor)) {
 +    AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Msg,
@@ -7192,7 +6797,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +1148,7 @@
+@@ -443,6 +1116,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -7200,7 +6805,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +1160,5 @@
+@@ -454,7 +1128,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -7215,12 +6820,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     98U
-+#define PABL_FB_VERSION_CODE_STR "98"
++#define PABL_FB_VERSION_CODE     99U
++#define PABL_FB_VERSION_CODE_STR "99"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "fe7dd12"
++#define PABL_FB_GIT_SHA1         "f04bfea"
 +#define PABL_FB_BUILD_DATE       "2026-12-17"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#98, fe7dd12, 2026-12-17)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#99, f04bfea, 2026-12-17)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -7405,7 +7010,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -910,3 +1026,773 @@
+@@ -910,3 +1026,845 @@
  
    return Status;
  }
@@ -7854,7 +7459,7 @@
 +
 +  HeaderLen = AsciiSPrint (
 +      HeaderBuf, sizeof (HeaderBuf),
-+      "=== Pakala MU_RING_LOG (slot=%u, stage=%a, total=%u, bytes=%u, wrapped=%u) ===\n",
++      "=== PABL-FB MU_RING_LOG (slot=%u, stage=%a, total=%u, bytes=%u, wrapped=%u) ===\n",
 +      Slot,
 +      (StageTag != NULL) ? StageTag : "unknown",
 +      TotalWritten,
@@ -8044,7 +7649,7 @@
 +      ReconstructMuRingLog (PrevRing, PayloadBuf, &PayloadLen, &PrevTotal, &PrevWrapped);
 +      HeaderLen = AsciiSPrint (
 +          HeaderBuf, sizeof (HeaderBuf),
-+          "=== Pakala PREV MU_RING_LOG (total=%u, bytes=%u, wrapped=%u) ===\n",
++          "=== PABL-FB PREV MU_RING_LOG (total=%u, bytes=%u, wrapped=%u) ===\n",
 +          PrevTotal, (UINT32)PayloadLen, PrevWrapped ? 1U : 0U);
 +      if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
 +        HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
@@ -8084,7 +7689,7 @@
 +                                  PayloadBuf, &PayloadLen);
 +        HeaderLen = AsciiSPrint (
 +            HeaderBuf, sizeof (HeaderBuf),
-+            "=== Pakala KERNEL RAMOOPS CONSOLE (slot=%u, bytes=%u, start=%u) ===\n",
++            "=== PABL-FB KERNEL RAMOOPS CONSOLE (slot=%u, bytes=%u, start=%u) ===\n",
 +            KSlot, (UINT32)PayloadLen, ConsoleBuf->Start);
 +        if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
 +          HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
@@ -8113,7 +7718,7 @@
 +        Compressed = (PayloadLen > 0 && PayloadBuf[0] == 0x78) ? 1U : 0U;
 +        HeaderLen = AsciiSPrint (
 +            HeaderBuf, sizeof (HeaderBuf),
-+            "=== Pakala KERNEL RAMOOPS PANIC (rec=%d, bytes=%u, compressed=%u) ===\n",
++            "=== PABL-FB KERNEL RAMOOPS PANIC (rec=%d, bytes=%u, compressed=%u) ===\n",
 +            LastPanicIdx, (UINT32)PayloadLen, Compressed);
 +        if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
 +          HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
@@ -8178,6 +7783,78 @@
 +  }
 +
 +  return Status;
++}
++
++EFI_STATUS
++GetPablRamoopsRegion (
++  OUT EFI_PHYSICAL_ADDRESS *Base,
++  OUT UINT64 *TotalSize OPTIONAL,
++  OUT UINT64 *RamoopsSize OPTIONAL
++  )
++{
++  EFI_STATUS Status;
++  ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
++
++  if (Base == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  *Base = 0;
++  if (TotalSize != NULL) {
++    *TotalSize = 0;
++  }
++  if (RamoopsSize != NULL) {
++    *RamoopsSize = 0;
++  }
++
++  Status = LocateMemoryMapAreaByName ("Kernel Log", &KernelLogRegion);
++  if (EFI_ERROR (Status) || (KernelLogRegion.Address == 0) ||
++      (KernelLogRegion.Length < LOGFS_KERNEL_LOG_MIN_SIZE)) {
++    return EFI_NOT_FOUND;
++  }
++
++  *Base = KernelLogRegion.Address;
++  if (TotalSize != NULL) {
++    *TotalSize = KernelLogRegion.Length;
++  }
++  if (RamoopsSize != NULL) {
++    *RamoopsSize = LOGFS_RAMOOPS_MEM_SIZE;
++  }
++
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
++FormatPablRamoopsCmdLine (
++  OUT CHAR8 *Buf,
++  IN  UINTN  BufSize
++  )
++{
++  EFI_STATUS Status;
++  EFI_PHYSICAL_ADDRESS Base = 0;
++  UINT64 RamoopsSize = 0;
++
++  if ((Buf == NULL) || (BufSize == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  Buf[0] = '\0';
++  Status = GetPablRamoopsRegion (&Base, NULL, &RamoopsSize);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  AsciiSPrint (
++      Buf,
++      BufSize,
++      " ramoops.mem_address=0x%llx ramoops.mem_size=0x%llx"
++      " ramoops.console_size=0x%x ramoops.record_size=0x%x"
++      " ramoops.pmsg_size=0x0 ramoops.ftrace_size=0x0 ramoops.dump_oops=1",
++      (UINT64)Base,
++      RamoopsSize,
++      LOGFS_RAMOOPS_CONSOLE_SIZE,
++      LOGFS_RAMOOPS_RECORD_SIZE);
++  return EFI_SUCCESS;
 +}
 --- a/QcomModulePkg/Library/BootLib/LocateDeviceTree.c
 +++ b/QcomModulePkg/Library/BootLib/LocateDeviceTree.c
@@ -14404,7 +14081,11 @@
  #include <Library/PartitionTableUpdate.h>
  #include <Library/PrintLib.h>
  #include <Library/FdtRw.h>
-@@ -79,6 +80,13 @@
+@@ -76,9 +77,17 @@
+ #include <Protocol/EFIPmicPon.h>
+ #include <Protocol/Print2.h>
+ #include <Library/EarlyUsbInit.h>
++#include <Library/OemPlatformLib.h>
  #include <Library/PartialGoods.h>
  
  #include "AutoGen.h"
@@ -14418,33 +14099,27 @@
  #include "DeviceInfo.h"
  #include "UpdateCmdLine.h"
  #include "Recovery.h"
-@@ -107,6 +115,39 @@
+@@ -107,6 +116,33 @@
  STATIC CONST CHAR8 *BootDeviceCmdLine = " androidboot.bootdevice=";
  
  STATIC CONST CHAR8 *UsbSerialCmdLine = " androidboot.serialno=";
 +
-+STATIC CHAR8 mLenovoPsnBuf[LENOVO_OEMOWNINFO_PSN_LEN + 1];
-+STATIC CHAR8 mLenovoGsnBuf[LENOVO_OEMOWNINFO_GSN_LEN + 1];
-+STATIC CHAR8 mLenovoWifiAddrBuf[LENOVO_OEMOWNINFO_MAC_STR_LEN];
-+STATIC CHAR8 mLenovoBtAddrBuf[LENOVO_OEMOWNINFO_MAC_STR_LEN];
-+STATIC CHAR8 mLenovoCountryCodeBuf[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
-+
-+typedef EFI_STATUS (*LENOVO_FIELD_READER) (CHAR8 *Buf, UINT32 Len);
++#define MAX_OEM_BOOT_PARAMS     16
++#define MAX_OEM_BOOT_PARAM_VAL  128
 +
 +typedef struct {
 +  CONST CHAR8 *Key;
-+  CHAR8 *Buf;
-+  UINT32 BufSize;
-+  LENOVO_FIELD_READER Reader;
-+} LENOVO_BOOT_PARAM_ENTRY;
++  CHAR8        Val[MAX_OEM_BOOT_PARAM_VAL];
++} OEM_BOOT_PARAM_ENTRY;
 +
-+STATIC CONST LENOVO_BOOT_PARAM_ENTRY mLenovoBootParams[] = {
-+    {" androidboot.lenovo.psn=",      mLenovoPsnBuf,         sizeof (mLenovoPsnBuf),         BoardReadLenovoPsn},
-+    {" androidboot.lenovo.gsn=",      mLenovoGsnBuf,         sizeof (mLenovoGsnBuf),         BoardReadLenovoGsn},
-+    {" androidboot.lenovo.wifiaddr=", mLenovoWifiAddrBuf,    sizeof (mLenovoWifiAddrBuf),    BoardReadLenovoWifiMac},
-+    {" androidboot.lenovo.btaddr=",   mLenovoBtAddrBuf,      sizeof (mLenovoBtAddrBuf),      BoardReadLenovoBtMac},
-+    {" androidboot.countrycode=",     mLenovoCountryCodeBuf, sizeof (mLenovoCountryCodeBuf), BoardReadLenovoCountryCode},
-+};
++STATIC OEM_BOOT_PARAM_ENTRY mOemBootParams[MAX_OEM_BOOT_PARAMS];
++STATIC UINTN mOemBootParamCount = 0;
++
++typedef struct {
++  UINT32  HeaderVersion;
++  UINT32 *CmdLineLen;
++  UINT32 *BootConfigLen;
++} OEM_BOOT_PARAM_CTX;
 +
 +typedef struct {
 +  CONST CHAR8 *Key;
@@ -14458,18 +14133,7 @@
  STATIC CONST CHAR8 *AndroidBootMode = " androidboot.mode=";
  STATIC CONST CHAR8 *LogLevel = " quite";
  STATIC CONST CHAR8 *BatteryChgPause = " androidboot.mode=charger";
-@@ -129,6 +170,10 @@
- STATIC CHAR8 *AndroidSlotSuffix = " androidboot.slot_suffix=";
- STATIC CHAR8 *RootCmdLine = " rootwait ro init=";
- STATIC CHAR8 *InitCmdline = INIT_BIN;
-+STATIC CONST CHAR8 *RamoopsCmdLine =
-+    " ramoops.mem_address=0xf3000000 ramoops.mem_size=0x100000"
-+    " ramoops.console_size=0x40000 ramoops.record_size=0x20000"
-+    " ramoops.pmsg_size=0x0 ramoops.ftrace_size=0x0 ramoops.dump_oops=1";
- STATIC CHAR8 *SkipRamFs = " skip_initramfs";
- 
- STATIC CHAR8 IPv4AddrBufCmdLine[MAX_IP_ADDR_BUF];
-@@ -350,8 +395,10 @@
+@@ -350,8 +386,10 @@
        if (Status == EFI_UNSUPPORTED)
          return TRUE;
  
@@ -14482,7 +14146,7 @@
      }
  
      *BatteryVoltage = FlashInfo.BattCurrVoltage;
-@@ -795,10 +842,32 @@
+@@ -795,10 +833,32 @@
    }
  
    if (Param->HeaderVersion <= BOOT_HEADER_VERSION_THREE) {
@@ -14493,10 +14157,10 @@
      Src = Param->StrSerialNum;
      AsciiStrCatS (Dst, MaxCmdLineLen, Src);
 +
-+    for (i = 0; i < ARRAY_SIZE (mLenovoBootParams); i++) {
-+      CONST CHAR8 *Key = mLenovoBootParams[i].Key;
-+      CONST CHAR8 *Val = mLenovoBootParams[i].Buf;
-+      if ((Val[0] != '\0') &&
++    for (i = 0; i < mOemBootParamCount; i++) {
++      CONST CHAR8 *Key = mOemBootParams[i].Key;
++      CONST CHAR8 *Val = mOemBootParams[i].Val;
++      if ((Key != NULL) && (Val[0] != '\0') &&
 +          (AsciiStrLen (Dst) + AsciiStrLen (Key) + AsciiStrLen (Val) < MaxCmdLineLen)) {
 +        AsciiStrCatS (Dst, MaxCmdLineLen, Key);
 +        AsciiStrCatS (Dst, MaxCmdLineLen, Val);
@@ -14515,7 +14179,7 @@
    }
    if (Param->FfbmStr &&
        (Param->FfbmStr[0] != '\0')) {
-@@ -854,8 +923,8 @@
+@@ -854,8 +914,8 @@
  
    if (Param->MultiSlotBoot &&
       !IsBootDevImage ()) {
@@ -14526,30 +14190,33 @@
          if (IsLEVariant () &&
            !IsLVBootslotEnabled ()) {
            INT32 StrLen = 0;
-@@ -998,6 +1067,13 @@
+@@ -998,6 +1058,16 @@
      }
    }
  
 +  if (IsRecordEarlyKlogEnabled () &&
 +      !(Param->HaveCmdLine && AsciiStrStr (Param->CmdLine, "ramoops.mem_address=")) &&
-+      !(Param->VBCmdLine != NULL && AsciiStrStr (Param->VBCmdLine, "ramoops.mem_address=")) &&
-+      (AsciiStrLen (Dst) + AsciiStrLen (RamoopsCmdLine) < MaxCmdLineLen)) {
-+    AsciiStrCatS (Dst, MaxCmdLineLen, RamoopsCmdLine);
++      !(Param->VBCmdLine != NULL && AsciiStrStr (Param->VBCmdLine, "ramoops.mem_address="))) {
++    CHAR8 RamoopsArgs[192] = "";
++    if (!EFI_ERROR (FormatPablRamoopsCmdLine (RamoopsArgs, sizeof (RamoopsArgs))) &&
++        (AsciiStrLen (Dst) + AsciiStrLen (RamoopsArgs) < MaxCmdLineLen)) {
++      AsciiStrCatS (Dst, MaxCmdLineLen, RamoopsArgs);
++    }
 +  }
 +
    return EFI_SUCCESS;
  }
  CHAR8* RemoveSpace (CHAR8* param, UINT32 ParamLen)
-@@ -1260,6 +1336,29 @@
+@@ -1260,6 +1330,54 @@
    return EFI_SUCCESS;
  }
  #endif
 +STATIC VOID
-+AddLenovoBootParam (CONST CHAR8 *ParamKey,
-+                    CONST CHAR8 *ParamValue,
-+                    UINT32 HeaderVersion,
-+                    UINT32 *CmdLineLen,
-+                    UINT32 *BootConfigLen)
++AddExtraBootParam (CONST CHAR8 *ParamKey,
++                   CONST CHAR8 *ParamValue,
++                   UINT32 HeaderVersion,
++                   UINT32 *CmdLineLen,
++                   UINT32 *BootConfigLen)
 +{
 +  UINT32 KeyLen;
 +  UINT32 ValLen;
@@ -14567,44 +14234,62 @@
 +  ADD_PARAM_LEN (BootConfigFlag, ValLen, *CmdLineLen, *BootConfigLen);
 +}
 +
++STATIC VOID
++CollectOemBootParam (IN CONST CHAR8 *Key,
++                     IN CONST CHAR8 *Value,
++                     IN VOID        *Ctx)
++{
++  OEM_BOOT_PARAM_CTX *BootCtx = (OEM_BOOT_PARAM_CTX *)Ctx;
++
++  if ((BootCtx == NULL) || (Key == NULL) || (Value == NULL) ||
++      (Value[0] == '\0')) {
++    return;
++  }
++
++  if (mOemBootParamCount < ARRAY_SIZE (mOemBootParams)) {
++    mOemBootParams[mOemBootParamCount].Key = Key;
++    AsciiStrnCpyS (mOemBootParams[mOemBootParamCount].Val,
++                   sizeof (mOemBootParams[mOemBootParamCount].Val),
++                   Value,
++                   sizeof (mOemBootParams[mOemBootParamCount].Val) - 1U);
++    mOemBootParamCount++;
++  }
++
++  AddExtraBootParam (Key, Value, BootCtx->HeaderVersion,
++                     BootCtx->CmdLineLen, BootCtx->BootConfigLen);
++}
++
  /*Update command line: appends boot information to the original commandline
   *that is taken from boot image header*/
  EFI_STATUS
-@@ -1398,6 +1497,33 @@
+@@ -1398,6 +1516,26 @@
    ADD_PARAM_LEN (BootConfigFlag, AsciiStrLen (StrSerialNum), CmdLineLen,
                                         BootConfigLen);
  
 +  {
++    OEM_BOOT_PARAM_CTX OemCtx;
 +    UINTN i;
 +
-+    for (i = 0; i < ARRAY_SIZE (mLenovoBootParams); i++) {
-+      ZeroMem (mLenovoBootParams[i].Buf, mLenovoBootParams[i].BufSize);
-+      Status = mLenovoBootParams[i].Reader (mLenovoBootParams[i].Buf,
-+                                            mLenovoBootParams[i].BufSize);
-+      if (!EFI_ERROR (Status) && (mLenovoBootParams[i].Buf[0] != '\0')) {
-+        AddLenovoBootParam (mLenovoBootParams[i].Key,
-+                            mLenovoBootParams[i].Buf,
-+                            HeaderVersion,
-+                            &CmdLineLen,
-+                            &BootConfigLen);
-+      } else {
-+        mLenovoBootParams[i].Buf[0] = '\0';
-+      }
-+    }
++    ZeroMem (mOemBootParams, sizeof (mOemBootParams));
++    mOemBootParamCount = 0;
++    OemCtx.HeaderVersion = HeaderVersion;
++    OemCtx.CmdLineLen = &CmdLineLen;
++    OemCtx.BootConfigLen = &BootConfigLen;
++    OemPlatformAppendBootParams (GetOemBootOps (), CollectOemBootParam, &OemCtx);
 +
 +    for (i = 0; i < ARRAY_SIZE (mPablStaticBootParams); i++) {
-+      AddLenovoBootParam (mPablStaticBootParams[i].Key,
-+                          mPablStaticBootParams[i].Val,
-+                          HeaderVersion,
-+                          &CmdLineLen,
-+                          &BootConfigLen);
++      AddExtraBootParam (mPablStaticBootParams[i].Key,
++                         mPablStaticBootParams[i].Val,
++                         HeaderVersion,
++                         &CmdLineLen,
++                         &BootConfigLen);
 +    }
 +  }
 +
    /* Ignore the EFI_STATUS return value as the default Battery Status = 0 and is
     * not fatal */
    TargetPauseForBatteryCharge (&BatteryStatus);
-@@ -1737,14 +1863,20 @@
+@@ -1737,14 +1875,23 @@
      Param.BootCpuCmdLine = BootCpuCmdLine;
    }
  
@@ -14619,7 +14304,10 @@
 +  if (IsRecordEarlyKlogEnabled () &&
 +      !(HaveCmdLine && AsciiStrStr (CmdLine, "ramoops.mem_address=")) &&
 +      !(VBCmdLine != NULL && AsciiStrStr (VBCmdLine, "ramoops.mem_address="))) {
-+    CmdLineLen += AsciiStrLen (RamoopsCmdLine);
++    CHAR8 RamoopsArgs[192] = "";
++    if (!EFI_ERROR (FormatPablRamoopsCmdLine (RamoopsArgs, sizeof (RamoopsArgs)))) {
++      CmdLineLen += AsciiStrLen (RamoopsArgs);
++    }
 +  }
 +
 +  /* 1 extra byte for NULL */
@@ -14630,7 +14318,7 @@
    Param.AlarmBoot = AlarmBoot;
 --- a/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 +++ b/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
-@@ -98,6 +98,13 @@
+@@ -98,9 +98,17 @@
  #include <Library/UefiApplicationEntryPoint.h>
  #include <Library/UefiBootServicesTableLib.h>
  #include <Library/UefiLib.h>
@@ -14644,7 +14332,11 @@
  #include <Library/UefiRuntimeServicesTableLib.h>
  #include <Library/UnlockMenu.h>
  #include <Library/BootLinux.h>
-@@ -119,6 +126,9 @@
++#include <Library/OemPlatformLib.h>
+ #include <Uefi.h>
+ 
+ #include <Guid/EventGroup.h>
+@@ -119,6 +127,9 @@
  #include "BootStats.h"
  #include "FastbootCmds.h"
  #include "FastbootMain.h"
@@ -14654,7 +14346,7 @@
  #include "LinuxLoaderLib.h"
  #include "MetaFormat.h"
  #include "SparseFormat.h"
-@@ -126,7 +136,7 @@
+@@ -126,7 +137,7 @@
  
  STATIC struct GetVarPartitionInfo part_info[] = {
      {"system", "partition-size:", "partition-type:", "", "ext4"},
@@ -14663,7 +14355,7 @@
      {"cache", "partition-size:", "partition-type:", "", "ext4"},
  };
  
-@@ -134,10 +144,13 @@
+@@ -134,10 +145,13 @@
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
  STATIC CONST CHAR16 *CriticalPartitions[] = {
@@ -14676,12 +14368,12 @@
 +    L"devcfg",  L"ddr",         L"frp",      L"cdt",       L"cmnlib",
 +    L"cmnlib64", L"keymaster",  L"mdtp",     L"aop",       L"multiimgoem",
 +    L"secdata", L"imagefv",     L"qupfw",    L"uefisecapp", L"shrm",
-+    L"cpucp",   L"storsec",     L"pvmfw",    L"persist",   L"oemowninfo",
++    L"cpucp",   L"storsec",     L"pvmfw",    L"persist",
 +    L"modemst", L"fsg",         L"mibib"};
  
  STATIC BOOLEAN
  IsCriticalPartition (CHAR16 *PartitionName);
-@@ -149,9 +162,20 @@
+@@ -149,6 +163,8 @@
  CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
  #endif
  
@@ -14690,19 +14382,7 @@
  STATIC FASTBOOT_VAR *Varlist;
  STATIC BOOLEAN Finished = FALSE;
  STATIC CHAR8 StrSerialNum[MAX_RSP_SIZE];
-+STATIC CHAR8 StrGsn[MAX_RSP_SIZE];
-+STATIC CHAR8 StrPsn[MAX_RSP_SIZE];
-+STATIC CHAR8 StrBlUnlockSn1[LENOVO_BL_UNLOCK_SN_HALF_LEN + 1];
-+STATIC CHAR8 StrBlUnlockSn2[LENOVO_BL_UNLOCK_SN_HALF_LEN + 1];
-+STATIC CHAR8 StrBuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
-+STATIC CHAR8 StrHwBoardId[MAX_RSP_SIZE];
-+STATIC CHAR8 StrModelName[LENOVO_OEMOWNINFO_MODELNAME_LEN + 1];
-+STATIC CHAR8 StrRpmbRegion[MAX_RSP_SIZE];
-+STATIC CHAR8 StrOemOwnInfoRegion[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
- STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
- STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
- STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
-@@ -162,6 +186,20 @@
+@@ -162,6 +178,20 @@
  STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
@@ -14723,7 +14403,7 @@
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -229,13 +267,50 @@
+@@ -229,13 +259,50 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -14774,7 +14454,7 @@
  
  #define NAND_PAGES_PER_BLOCK 64
  
-@@ -351,8 +426,8 @@
+@@ -351,8 +418,8 @@
    if (Reason == NULL)
      Reason = "";
  
@@ -14785,7 +14465,7 @@
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
        ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
        GetFastbootDeviceData ()->gTxBuffer);
-@@ -465,8 +540,8 @@
+@@ -465,8 +532,8 @@
    GetPartitionCount (&PartitionCount);
    /*Scan through partition entries, populate the attributes*/
    for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
@@ -14796,7 +14476,7 @@
  
      if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
        Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
-@@ -514,7 +589,7 @@
+@@ -514,7 +581,7 @@
      }
    }
    FastbootPublishVar ("has-slot:boot", "yes");
@@ -14805,7 +14485,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -546,8 +621,8 @@
+@@ -546,8 +613,8 @@
    if (!InitialPopulate) {
      /*Traverse through partition entries,count matching slots with boot */
      for (i = 0; i < PartitionCount; i++) {
@@ -14816,7 +14496,7 @@
        if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
          SlotCount++;
          Suffix = PartitionNameAscii + AsciiStrLen ("boot");
-@@ -701,7 +776,11 @@
+@@ -701,7 +768,11 @@
    UINT32 *FillBuf = NULL;
    UINT32 FillVal;
    EFI_STATUS Status = EFI_SUCCESS;
@@ -14829,7 +14509,7 @@
  
    if (sparse_header == NULL ||
        chunk_header == NULL ||
-@@ -717,40 +796,54 @@
+@@ -717,40 +788,54 @@
      return EFI_INVALID_PARAMETER;
    }
  
@@ -14869,9 +14549,8 @@
 +  BatchBlocks = MIN (chunk_header->chunk_sz, MaxBatchBlocks);
 +  if (BatchBlocks == 0U) {
 +    return EFI_SUCCESS;
-   }
- 
--  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
++  }
++
 +  FillBuf = AllocateZeroPool ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz);
 +  if (!FillBuf && (BatchBlocks > 1U)) {
 +    BatchBlocks = 1U;
@@ -14880,8 +14559,9 @@
 +  if (!FillBuf) {
 +    DEBUG ((EFI_D_ERROR, "Malloc failed for: CHUNK_TYPE_FILL\n"));
 +    return EFI_OUT_OF_RESOURCES;
-+  }
-+
+   }
+ 
+-  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
 +  WordsPerBatch = ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz) / sizeof (FillVal);
 +  for (WordIdx = 0; WordIdx < WordsPerBatch; WordIdx++) {
 +    FillBuf[WordIdx] = FillVal;
@@ -14900,7 +14580,7 @@
           SparseImgData->PartitionSize) {
        DEBUG ((EFI_D_ERROR, "Chunk data size for fill type "
                              "exceeds partition size\n"));
-@@ -764,23 +857,23 @@
+@@ -764,23 +849,23 @@
      Status = WriteToDisk (SparseImgData->BlockIo,
                            SparseImgData->Handle,
                            (VOID *)FillBuf,
@@ -14932,7 +14612,7 @@
  }
  
  STATIC EFI_STATUS
-@@ -1037,7 +1130,7 @@
+@@ -1037,7 +1122,7 @@
    INT32 Index;
    CHAR16 PartName[MAX_GPT_NAME_SIZE];
    CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -14941,7 +14621,7 @@
  
    StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
              (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
-@@ -1096,7 +1189,7 @@
+@@ -1096,7 +1181,7 @@
      return Status;
    }
  
@@ -14950,7 +14630,7 @@
    Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1251,7 +1344,7 @@
+@@ -1251,7 +1336,7 @@
      return Status;
    }
  
@@ -14959,7 +14639,7 @@
    Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1360,7 +1453,7 @@
+@@ -1360,7 +1445,7 @@
        DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
        return EFI_INVALID_PARAMETER;
      }
@@ -14968,7 +14648,7 @@
  
      if (!IsUnlockCritical () &&
          IsCriticalPartition (PartitionNameFromMeta)) {
-@@ -1411,10 +1504,16 @@
+@@ -1411,10 +1496,16 @@
      return Status;
    }
  
@@ -14988,7 +14668,7 @@
  }
  
  INT32 __attribute__ ( (no_sanitize ("safe-stack")))
-@@ -1475,10 +1574,7 @@
+@@ -1475,10 +1566,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -15000,7 +14680,7 @@
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1509,17 +1605,9 @@
+@@ -1509,17 +1597,9 @@
      return;
    }
  
@@ -15020,7 +14700,7 @@
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1528,9 +1616,8 @@
+@@ -1528,9 +1608,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -15032,7 +14712,7 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1540,6 +1627,7 @@
+@@ -1540,6 +1619,7 @@
  {
  }
  
@@ -15040,7 +14720,7 @@
  STATIC VOID
  UsbTimerHandler (IN EFI_EVENT Event, IN VOID *Context)
  {
-@@ -1565,6 +1653,7 @@
+@@ -1565,6 +1645,7 @@
  
    return Status;
  }
@@ -15048,7 +14728,18 @@
  
  STATIC VOID StopUsbTimer (VOID)
  {
-@@ -1779,29 +1868,212 @@
+@@ -1673,6 +1754,10 @@
+       return TRUE;
+   }
+ 
++  if (OemPlatformIsProtectedPartition (PartitionName)) {
++    return TRUE;
++  }
++
+   return FALSE;
+ }
+ 
+@@ -1779,29 +1864,212 @@
  }
  
  
@@ -15267,13 +14958,12 @@
  
    ExchangeFlashAndUsbDataBuf ();
    if (mFlashDataBuffer == NULL) {
-@@ -1814,20 +2086,11 @@
+@@ -1814,20 +2082,11 @@
      FastbootFail ("Invalid partition name");
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
-+  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
+-
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
 -      (TargetBuildVariantUser ()))) {
@@ -15281,7 +14971,8 @@
 -      FastbootFail ("Flashing is not allowed in Lock State");
 -      return;
 -    }
--
++  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
+ 
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Flashing is not allowed for Critical Partitions\n");
 -      return;
@@ -15292,7 +14983,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -1860,6 +2123,10 @@
+@@ -1860,6 +2119,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -15303,7 +14994,7 @@
      DEBUG ((EFI_D_INFO, "flashing avb_custom_key\n"));
      Status = StoreUserKey (data, sz);
      if (Status != EFI_SUCCESS) {
-@@ -1870,6 +2137,225 @@
+@@ -1870,6 +2133,225 @@
      return;
    }
  
@@ -15529,7 +15220,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1919,13 +2405,44 @@
+@@ -1919,13 +2401,44 @@
                          mFlashDataBuffer, mFlashNumDataBytes);
      }
      else {
@@ -15575,7 +15266,7 @@
          FastbootOkay ("");
          goto out;
        }
-@@ -1934,125 +2451,57 @@
+@@ -1934,125 +2447,57 @@
      goto out;
    }
  
@@ -15744,13 +15435,13 @@
      }
    }
  
-@@ -2089,21 +2538,12 @@
+@@ -2089,21 +2534,12 @@
      FastbootFail ("Invalid partition name");
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
+-
 +  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
  
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
@@ -15759,7 +15450,7 @@
 -      FastbootFail ("Erase is not allowed in Lock State");
 -      return;
 -    }
--
+ 
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Erase is not allowed for Critical Partitions\n");
 -      return;
@@ -15770,7 +15461,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -2136,6 +2576,10 @@
+@@ -2136,6 +2572,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -15781,7 +15472,7 @@
      DEBUG ((EFI_D_INFO, "erasing avb_custom_key\n"));
      Status = EraseUserKey ();
      if (Status != EFI_SUCCESS) {
-@@ -2146,6 +2590,107 @@
+@@ -2146,6 +2586,107 @@
      return;
    }
  
@@ -15889,7 +15580,7 @@
    /* In A/B to have backward compatibility user can still give fastboot flash
     * boot/system/modem etc
     * based on current slot Suffix try to look for "partition"_a/b if not found
-@@ -2168,6 +2713,18 @@
+@@ -2168,6 +2709,18 @@
      if (MultiSlotBoot && HasSlot &&
          !(StrnCmp (PartitionName, L"boot", StrLen (L"boot"))))
        FastbootUpdateAttr (SlotSuffix);
@@ -15908,7 +15599,7 @@
      FastbootOkay ("");
    }
  }
-@@ -2193,11 +2750,6 @@
+@@ -2193,11 +2746,6 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -15920,7 +15611,7 @@
    if (!MultiSlotBoot) {
      FastbootFail ("This Command not supported");
      return;
-@@ -2224,12 +2776,12 @@
+@@ -2224,12 +2772,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -15935,7 +15626,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2811,7 @@
+@@ -2259,7 +2807,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -15944,7 +15635,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2279,6 +2831,9 @@
+@@ -2279,6 +2827,9 @@
    } while (!SlotVarUpdateComplete);
  
    UpdatePartitionAttributes (PARTITION_ALL);
@@ -15954,7 +15645,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -2335,7 +2890,7 @@
+@@ -2335,7 +2886,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -15963,7 +15654,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2909,10 @@
+@@ -2354,10 +2905,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -15977,7 +15668,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2927,7 @@
+@@ -2372,7 +2923,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -15986,7 +15677,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2955,261 @@
+@@ -2400,10 +2951,261 @@
    Finished = TRUE;
  }
  
@@ -16249,7 +15940,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +3219,22 @@
+@@ -2413,17 +3215,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -16275,7 +15966,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3412,11 @@
+@@ -2601,6 +3408,11 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -16287,7 +15978,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,11 +3575,6 @@
+@@ -2759,11 +3571,6 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -16299,7 +15990,7 @@
        Status = SetSnapshotMergeStatus (CANCELLED);
        if (Status != EFI_SUCCESS) {
          FastbootFail ("Failed to update snapshot state to cancel");
-@@ -2774,6 +3585,8 @@
+@@ -2774,6 +3581,8 @@
        AsciiSPrint (SnapshotMergeState,
                      AsciiStrLen (VabSnapshotMergeStatus[NONE_MERGE_STATUS]) + 1,
                      "%a", VabSnapshotMergeStatus[NONE_MERGE_STATUS]);
@@ -16308,7 +15999,7 @@
        FastbootOkay ("");
        return;
      }
-@@ -2785,31 +3598,38 @@
+@@ -2785,31 +3594,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -16367,7 +16058,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3646,71 @@
+@@ -2826,37 +3642,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -16447,7 +16138,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3726,10 @@
+@@ -2872,8 +3722,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -16459,7 +16150,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3738,16 @@
+@@ -2882,8 +3734,16 @@
      return;
    }
  
@@ -16477,7 +16168,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3755,131 @@
+@@ -2891,26 +3751,131 @@
          return;
        }
  
@@ -16616,7 +16307,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,11 +3911,6 @@
+@@ -2942,11 +3907,6 @@
        return;
      }
    }
@@ -16628,7 +16319,7 @@
    if (Size < sizeof (boot_img_hdr)) {
      FastbootFail ("Invalid Boot image Header");
      return;
-@@ -2958,6 +3922,10 @@
+@@ -2958,6 +3918,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -16639,7 +16330,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3967,1081 @@
+@@ -2999,20 +3963,924 @@
      goto out;
    }
  
@@ -17113,11 +16804,13 @@
 +  }
 +}
 +
++STATIC CONST OEM_FASTBOOT_OPS mOemFastbootOps;
++
 +/* Re-sync the getvar cache after an RPMB DeviceInfo mutation. */
 +STATIC VOID
 +RefreshPublishedRpmbVars (VOID)
 +{
-+  ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
++  OemPlatformRefreshRpmbVars (&mOemFastbootOps);
 +  RefreshFastbootRegionInfo ();
 +}
 +
@@ -17154,160 +16847,6 @@
 +  FastbootOkay ("Cleared rollback indices: 0..31");
 +}
 +
-+/* `fastboot oem toggle-region <PRC|ROW>`: rewrite the Lenovo region lock. */
-+STATIC VOID
-+CmdOemToggleRegion (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
-+{
-+  CHAR8 ArgBuf[32];
-+  CHAR8 Region[LENOVO_REGION_STR_LEN + 1];
-+  CHAR8 Resp[MAX_RSP_SIZE];
-+  CONST CHAR8 *Ptr;
-+  UINTN i;
-+  EFI_STATUS Status;
-+
-+  if (!IsRpmbOperationAllowed ()) {
-+    FastbootFail ("RPMB operations disabled, enable allow-rpmb-operations first");
-+    return;
-+  }
-+
-+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
-+  if (AsciiStrLen (Ptr) != 3) {
-+    FastbootFail ("Usage: fastboot oem toggle-region <PRC|ROW>");
-+    return;
-+  }
-+
-+  for (i = 0; i < 3; i++) {
-+    CHAR8 Ch = Ptr[i];
-+    if ((Ch >= 'a') && (Ch <= 'z')) {
-+      Ch = (CHAR8)(Ch - 'a' + 'A');
-+    }
-+    Region[i] = Ch;
-+  }
-+  Region[3] = '\0';
-+
-+  if (AsciiStrCmp (Region, "PRC") && AsciiStrCmp (Region, "ROW")) {
-+    FastbootFail ("Usage: fastboot oem toggle-region <PRC|ROW>");
-+    return;
-+  }
-+
-+  Status = WriteOemRegion (Region);
-+  if (Status == EFI_NOT_READY) {
-+    FastbootFail ("RPMB DeviceInfo unavailable");
-+    return;
-+  }
-+  if (EFI_ERROR (Status)) {
-+    FastbootFail ("Failed to write RPMB region lock");
-+    return;
-+  }
-+
-+  RefreshPublishedRpmbVars ();
-+  AsciiSPrint (Resp, sizeof (Resp), "RPMB region set to %a", Region);
-+  FastbootOkay (Resp);
-+}
-+
-+typedef struct {
-+  CONST CHAR8 *Name;
-+  UINT32 Offset;
-+  UINT32 Length;
-+} LENOVO_OEMOWNINFO_ITEM;
-+
-+STATIC CONST LENOVO_OEMOWNINFO_ITEM mLenovoOemOwnInfoTable[] = {
-+    {"sn",           LENOVO_OEMOWNINFO_GSN_OFFSET,              LENOVO_OEMOWNINFO_GSN_LEN},
-+    {"psn",          LENOVO_OEMOWNINFO_PSN_OFFSET,              LENOVO_OEMOWNINFO_PSN_LEN},
-+    {"skuid",        LENOVO_OEMOWNINFO_SKUID_OFFSET,            LENOVO_OEMOWNINFO_SKUID_LEN},
-+    {"fingerprint",  LENOVO_OEMOWNINFO_FINGERPRINT_OFFSET,      LENOVO_OEMOWNINFO_FINGERPRINT_LEN},
-+    {"countrycode",  LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET,      LENOVO_OEMOWNINFO_COUNTRYCODE_LEN},
-+    {"btmac",        LENOVO_OEMOWNINFO_BTMAC_OFFSET,            LENOVO_OEMOWNINFO_BTMAC_LEN},
-+    {"wifimac",      LENOVO_OEMOWNINFO_WIFIMAC_OFFSET,          LENOVO_OEMOWNINFO_WIFIMAC_LEN},
-+    {"usbdebugflag", LENOVO_OEMOWNINFO_USBDEBUGFLAG_OFFSET,     LENOVO_OEMOWNINFO_USBDEBUGFLAG_LEN},
-+    {"vibcalil",     LENOVO_OEMOWNINFO_VIBCALIL_OFFSET,         LENOVO_OEMOWNINFO_VIBCALIL_LEN},
-+    {"vibcalir",     LENOVO_OEMOWNINFO_VIBCALIR_OFFSET,         LENOVO_OEMOWNINFO_VIBCALIR_LEN},
-+    {"displayid",    LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET, LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN},
-+    {"model",        LENOVO_OEMOWNINFO_MODELNAME_OFFSET,        LENOVO_OEMOWNINFO_MODELNAME_LEN},
-+    {"channelid",    LENOVO_OEMOWNINFO_CHANNELID_OFFSET,        LENOVO_OEMOWNINFO_CHANNELID_LEN},
-+};
-+
-+STATIC VOID
-+CmdOemOwnInfoGet (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
-+{
-+  CONST CHAR8 *Ptr;
-+  CHAR8 FieldName[64];
-+  UINTN Len;
-+  UINTN i;
-+  CONST LENOVO_OEMOWNINFO_ITEM *Item = NULL;
-+  CHAR8 ReadBuf[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
-+  EFI_STATUS Status;
-+
-+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
-+    FastbootFail ("Unknown command");
-+    return;
-+  }
-+
-+  if ((Arg == NULL) || (Arg[0] == '\0')) {
-+    FastbootFail ("No arg input,please check");
-+    return;
-+  }
-+
-+  Ptr = Arg + 1;
-+  while (*Ptr == ' ') {
-+    Ptr++;
-+  }
-+
-+  Len = AsciiStrLen (Ptr);
-+  while ((Len > 0) &&
-+         ((Ptr[Len - 1] == ' ') ||
-+          (Ptr[Len - 1] == '\r') ||
-+          (Ptr[Len - 1] == '\n'))) {
-+    Len--;
-+  }
-+
-+  if (Len == 0) {
-+    FastbootFail ("No arg input,please check");
-+    return;
-+  }
-+
-+  if (Len >= sizeof (FieldName)) {
-+    FastbootInfo ("\tnull");
-+    WaitForTransferComplete ();
-+    FastbootOkay ("");
-+    return;
-+  }
-+
-+  CopyMem (FieldName, Ptr, Len);
-+  FieldName[Len] = '\0';
-+
-+  for (i = 0; i < ARRAY_SIZE (mLenovoOemOwnInfoTable); i++) {
-+    if (AsciiStrCmp (mLenovoOemOwnInfoTable[i].Name, FieldName) == 0) {
-+      Item = &mLenovoOemOwnInfoTable[i];
-+      break;
-+    }
-+  }
-+
-+  if (Item == NULL) {
-+    FastbootInfo ("\tnull");
-+    WaitForTransferComplete ();
-+    FastbootOkay ("");
-+    return;
-+  }
-+
-+  if (Item->Length >= sizeof (ReadBuf)) {
-+    FastbootFail ("Error reading oemowninfo partition");
-+    return;
-+  }
-+
-+  ZeroMem (ReadBuf, sizeof (ReadBuf));
-+  Status = BoardReadLenovoOemOwnInfoRaw (Item->Offset, Item->Length, ReadBuf);
-+  if (EFI_ERROR (Status)) {
-+    FastbootFail ("Error reading oemowninfo partition");
-+    return;
-+  }
-+
-+  ReadBuf[Item->Length] = '\0';
-+  FastbootInfo (ReadBuf);
-+  WaitForTransferComplete ();
-+  FastbootOkay ("");
-+}
-+
 +STATIC VOID
 +SendFastbootInfoLine (
 +  IN CONST CHAR8 *Line
@@ -17316,6 +16855,22 @@
 +  FastbootInfo (Line);
 +  WaitForTransferComplete ();
 +}
++
++STATIC CONST OEM_FASTBOOT_OPS mOemFastbootOps = {
++    {
++        BoardReadPartitionRaw,
++        ReadDeviceInfoOemPayload,
++        BoardGetRootCardSerial,
++    },
++    WriteDeviceInfoOemPayload,
++    FastbootPublishVar,
++    FastbootRegister,
++    SendFastbootInfoLine,
++    FastbootOkay,
++    FastbootFail,
++    IsRpmbOperationAllowed,
++    RefreshPublishedRpmbVars,
++};
 +
 +STATIC VOID
 +CmdOemVerifyOemRot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
@@ -17432,8 +16987,6 @@
 +  BOOLEAN      IsRpmbSource;
 +  DeviceInfo  *DevInfoPtr = NULL;
 +  CHAR8        Line[FASTBOOT_RSP_BUF_SIZE];
-+  CHAR8        RpmbRegion[MAX_RSP_SIZE];
-+  CHAR8        CountryCode[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
 +  EFI_STATUS   Status;
 +  CHAR8       *UserKeyPtr = NULL;
 +  UINT32       UserKeyLen = 0;
@@ -17466,26 +17019,7 @@
 +               mAllowRpmbOperations ? "true" : "false");
 +  SendFastbootInfoLine (Line);
 +
-+  ZeroMem (RpmbRegion, sizeof (RpmbRegion));
-+  Status = ReadOemRegionString (RpmbRegion, sizeof (RpmbRegion));
-+  if ((Status == EFI_SUCCESS) && (DevInfoPtr != NULL)) {
-+    AsciiSPrint (Line, sizeof (Line), "rpmb_region: %a (ver=%u)",
-+                 RpmbRegion, DevInfoPtr->OemRegion.Version);
-+  } else {
-+    AsciiSPrint (Line, sizeof (Line), "rpmb_region: %a", RpmbRegion);
-+  }
-+  SendFastbootInfoLine (Line);
-+
-+  ZeroMem (CountryCode, sizeof (CountryCode));
-+  Status = BoardReadLenovoCountryCode (CountryCode, sizeof (CountryCode));
-+  if (!EFI_ERROR (Status) && (CountryCode[0] != '\0')) {
-+    AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: %a", CountryCode);
-+  } else if (Status == EFI_NOT_FOUND) {
-+    AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: unset");
-+  } else {
-+    AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: unavailable");
-+  }
-+  SendFastbootInfoLine (Line);
++  OemPlatformAppendRpmbInfo (&mOemFastbootOps);
 +
 +  if (!IsRpmbSource) {
 +    SendFastbootInfoLine ("avb_custom_key: unavailable");
@@ -17722,7 +17256,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +5053,186 @@
+@@ -3024,6 +4892,186 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -17909,7 +17443,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +5667,11 @@
+@@ -3458,6 +5506,11 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -17921,7 +17455,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5742,10 @@
+@@ -3528,6 +5581,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -17932,7 +17466,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5960,7 @@
+@@ -3742,7 +5799,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -17941,7 +17475,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +6013,7 @@
+@@ -3795,7 +5852,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -17950,7 +17484,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +6044,25 @@
+@@ -3826,15 +5883,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -17981,7 +17515,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +6077,12 @@
+@@ -3849,10 +5916,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -17997,7 +17531,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +6216,19 @@
+@@ -3986,6 +6055,17 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -18010,14 +17544,12 @@
 +      {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
 +      {"oem rpmb-info", CmdOemRpmbInfo},
 +      {"oem clearindex", CmdOemClearIndex},
-+      {"oem toggle-region", CmdOemToggleRegion},
-+      {"oem oemowninfo-get", CmdOemOwnInfoGet},
 +      {"oem verify-oem-rot", CmdOemVerifyOemRot},
 +      {"oem super-partition-state", CmdOemSuperPartitionState},
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +6237,7 @@
+@@ -3994,6 +6074,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -18025,7 +17557,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +6252,98 @@
+@@ -4008,14 +6089,60 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -18069,56 +17601,18 @@
 +    FastbootPublishVar ("partition-type:raw_boot", "raw");
 +  }
 +  FastbootPublishVar ("is-userspace", "no");
-+
-+  if (!EFI_ERROR (BoardReadLenovoUnlockSn (StrBlUnlockSn1,
-+                                           sizeof (StrBlUnlockSn1),
-+                                           StrBlUnlockSn2,
-+                                           sizeof (StrBlUnlockSn2))) &&
-+      (StrBlUnlockSn1[0] != '\0') && (StrBlUnlockSn2[0] != '\0')) {
-+    FastbootPublishVar ("BL_UNLOCK_SN2", StrBlUnlockSn2);
-+    FastbootPublishVar ("BL_UNLOCK_SN1", StrBlUnlockSn1);
-+  }
-+
-+  Status = BoardReadLenovoPsn (StrPsn, sizeof (StrPsn));
-+  if (!EFI_ERROR (Status) && (StrPsn[0] != '\0')) {
-+    FastbootPublishVar ("pserialno", StrPsn);
-+  }
-+  Status = BoardReadLenovoGsn (StrGsn, sizeof (StrGsn));
-+  if (!EFI_ERROR (Status) && (StrGsn[0] != '\0')) {
-+    FastbootPublishVar ("gserialno", StrGsn);
-+  }
-+  FastbootPublishVar ("serialno", StrSerialNum);
  
 -  if (IsDynamicPartitionSupport ()) {
 -    FastbootPublishVar ("is-userspace", "no");
-+  Status = BoardReadLenovoBuildDisplayId (StrBuildDisplayId,
-+                                          sizeof (StrBuildDisplayId));
-+  if (!EFI_ERROR (Status) && (StrBuildDisplayId[0] != '\0')) {
-+    FastbootPublishVar ("build.display.id", StrBuildDisplayId);
-+  }
-+  Status = BoardReadLenovoHwBoardId (StrHwBoardId, sizeof (StrHwBoardId));
-+  if (!EFI_ERROR (Status) && (StrHwBoardId[0] != '\0')) {
-+    FastbootPublishVar ("hwboardid", StrHwBoardId);
-+  }
-+  Status = BoardReadLenovoModelName (StrModelName, sizeof (StrModelName));
-+  if (!EFI_ERROR (Status) && (StrModelName[0] != '\0')) {
-+    FastbootPublishVar ("modelname", StrModelName);
-   }
++  FastbootPublishVar ("serialno", StrSerialNum);
 +  FastbootPublishVar ("devinfo-source", GetDeviceInfoSourceString ());
-+  Status = ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
-+  if (Status == EFI_NOT_FOUND) {
-+    DEBUG ((EFI_D_ERROR,
-+            "No region lock info detected in RPMB, this is abnormal!\n"));
-+  }
-+  FastbootPublishVar ("rpmb-region", StrRpmbRegion);
-+  Status = BoardReadLenovoCountryCode (StrOemOwnInfoRegion,
-+                                       sizeof (StrOemOwnInfoRegion));
-+  if (!EFI_ERROR (Status) && (StrOemOwnInfoRegion[0] != '\0')) {
-+    FastbootPublishVar ("oemowninfo-region", StrOemOwnInfoRegion);
-+  }
-+  FastbootPublishVar ("imei1", "NotSupport!");
-+  FastbootPublishVar ("imei2", "NotSupport!");
-+  FastbootPublishVar ("meid", "NotSupport!");
++  OemPlatformPublishFastbootVars (&mOemFastbootOps);
++
++  if (FixedPcdGetBool (PcdOemReportWifiOnlyNoImei)) {
++    FastbootPublishVar ("imei1", "NotSupport!");
++    FastbootPublishVar ("imei2", "NotSupport!");
++    FastbootPublishVar ("meid", "NotSupport!");
+   }
  
 -  AsciiSPrint (FullProduct, sizeof (FullProduct), "%a", PRODUCT_NAME);
 +  AsciiSPrint (FullProduct, sizeof (FullProduct), "%a",
@@ -18128,7 +17622,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6378,8 @@
+@@ -4050,6 +6177,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -18137,7 +17631,16 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4126,3 +6456,9 @@
+@@ -4080,6 +6209,8 @@
+   for (i = 1; i < FastbootCmdCnt; i++)
+     FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
+ 
++  OemPlatformRegisterFastbootCmds (&mOemFastbootOps);
++
+   if (IsDynamicPartitionSupport ()) {
+     FastbootRegister ("reboot-recovery", CmdRebootRecovery);
+     FastbootRegister ("reboot-fastboot", CmdRebootFastboot);
+@@ -4126,3 +6257,9 @@
  {
    return mState;
  }
@@ -18265,10 +17768,19 @@
  
  [LibraryClasses]
    UefiApplicationEntryPoint
-@@ -182,3 +139,4 @@
+@@ -148,6 +105,7 @@
+   DebugLib
+   UbsanLib
+   CompilerIntrinsicsLib
++  OemPlatformLib
+ 
+ [Protocols]
+   gEfiSimpleTextInProtocolGuid
+@@ -182,3 +140,5 @@
    gQcomTokenSpaceGuid.EnableBatteryVoltageCheck
    gQcomTokenSpaceGuid.EnableMultiThreadFlash
    gQcomTokenSpaceGuid.EnableDisplayMenu
++  gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei
 +  gAndromedaPkgTokenSpaceGuid.PcdABLProduct
 --- a/QcomModulePkg/Library/FastbootLib/FastbootMain.c
 +++ b/QcomModulePkg/Library/FastbootLib/FastbootMain.c
@@ -18453,16 +17965,19 @@
  }
 --- a/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
 +++ b/QcomModulePkg/Library/FastbootLib/UsbDescriptors.c
-@@ -30,7 +30,7 @@
+@@ -29,8 +29,10 @@
+ #include "UsbDescriptors.h"
  #include "FastbootCmds.h"
  #include <Library/Board.h>
++#include <Library/PcdLib.h>
++#include <Library/PrintLib.h>
  
 -#define FAST_BOOT_VENDOR 0x18d1
 +#define FAST_BOOT_VENDOR 0x18D1
  #define FAST_BOOT_IDPRODUCT 0xD00D
  #define MAX_DESC_LEN 62
  #define UUID_STR_LEN 36
-@@ -289,36 +289,29 @@
+@@ -289,36 +291,34 @@
    UINT8 NumCfg = 0;
    CHAR8 Str_UUID[UUID_STR_LEN];
    UINT32 i;
@@ -18478,8 +17993,13 @@
 -    DEBUG ((EFI_D_ERROR, "Error Finding board serial num: %x\n", Status));
 -    return;
 +  if (Status != EFI_SUCCESS || Str_UUID[0] == '\0') {
++    CONST CHAR8 *Prod = (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct);
 +    DEBUG ((EFI_D_WARN, "BoardSerialNum unavailable (%r), using fallback serial\n", Status));
-+    AsciiStrCpyS (Str_UUID, sizeof (Str_UUID), "tb522fastboot");
++    if ((Prod != NULL) && (Prod[0] != '\0')) {
++      AsciiSPrint (Str_UUID, sizeof (Str_UUID), "%a-fastboot", Prod);
++    } else {
++      AsciiStrCpyS (Str_UUID, sizeof (Str_UUID), "pabl-fastboot");
++    }
    }
  
 -  /* Full UUID descriptor should be length 74, now it only
@@ -18512,6 +18032,1604 @@
      StrSerialDescriptor[i * 2 + 2] = Str_UUID[i];
      StrSerialDescriptor[i * 2 + 3] = 0;
    }
+--- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.c
++++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.c
+@@ -0,0 +1,1406 @@
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/DebugLib.h>
++#include <Library/MemoryAllocationLib.h>
++#include <Library/OemPlatformLib.h>
++#include <Library/PcdLib.h>
++#include <Library/PrintLib.h>
++#include <Library/UefiBootServicesTableLib.h>
++#include <Protocol/EFIChipInfo.h>
++
++#define LENOVO_OEMOWNINFO_PARTITION_LABEL          L"oemowninfo"
++#define LENOVO_OEMOWNINFO_GSN_OFFSET               0x0000
++#define LENOVO_OEMOWNINFO_GSN_LEN                  0x0020
++#define LENOVO_OEMOWNINFO_PSN_OFFSET               0x0021
++#define LENOVO_OEMOWNINFO_PSN_LEN                  0x0020
++#define LENOVO_OEMOWNINFO_SKUID_OFFSET             0x0042
++#define LENOVO_OEMOWNINFO_SKUID_LEN                0x0020
++#define LENOVO_OEMOWNINFO_FINGERPRINT_OFFSET       0x0063
++#define LENOVO_OEMOWNINFO_FINGERPRINT_LEN          0x0080
++#define LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET       0x00E4
++#define LENOVO_OEMOWNINFO_COUNTRYCODE_LEN          0x0020
++#define LENOVO_OEMOWNINFO_BTMAC_OFFSET             0x0105
++#define LENOVO_OEMOWNINFO_BTMAC_LEN                0x0020
++#define LENOVO_OEMOWNINFO_WIFIMAC_OFFSET           0x0126
++#define LENOVO_OEMOWNINFO_WIFIMAC_LEN              0x0020
++#define LENOVO_OEMOWNINFO_USBDEBUGFLAG_OFFSET      0x0147
++#define LENOVO_OEMOWNINFO_USBDEBUGFLAG_LEN         0x0020
++#define LENOVO_OEMOWNINFO_VIBCALIL_OFFSET          0x0168
++#define LENOVO_OEMOWNINFO_VIBCALIL_LEN             0x0010
++#define LENOVO_OEMOWNINFO_VIBCALIR_OFFSET          0x0179
++#define LENOVO_OEMOWNINFO_VIBCALIR_LEN             0x0010
++#define LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET  0x018A
++#define LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN     0x0080
++#define LENOVO_OEMOWNINFO_MODELNAME_OFFSET         0x020B
++#define LENOVO_OEMOWNINFO_MODELNAME_LEN            0x0020
++#define LENOVO_OEMOWNINFO_CHANNELID_OFFSET         0x022E
++#define LENOVO_OEMOWNINFO_CHANNELID_LEN            0x0001
++#define LENOVO_OEMOWNINFO_MAC_RAW_LEN              6
++#define LENOVO_OEMOWNINFO_MAC_STR_LEN              18
++#define LENOVO_BL_UNLOCK_SN_HALF_LEN               32
++
++#define LENOVO_REGION_MAGIC1    "deadbeef"
++#define LENOVO_REGION_MAGIC2    "beefdead"
++#define LENOVO_REGION_MAGIC_LEN 8
++#define LENOVO_REGION_STR_LEN   16
++#define LENOVO_REGION_RSVD_LEN  40
++#define LENOVO_REGION_MAX_VER   2
++#define LENOVO_REGION_VERSION   1
++
++#define LENOVO_VAR_BUF_SIZE     64
++#define LENOVO_LINE_BUF_SIZE    256
++
++#pragma pack(1)
++typedef struct {
++  CHAR8  Magic1[LENOVO_REGION_MAGIC_LEN];
++  UINT32 Version;
++  CHAR8  Region[LENOVO_REGION_STR_LEN];
++  CHAR8  Magic2[LENOVO_REGION_MAGIC_LEN];
++  UINT8  Reserved[LENOVO_REGION_RSVD_LEN];
++} LENOVO_OEM_REGION_INFO;
++#pragma pack()
++
++STATIC_ASSERT (sizeof (LENOVO_OEM_REGION_INFO) == 76, "LENOVO_OEM_REGION_INFO size mismatch");
++
++typedef struct {
++  CONST CHAR8 *Name;
++  UINT32 Offset;
++  UINT32 Length;
++} LENOVO_OEMOWNINFO_ITEM;
++
++STATIC CONST LENOVO_OEMOWNINFO_ITEM mLenovoOemOwnInfoTable[] = {
++    {"sn",           LENOVO_OEMOWNINFO_GSN_OFFSET,              LENOVO_OEMOWNINFO_GSN_LEN},
++    {"psn",          LENOVO_OEMOWNINFO_PSN_OFFSET,              LENOVO_OEMOWNINFO_PSN_LEN},
++    {"skuid",        LENOVO_OEMOWNINFO_SKUID_OFFSET,            LENOVO_OEMOWNINFO_SKUID_LEN},
++    {"fingerprint",  LENOVO_OEMOWNINFO_FINGERPRINT_OFFSET,      LENOVO_OEMOWNINFO_FINGERPRINT_LEN},
++    {"countrycode",  LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET,      LENOVO_OEMOWNINFO_COUNTRYCODE_LEN},
++    {"btmac",        LENOVO_OEMOWNINFO_BTMAC_OFFSET,            LENOVO_OEMOWNINFO_BTMAC_LEN},
++    {"wifimac",      LENOVO_OEMOWNINFO_WIFIMAC_OFFSET,          LENOVO_OEMOWNINFO_WIFIMAC_LEN},
++    {"usbdebugflag", LENOVO_OEMOWNINFO_USBDEBUGFLAG_OFFSET,     LENOVO_OEMOWNINFO_USBDEBUGFLAG_LEN},
++    {"vibcalil",     LENOVO_OEMOWNINFO_VIBCALIL_OFFSET,         LENOVO_OEMOWNINFO_VIBCALIL_LEN},
++    {"vibcalir",     LENOVO_OEMOWNINFO_VIBCALIR_OFFSET,         LENOVO_OEMOWNINFO_VIBCALIR_LEN},
++    {"displayid",    LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET, LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN},
++    {"model",        LENOVO_OEMOWNINFO_MODELNAME_OFFSET,        LENOVO_OEMOWNINFO_MODELNAME_LEN},
++    {"channelid",    LENOVO_OEMOWNINFO_CHANNELID_OFFSET,        LENOVO_OEMOWNINFO_CHANNELID_LEN},
++};
++
++STATIC CONST OEM_FASTBOOT_OPS *mFbOps = NULL;
++
++/* Shallow-copied getvar backing storage */
++STATIC CHAR8 mStrGsn[LENOVO_VAR_BUF_SIZE];
++STATIC CHAR8 mStrPsn[LENOVO_VAR_BUF_SIZE];
++STATIC CHAR8 mStrBlUnlockSn1[LENOVO_BL_UNLOCK_SN_HALF_LEN + 1];
++STATIC CHAR8 mStrBlUnlockSn2[LENOVO_BL_UNLOCK_SN_HALF_LEN + 1];
++STATIC CHAR8 mStrBuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
++STATIC CHAR8 mStrHwBoardId[LENOVO_VAR_BUF_SIZE];
++STATIC CHAR8 mStrModelName[LENOVO_OEMOWNINFO_MODELNAME_LEN + 1];
++STATIC CHAR8 mStrRpmbRegion[LENOVO_VAR_BUF_SIZE];
++STATIC CHAR8 mStrOemOwnInfoRegion[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
++
++STATIC EFI_STATUS
++ReadLenovoOemOwnInfoRaw (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  IN  UINT32              Offset,
++  IN  UINT32              FieldLen,
++  OUT VOID               *OutBuf
++  )
++{
++  if ((Ops == NULL) || (Ops->ReadPartitionRaw == NULL)) {
++    return EFI_UNSUPPORTED;
++  }
++  return Ops->ReadPartitionRaw (LENOVO_OEMOWNINFO_PARTITION_LABEL,
++                                Offset,
++                                FieldLen,
++                                OutBuf);
++}
++
++STATIC EFI_STATUS
++ReadLenovoOemOwnInfoField (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  IN  UINT32              Offset,
++  IN  UINT32              FieldLen,
++  OUT CHAR8              *OutBuf,
++  IN  UINT32              OutBufLen
++  )
++{
++  EFI_STATUS Status;
++  UINT8 *RawBuf = NULL;
++  UINT32 CopyLen;
++  UINT32 OutLen = 0;
++  UINT32 i;
++
++  if ((OutBuf == NULL) || (OutBufLen == 0) || (FieldLen == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  OutBuf[0] = '\0';
++  if (OutBufLen < 2) {
++    return EFI_BUFFER_TOO_SMALL;
++  }
++
++  RawBuf = AllocateZeroPool (FieldLen);
++  if (RawBuf == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = ReadLenovoOemOwnInfoRaw (Ops, Offset, FieldLen, RawBuf);
++  if (EFI_ERROR (Status)) {
++    FreePool (RawBuf);
++    return Status;
++  }
++
++  {
++    BOOLEAN AllZero = TRUE;
++    BOOLEAN AllFf = TRUE;
++    BOOLEAN AllBlank = TRUE;
++
++    for (i = 0; i < FieldLen; i++) {
++      UINT8 Byte = RawBuf[i];
++      if (Byte != 0x00) {
++        AllZero = FALSE;
++      }
++      if (Byte != 0xFF) {
++        AllFf = FALSE;
++      }
++      if ((Byte != 0x00) && (Byte != 0xFF) &&
++          (Byte != ' ') && (Byte != '\r') && (Byte != '\n')) {
++        AllBlank = FALSE;
++      }
++    }
++
++    if (AllZero || AllFf) {
++      FreePool (RawBuf);
++      return EFI_NOT_FOUND;
++    }
++
++    CopyLen = MIN (FieldLen, OutBufLen - 1);
++    for (i = 0; i < CopyLen; i++) {
++      UINT8 Byte = RawBuf[i];
++      if ((Byte == '\0') || (Byte == 0xFF)) {
++        break;
++      }
++      OutBuf[OutLen++] = (CHAR8)Byte;
++    }
++    OutBuf[OutLen] = '\0';
++
++    while ((OutLen > 0) &&
++           ((OutBuf[OutLen - 1] == ' ') ||
++            (OutBuf[OutLen - 1] == '\r') ||
++            (OutBuf[OutLen - 1] == '\n'))) {
++      OutBuf[--OutLen] = '\0';
++    }
++
++    if (OutLen == 0) {
++      FreePool (RawBuf);
++      return AllBlank ? EFI_NOT_FOUND : EFI_COMPROMISED_DATA;
++    }
++  }
++
++  for (i = 0; i < OutLen; i++) {
++    UINT8 Byte = (UINT8)OutBuf[i];
++    if ((Byte < 0x20) || (Byte > 0x7E)) {
++      OutBuf[0] = '\0';
++      FreePool (RawBuf);
++      return EFI_COMPROMISED_DATA;
++    }
++  }
++
++  FreePool (RawBuf);
++  return EFI_SUCCESS;
++}
++
++STATIC EFI_STATUS
++ReadLenovoGsn (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *StrGsn,
++  IN  UINT32              Len
++  )
++{
++  return ReadLenovoOemOwnInfoField (Ops,
++                                    LENOVO_OEMOWNINFO_GSN_OFFSET,
++                                    LENOVO_OEMOWNINFO_GSN_LEN,
++                                    StrGsn,
++                                    Len);
++}
++
++STATIC EFI_STATUS
++ReadLenovoPsn (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *StrPsn,
++  IN  UINT32              Len
++  )
++{
++  return ReadLenovoOemOwnInfoField (Ops,
++                                    LENOVO_OEMOWNINFO_PSN_OFFSET,
++                                    LENOVO_OEMOWNINFO_PSN_LEN,
++                                    StrPsn,
++                                    Len);
++}
++
++STATIC EFI_STATUS
++ReadLenovoBuildDisplayId (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *StrBuildDisplayId,
++  IN  UINT32              Len
++  )
++{
++  return ReadLenovoOemOwnInfoField (Ops,
++                                    LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET,
++                                    LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN,
++                                    StrBuildDisplayId,
++                                    Len);
++}
++
++STATIC EFI_STATUS
++ReadLenovoModelName (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *StrModelName,
++  IN  UINT32              Len
++  )
++{
++  return ReadLenovoOemOwnInfoField (Ops,
++                                    LENOVO_OEMOWNINFO_MODELNAME_OFFSET,
++                                    LENOVO_OEMOWNINFO_MODELNAME_LEN,
++                                    StrModelName,
++                                    Len);
++}
++
++STATIC EFI_STATUS
++ReadLenovoCountryCode (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *StrCountryCode,
++  IN  UINT32              Len
++  )
++{
++  return ReadLenovoOemOwnInfoField (Ops,
++                                    LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET,
++                                    LENOVO_OEMOWNINFO_COUNTRYCODE_LEN,
++                                    StrCountryCode,
++                                    Len);
++}
++
++STATIC EFI_STATUS
++ReadLenovoWifiMac (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *StrWifiMac,
++  IN  UINT32              Len
++  )
++{
++  EFI_STATUS Status;
++  UINT8 Raw[LENOVO_OEMOWNINFO_MAC_RAW_LEN];
++
++  if ((StrWifiMac == NULL) || (Len == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  StrWifiMac[0] = '\0';
++  if (Len < LENOVO_OEMOWNINFO_MAC_STR_LEN) {
++    return EFI_BUFFER_TOO_SMALL;
++  }
++
++  Status = ReadLenovoOemOwnInfoRaw (Ops,
++                                    LENOVO_OEMOWNINFO_WIFIMAC_OFFSET,
++                                    sizeof (Raw),
++                                    Raw);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  AsciiSPrint (StrWifiMac, Len, "%02x:%02x:%02x:%02x:%02x:%02x",
++               Raw[0], Raw[1], Raw[2], Raw[3], Raw[4], Raw[5]);
++  return EFI_SUCCESS;
++}
++
++STATIC EFI_STATUS
++ReadLenovoBtMac (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *StrBtMac,
++  IN  UINT32              Len
++  )
++{
++  EFI_STATUS Status;
++  UINT8 Raw[LENOVO_OEMOWNINFO_MAC_RAW_LEN];
++
++  if ((StrBtMac == NULL) || (Len == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  StrBtMac[0] = '\0';
++  if (Len < LENOVO_OEMOWNINFO_MAC_STR_LEN) {
++    return EFI_BUFFER_TOO_SMALL;
++  }
++
++  Status = ReadLenovoOemOwnInfoRaw (Ops,
++                                    LENOVO_OEMOWNINFO_BTMAC_OFFSET,
++                                    sizeof (Raw),
++                                    Raw);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  AsciiSPrint (StrBtMac, Len, "%02x:%02x:%02x:%02x:%02x:%02x",
++               Raw[5], Raw[4], Raw[3], Raw[2], Raw[1], Raw[0]);
++  return EFI_SUCCESS;
++}
++
++STATIC EFI_GUID mQcomBoardIdProtocolGuid = {
++    0xb1289d2a, 0x80f5, 0x4034, {0x88, 0xf0, 0x57, 0x6d, 0x1f, 0x7d, 0xd2, 0xb2}
++};
++
++typedef EFI_STATUS (EFIAPI *EFI_QCOM_BOARDID_GET_STRING) (OUT CHAR8 *Buf);
++
++typedef struct {
++  UINT64 Revision;
++  EFI_QCOM_BOARDID_GET_STRING GetProjectStage;
++  EFI_QCOM_BOARDID_GET_STRING GetProjectHwID;
++  EFI_QCOM_BOARDID_GET_STRING GetProjectConfig;
++} EFI_QCOM_BOARDID_PROTOCOL;
++
++STATIC EFI_STATUS
++ReadLenovoHwBoardId (
++  OUT CHAR8  *StrHwBoardId,
++  IN  UINT32  Len
++  )
++{
++  EFI_STATUS Status;
++  EFI_QCOM_BOARDID_PROTOCOL *BoardIdProtocol = NULL;
++  CHAR8 TmpBuf[64];
++  UINT32 OutLen;
++  UINT32 i;
++
++  if ((StrHwBoardId == NULL) || (Len == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++  StrHwBoardId[0] = '\0';
++  if (Len < 2) {
++    return EFI_BUFFER_TOO_SMALL;
++  }
++
++  Status = gBS->LocateProtocol (&mQcomBoardIdProtocolGuid, NULL,
++                                (VOID **)&BoardIdProtocol);
++  if (EFI_ERROR (Status) || (BoardIdProtocol == NULL) ||
++      (BoardIdProtocol->GetProjectHwID == NULL)) {
++    return EFI_NOT_FOUND;
++  }
++
++  ZeroMem (TmpBuf, sizeof (TmpBuf));
++  Status = BoardIdProtocol->GetProjectHwID (TmpBuf);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  TmpBuf[sizeof (TmpBuf) - 1] = '\0';
++  OutLen = (UINT32)AsciiStrLen (TmpBuf);
++  while ((OutLen > 0) &&
++         ((TmpBuf[OutLen - 1] == ' ') ||
++          (TmpBuf[OutLen - 1] == '\r') ||
++          (TmpBuf[OutLen - 1] == '\n'))) {
++    TmpBuf[--OutLen] = '\0';
++  }
++
++  if (OutLen == 0) {
++    return EFI_NOT_FOUND;
++  }
++
++  for (i = 0; i < OutLen; i++) {
++    UINT8 Byte = (UINT8)TmpBuf[i];
++    if ((Byte < 0x20) || (Byte > 0x7E)) {
++      return EFI_NOT_FOUND;
++    }
++  }
++
++  AsciiStrnCpyS (StrHwBoardId, Len, TmpBuf, Len - 1);
++  return EFI_SUCCESS;
++}
++
++#define SHA256_ROTR(x, n) (((x) >> (n)) | ((x) << (32U - (n))))
++
++STATIC VOID
++Sha256Transform (
++  IN OUT UINT32       State[8],
++  IN     CONST UINT8  Block[64]
++  )
++{
++  STATIC CONST UINT32 K[64] = {
++      0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
++      0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
++      0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
++      0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
++      0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
++      0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
++      0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
++      0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
++      0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
++      0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
++      0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U,
++      0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
++      0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U,
++      0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
++      0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
++      0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
++  };
++  UINT32 W[64];
++  UINT32 a, b, c, d, e, f, g, h;
++  UINT32 i;
++
++  for (i = 0; i < 16; i++) {
++    W[i] = ((UINT32)Block[i * 4] << 24) |
++           ((UINT32)Block[i * 4 + 1] << 16) |
++           ((UINT32)Block[i * 4 + 2] << 8) |
++           ((UINT32)Block[i * 4 + 3]);
++  }
++  for (i = 16; i < 64; i++) {
++    UINT32 s0 = SHA256_ROTR (W[i - 15], 7) ^ SHA256_ROTR (W[i - 15], 18) ^ (W[i - 15] >> 3);
++    UINT32 s1 = SHA256_ROTR (W[i - 2], 17) ^ SHA256_ROTR (W[i - 2], 19) ^ (W[i - 2] >> 10);
++    W[i] = W[i - 16] + s0 + W[i - 7] + s1;
++  }
++
++  a = State[0];
++  b = State[1];
++  c = State[2];
++  d = State[3];
++  e = State[4];
++  f = State[5];
++  g = State[6];
++  h = State[7];
++
++  for (i = 0; i < 64; i++) {
++    UINT32 S1 = SHA256_ROTR (e, 6) ^ SHA256_ROTR (e, 11) ^ SHA256_ROTR (e, 25);
++    UINT32 ch = (e & f) ^ ((~e) & g);
++    UINT32 temp1 = h + S1 + ch + K[i] + W[i];
++    UINT32 S0 = SHA256_ROTR (a, 2) ^ SHA256_ROTR (a, 13) ^ SHA256_ROTR (a, 22);
++    UINT32 maj = (a & b) ^ (a & c) ^ (b & c);
++    UINT32 temp2 = S0 + maj;
++
++    h = g;
++    g = f;
++    f = e;
++    e = d + temp1;
++    d = c;
++    c = b;
++    b = a;
++    a = temp1 + temp2;
++  }
++
++  State[0] += a;
++  State[1] += b;
++  State[2] += c;
++  State[3] += d;
++  State[4] += e;
++  State[5] += f;
++  State[6] += g;
++  State[7] += h;
++}
++
++STATIC VOID
++Sha256Compute (
++  IN  CONST UINT8 *Data,
++  IN  UINTN        Len,
++  OUT UINT8        Digest[32]
++  )
++{
++  UINT32 State[8] = {
++      0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
++      0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
++  };
++  UINT8 Block[64];
++  UINTN Offset = 0;
++  UINTN Rem;
++  UINT64 BitLen = (UINT64)Len * 8ULL;
++  UINT32 i;
++
++  while (Len - Offset >= 64) {
++    Sha256Transform (State, Data + Offset);
++    Offset += 64;
++  }
++
++  Rem = Len - Offset;
++  ZeroMem (Block, sizeof (Block));
++  if (Rem > 0) {
++    CopyMem (Block, Data + Offset, Rem);
++  }
++  Block[Rem] = 0x80;
++
++  if (Rem >= 56) {
++    Sha256Transform (State, Block);
++    ZeroMem (Block, sizeof (Block));
++  }
++
++  for (i = 0; i < 8; i++) {
++    Block[56 + i] = (UINT8)((BitLen >> ((7 - i) * 8)) & 0xFF);
++  }
++  Sha256Transform (State, Block);
++
++  for (i = 0; i < 8; i++) {
++    Digest[i * 4]     = (UINT8)((State[i] >> 24) & 0xFF);
++    Digest[i * 4 + 1] = (UINT8)((State[i] >> 16) & 0xFF);
++    Digest[i * 4 + 2] = (UINT8)((State[i] >> 8) & 0xFF);
++    Digest[i * 4 + 3] = (UINT8)(State[i] & 0xFF);
++  }
++}
++
++STATIC EFI_STATUS
++ReadLenovoUnlockSn (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *StrUnlockSn1,
++  IN  UINT32              Sn1Len,
++  OUT CHAR8              *StrUnlockSn2,
++  IN  UINT32              Sn2Len
++  )
++{
++  STATIC CONST CHAR8 HexUpper[] = "0123456789ABCDEF";
++  EFI_STATUS Status;
++  EFI_CHIPINFO_PROTOCOL *pChipInfoProtocol = NULL;
++  EFIChipInfoSerialNumType ChipSerial = 0;
++  CHAR8 BoardSn[256];
++  UINT32 PrefixLen;
++  UINT32 CardSerialLen = 0;
++  UINT32 TotalLen;
++  UINT8 Digest[32];
++  UINT32 i;
++
++  if ((Ops == NULL) || (Ops->GetRootCardSerial == NULL)) {
++    return EFI_UNSUPPORTED;
++  }
++
++  if ((StrUnlockSn1 == NULL) || (StrUnlockSn2 == NULL) ||
++      (Sn1Len == 0) || (Sn2Len == 0)) {
++    return EFI_INVALID_PARAMETER;
++  }
++  StrUnlockSn1[0] = '\0';
++  StrUnlockSn2[0] = '\0';
++  if ((Sn1Len <= LENOVO_BL_UNLOCK_SN_HALF_LEN) ||
++      (Sn2Len <= LENOVO_BL_UNLOCK_SN_HALF_LEN)) {
++    return EFI_BUFFER_TOO_SMALL;
++  }
++
++  Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL,
++                                (VOID **)&pChipInfoProtocol);
++  if (EFI_ERROR (Status) || (pChipInfoProtocol == NULL) ||
++      (pChipInfoProtocol->GetSerialNumber == NULL)) {
++    return EFI_ERROR (Status) ? Status : EFI_NOT_FOUND;
++  }
++
++  Status = pChipInfoProtocol->GetSerialNumber (pChipInfoProtocol, &ChipSerial);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  ZeroMem (BoardSn, sizeof (BoardSn));
++  AsciiSPrint (BoardSn, sizeof (BoardSn), "%x-", ChipSerial);
++  PrefixLen = (UINT32)AsciiStrLen (BoardSn);
++
++  Status = Ops->GetRootCardSerial ((UINT8 *)(BoardSn + PrefixLen),
++                                   (UINT32)(sizeof (BoardSn) - 1U) - PrefixLen,
++                                   &CardSerialLen);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  TotalLen = PrefixLen + CardSerialLen;
++  Sha256Compute ((CONST UINT8 *)BoardSn, TotalLen, Digest);
++
++  for (i = 0; i < 16; i++) {
++    StrUnlockSn1[i * 2]     = HexUpper[(Digest[i] >> 4) & 0x0F];
++    StrUnlockSn1[i * 2 + 1] = HexUpper[Digest[i] & 0x0F];
++    StrUnlockSn2[i * 2]     = HexUpper[(Digest[i + 16] >> 4) & 0x0F];
++    StrUnlockSn2[i * 2 + 1] = HexUpper[Digest[i + 16] & 0x0F];
++  }
++  StrUnlockSn1[LENOVO_BL_UNLOCK_SN_HALF_LEN] = '\0';
++  StrUnlockSn2[LENOVO_BL_UNLOCK_SN_HALF_LEN] = '\0';
++
++  return EFI_SUCCESS;
++}
++
++STATIC EFI_STATUS
++ReadLenovoRpmbRegion (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *RegionBuf,
++  IN  UINT32              RegionBufLen,
++  OUT UINT32             *OutVersion OPTIONAL
++  )
++{
++  EFI_STATUS Status;
++  LENOVO_OEM_REGION_INFO Info;
++  BOOLEAN Magic1Ok;
++  BOOLEAN Magic2Ok;
++  UINT32 MaxCopy;
++  UINT32 OutLen = 0;
++  UINT32 i;
++
++  if (OutVersion != NULL) {
++    *OutVersion = 0;
++  }
++
++  if ((RegionBuf == NULL) || (RegionBufLen < LENOVO_REGION_STR_LEN)) {
++    if ((RegionBuf != NULL) && (RegionBufLen > 0)) {
++      RegionBuf[0] = '\0';
++    }
++    return EFI_INVALID_PARAMETER;
++  }
++
++  RegionBuf[0] = '\0';
++
++  if ((Ops == NULL) || (Ops->ReadDevInfoOemPayload == NULL)) {
++    AsciiStrCpyS (RegionBuf, RegionBufLen, "unavailable");
++    return EFI_NOT_READY;
++  }
++
++  ZeroMem (&Info, sizeof (Info));
++  Status = Ops->ReadDevInfoOemPayload (&Info, sizeof (Info));
++  if (EFI_ERROR (Status)) {
++    AsciiStrCpyS (RegionBuf, RegionBufLen, "unavailable");
++    return Status;
++  }
++
++  Magic1Ok = (CompareMem (Info.Magic1,
++                          LENOVO_REGION_MAGIC1,
++                          LENOVO_REGION_MAGIC_LEN) == 0);
++  Magic2Ok = (CompareMem (Info.Magic2,
++                          LENOVO_REGION_MAGIC2,
++                          LENOVO_REGION_MAGIC_LEN) == 0);
++
++  if (!Magic1Ok && !Magic2Ok) {
++    CONST UINT8 *Raw = (CONST UINT8 *)&Info;
++    BOOLEAN AllZero = TRUE;
++    BOOLEAN AllFf = TRUE;
++
++    for (i = 0; i < sizeof (Info); i++) {
++      if (Raw[i] != 0x00) {
++        AllZero = FALSE;
++      }
++      if (Raw[i] != 0xFF) {
++        AllFf = FALSE;
++      }
++    }
++
++    if (AllZero || AllFf) {
++      AsciiStrCpyS (RegionBuf, RegionBufLen, "unset");
++      return EFI_NOT_FOUND;
++    }
++
++    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
++    return EFI_COMPROMISED_DATA;
++  }
++
++  if (!Magic1Ok || !Magic2Ok ||
++      (Info.Version >= LENOVO_REGION_MAX_VER)) {
++    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
++    return EFI_COMPROMISED_DATA;
++  }
++
++  if (OutVersion != NULL) {
++    *OutVersion = Info.Version;
++  }
++
++  MaxCopy = MIN (LENOVO_REGION_STR_LEN, RegionBufLen - 1);
++  for (i = 0; i < MaxCopy; i++) {
++    CHAR8 Ch = Info.Region[i];
++    if (Ch == '\0') {
++      break;
++    }
++    if ((Ch < ' ') || (Ch >= 0x7F)) {
++      AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
++      return EFI_COMPROMISED_DATA;
++    }
++    RegionBuf[OutLen++] = Ch;
++  }
++
++  while ((OutLen > 0) &&
++         ((RegionBuf[OutLen - 1] == ' ') || (RegionBuf[OutLen - 1] == '\t'))) {
++    OutLen--;
++  }
++  RegionBuf[OutLen] = '\0';
++
++  if (OutLen != 3) {
++    AsciiStrCpyS (RegionBuf, RegionBufLen, "corrupt");
++    return EFI_COMPROMISED_DATA;
++  }
++
++  return EFI_SUCCESS;
++}
++
++STATIC EFI_STATUS
++WriteLenovoRpmbRegion (
++  IN CONST OEM_FASTBOOT_OPS *Ops,
++  IN CONST CHAR8            *Region
++  )
++{
++  LENOVO_OEM_REGION_INFO Info;
++  UINTN RegionLen;
++
++  if ((Ops == NULL) || (Ops->WriteDevInfoOemPayload == NULL)) {
++    return EFI_UNSUPPORTED;
++  }
++
++  if (Region == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  RegionLen = AsciiStrLen (Region);
++  if ((RegionLen == 0) || (RegionLen > LENOVO_REGION_STR_LEN)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  ZeroMem (&Info, sizeof (Info));
++  CopyMem (Info.Magic1, LENOVO_REGION_MAGIC1, LENOVO_REGION_MAGIC_LEN);
++  Info.Version = LENOVO_REGION_VERSION;
++  AsciiStrnCpyS (Info.Region, sizeof (Info.Region), Region, RegionLen);
++  CopyMem (Info.Magic2, LENOVO_REGION_MAGIC2, LENOVO_REGION_MAGIC_LEN);
++
++  return Ops->WriteDevInfoOemPayload (&Info, sizeof (Info));
++}
++
++STATIC CONST CHAR8 *
++TrimOemArg (
++  IN  CONST CHAR8 *Arg,
++  OUT CHAR8       *Buf,
++  IN  UINTN        BufSize
++  )
++{
++  UINTN Len;
++
++  if ((Buf == NULL) || (BufSize == 0)) {
++    return "";
++  }
++
++  Buf[0] = '\0';
++  if (Arg == NULL) {
++    return Buf;
++  }
++
++  while (*Arg == ' ') {
++    Arg++;
++  }
++
++  Len = AsciiStrLen (Arg);
++  while ((Len > 0) &&
++         ((Arg[Len - 1] == ' ') || (Arg[Len - 1] == '\r') ||
++          (Arg[Len - 1] == '\n') || (Arg[Len - 1] == '\t'))) {
++    Len--;
++  }
++
++  if (Len >= BufSize) {
++    Len = BufSize - 1;
++  }
++
++  AsciiStrnCpyS (Buf, BufSize, Arg, Len);
++  return Buf;
++}
++
++STATIC VOID
++CmdOemToggleRegion (
++  CONST CHAR8 *Arg,
++  VOID        *Data,
++  UINT32       Size
++  )
++{
++  CHAR8 ArgBuf[32];
++  CHAR8 Region[LENOVO_REGION_STR_LEN + 1];
++  CHAR8 Resp[LENOVO_VAR_BUF_SIZE];
++  CONST CHAR8 *Ptr;
++  UINTN i;
++  EFI_STATUS Status;
++
++  (VOID)Data;
++  (VOID)Size;
++
++  if (mFbOps == NULL) {
++    return;
++  }
++
++  if ((mFbOps->IsRpmbOperationAllowed == NULL) ||
++      !mFbOps->IsRpmbOperationAllowed ()) {
++    mFbOps->Fail ("RPMB operations disabled, enable allow-rpmb-operations first");
++    return;
++  }
++
++  Ptr = TrimOemArg (Arg, ArgBuf, sizeof (ArgBuf));
++  if (AsciiStrLen (Ptr) != 3) {
++    mFbOps->Fail ("Usage: fastboot oem toggle-region <PRC|ROW>");
++    return;
++  }
++
++  for (i = 0; i < 3; i++) {
++    CHAR8 Ch = Ptr[i];
++    if ((Ch >= 'a') && (Ch <= 'z')) {
++      Ch = (CHAR8)(Ch - 'a' + 'A');
++    }
++    Region[i] = Ch;
++  }
++  Region[3] = '\0';
++
++  if (AsciiStrCmp (Region, "PRC") && AsciiStrCmp (Region, "ROW")) {
++    mFbOps->Fail ("Usage: fastboot oem toggle-region <PRC|ROW>");
++    return;
++  }
++
++  Status = WriteLenovoRpmbRegion (mFbOps, Region);
++  if (Status == EFI_NOT_READY) {
++    mFbOps->Fail ("RPMB DeviceInfo unavailable");
++    return;
++  }
++  if (EFI_ERROR (Status)) {
++    mFbOps->Fail ("Failed to write RPMB region lock");
++    return;
++  }
++
++  if (mFbOps->RefreshRpmbUi != NULL) {
++    mFbOps->RefreshRpmbUi ();
++  }
++  AsciiSPrint (Resp, sizeof (Resp), "RPMB region set to %a", Region);
++  mFbOps->Okay (Resp);
++}
++
++STATIC VOID
++CmdOemOwnInfoGet (
++  CONST CHAR8 *Arg,
++  VOID        *Data,
++  UINT32       Size
++  )
++{
++  CONST CHAR8 *Ptr;
++  CHAR8 FieldName[64];
++  UINTN Len;
++  UINTN i;
++  CONST LENOVO_OEMOWNINFO_ITEM *Item = NULL;
++  CHAR8 ReadBuf[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
++  EFI_STATUS Status;
++
++  (VOID)Data;
++  (VOID)Size;
++
++  if (mFbOps == NULL) {
++    return;
++  }
++
++  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
++    mFbOps->Fail ("Unknown command");
++    return;
++  }
++
++  if ((Arg == NULL) || (Arg[0] == '\0')) {
++    mFbOps->Fail ("No arg input,please check");
++    return;
++  }
++
++  Ptr = Arg + 1;
++  while (*Ptr == ' ') {
++    Ptr++;
++  }
++
++  Len = AsciiStrLen (Ptr);
++  while ((Len > 0) &&
++         ((Ptr[Len - 1] == ' ') ||
++          (Ptr[Len - 1] == '\r') ||
++          (Ptr[Len - 1] == '\n'))) {
++    Len--;
++  }
++
++  if (Len == 0) {
++    mFbOps->Fail ("No arg input,please check");
++    return;
++  }
++
++  if (Len >= sizeof (FieldName)) {
++    mFbOps->SendInfoLine ("\tnull");
++    mFbOps->Okay ("");
++    return;
++  }
++
++  CopyMem (FieldName, Ptr, Len);
++  FieldName[Len] = '\0';
++
++  for (i = 0; i < ARRAY_SIZE (mLenovoOemOwnInfoTable); i++) {
++    if (AsciiStrCmp (mLenovoOemOwnInfoTable[i].Name, FieldName) == 0) {
++      Item = &mLenovoOemOwnInfoTable[i];
++      break;
++    }
++  }
++
++  if (Item == NULL) {
++    mFbOps->SendInfoLine ("\tnull");
++    mFbOps->Okay ("");
++    return;
++  }
++
++  if (Item->Length >= sizeof (ReadBuf)) {
++    mFbOps->Fail ("Error reading oemowninfo partition");
++    return;
++  }
++
++  ZeroMem (ReadBuf, sizeof (ReadBuf));
++  Status = ReadLenovoOemOwnInfoRaw (&mFbOps->BootOps,
++                                    Item->Offset,
++                                    Item->Length,
++                                    ReadBuf);
++  if (EFI_ERROR (Status)) {
++    mFbOps->Fail ("Error reading oemowninfo partition");
++    return;
++  }
++
++  ReadBuf[Item->Length] = '\0';
++  mFbOps->SendInfoLine (ReadBuf);
++  mFbOps->Okay ("");
++}
++
++EFI_STATUS
++OemPlatformGetSerialNum (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *SerialBuf,
++  IN  UINT32              BufLen
++  )
++{
++  EFI_STATUS Status;
++
++  if ((SerialBuf != NULL) && (BufLen > 0)) {
++    SerialBuf[0] = '\0';
++  }
++
++  if (!FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    return EFI_UNSUPPORTED;
++  }
++
++  Status = ReadLenovoGsn (Ops, SerialBuf, BufLen);
++  if (!EFI_ERROR (Status) && (SerialBuf != NULL) && (SerialBuf[0] != '\0')) {
++    return EFI_SUCCESS;
++  }
++
++  return EFI_UNSUPPORTED;
++}
++
++BOOLEAN
++OemPlatformIsProtectedPartition (
++  IN CONST CHAR16 *PartitionName
++  )
++{
++  if (!FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo) || (PartitionName == NULL)) {
++    return FALSE;
++  }
++
++  return (StrnCmp (PartitionName,
++                   LENOVO_OEMOWNINFO_PARTITION_LABEL,
++                   StrLen (LENOVO_OEMOWNINFO_PARTITION_LABEL)) == 0);
++}
++
++VOID
++OemPlatformPublishFastbootVars (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  EFI_STATUS Status;
++
++  if ((Ops == NULL) || (Ops->PublishVar == NULL)) {
++    return;
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasBlUnlockSn)) {
++    ZeroMem (mStrBlUnlockSn1, sizeof (mStrBlUnlockSn1));
++    ZeroMem (mStrBlUnlockSn2, sizeof (mStrBlUnlockSn2));
++    if (!EFI_ERROR (ReadLenovoUnlockSn (&Ops->BootOps,
++                                        mStrBlUnlockSn1,
++                                        sizeof (mStrBlUnlockSn1),
++                                        mStrBlUnlockSn2,
++                                        sizeof (mStrBlUnlockSn2))) &&
++        (mStrBlUnlockSn1[0] != '\0') && (mStrBlUnlockSn2[0] != '\0')) {
++      Ops->PublishVar ("BL_UNLOCK_SN2", mStrBlUnlockSn2);
++      Ops->PublishVar ("BL_UNLOCK_SN1", mStrBlUnlockSn1);
++    }
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    ZeroMem (mStrPsn, sizeof (mStrPsn));
++    Status = ReadLenovoPsn (&Ops->BootOps, mStrPsn, sizeof (mStrPsn));
++    if (!EFI_ERROR (Status) && (mStrPsn[0] != '\0')) {
++      Ops->PublishVar ("pserialno", mStrPsn);
++    }
++
++    ZeroMem (mStrGsn, sizeof (mStrGsn));
++    Status = ReadLenovoGsn (&Ops->BootOps, mStrGsn, sizeof (mStrGsn));
++    if (!EFI_ERROR (Status) && (mStrGsn[0] != '\0')) {
++      Ops->PublishVar ("gserialno", mStrGsn);
++    }
++
++    ZeroMem (mStrBuildDisplayId, sizeof (mStrBuildDisplayId));
++    Status = ReadLenovoBuildDisplayId (&Ops->BootOps,
++                                       mStrBuildDisplayId,
++                                       sizeof (mStrBuildDisplayId));
++    if (!EFI_ERROR (Status) && (mStrBuildDisplayId[0] != '\0')) {
++      Ops->PublishVar ("build.display.id", mStrBuildDisplayId);
++    }
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasBoardIdDxe)) {
++    ZeroMem (mStrHwBoardId, sizeof (mStrHwBoardId));
++    Status = ReadLenovoHwBoardId (mStrHwBoardId, sizeof (mStrHwBoardId));
++    if (!EFI_ERROR (Status) && (mStrHwBoardId[0] != '\0')) {
++      Ops->PublishVar ("hwboardid", mStrHwBoardId);
++    }
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    ZeroMem (mStrModelName, sizeof (mStrModelName));
++    Status = ReadLenovoModelName (&Ops->BootOps,
++                                  mStrModelName,
++                                  sizeof (mStrModelName));
++    if (!EFI_ERROR (Status) && (mStrModelName[0] != '\0')) {
++      Ops->PublishVar ("modelname", mStrModelName);
++    }
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasRpmbRegion)) {
++    ZeroMem (mStrRpmbRegion, sizeof (mStrRpmbRegion));
++    Status = ReadLenovoRpmbRegion (&Ops->BootOps,
++                                   mStrRpmbRegion,
++                                   sizeof (mStrRpmbRegion),
++                                   NULL);
++    if (Status == EFI_NOT_FOUND) {
++      DEBUG ((EFI_D_ERROR,
++              "No region lock info detected in RPMB, this is abnormal!\n"));
++    }
++    Ops->PublishVar ("rpmb-region", mStrRpmbRegion);
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    ZeroMem (mStrOemOwnInfoRegion, sizeof (mStrOemOwnInfoRegion));
++    Status = ReadLenovoCountryCode (&Ops->BootOps,
++                                    mStrOemOwnInfoRegion,
++                                    sizeof (mStrOemOwnInfoRegion));
++    if (!EFI_ERROR (Status) && (mStrOemOwnInfoRegion[0] != '\0')) {
++      Ops->PublishVar ("oemowninfo-region", mStrOemOwnInfoRegion);
++    }
++  }
++}
++
++VOID
++OemPlatformRegisterFastbootCmds (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  mFbOps = Ops;
++  if ((Ops == NULL) || (Ops->RegisterCmd == NULL)) {
++    return;
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasRpmbRegion)) {
++    Ops->RegisterCmd ("oem toggle-region", CmdOemToggleRegion);
++  }
++  if (FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    Ops->RegisterCmd ("oem oemowninfo-get", CmdOemOwnInfoGet);
++  }
++}
++
++VOID
++OemPlatformRefreshRpmbVars (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  if ((Ops == NULL) || !FixedPcdGetBool (PcdOemLenovoHasRpmbRegion)) {
++    return;
++  }
++  ReadLenovoRpmbRegion (&Ops->BootOps,
++                        mStrRpmbRegion,
++                        sizeof (mStrRpmbRegion),
++                        NULL);
++}
++
++VOID
++OemPlatformAppendRpmbInfo (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  CHAR8 Line[LENOVO_LINE_BUF_SIZE];
++  CHAR8 RpmbRegion[LENOVO_VAR_BUF_SIZE];
++  CHAR8 CountryCode[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
++  UINT32 Version = 0;
++  EFI_STATUS Status;
++
++  if ((Ops == NULL) || (Ops->SendInfoLine == NULL)) {
++    return;
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasRpmbRegion)) {
++    ZeroMem (RpmbRegion, sizeof (RpmbRegion));
++    Status = ReadLenovoRpmbRegion (&Ops->BootOps,
++                                   RpmbRegion,
++                                   sizeof (RpmbRegion),
++                                   &Version);
++    if (Status == EFI_SUCCESS) {
++      AsciiSPrint (Line, sizeof (Line), "rpmb_region: %a (ver=%u)",
++                   RpmbRegion, Version);
++    } else {
++      AsciiSPrint (Line, sizeof (Line), "rpmb_region: %a", RpmbRegion);
++    }
++    Ops->SendInfoLine (Line);
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    ZeroMem (CountryCode, sizeof (CountryCode));
++    Status = ReadLenovoCountryCode (&Ops->BootOps,
++                                    CountryCode,
++                                    sizeof (CountryCode));
++    if (!EFI_ERROR (Status) && (CountryCode[0] != '\0')) {
++      AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: %a", CountryCode);
++    } else if (Status == EFI_NOT_FOUND) {
++      AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: unset");
++    } else {
++      AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: unavailable");
++    }
++    Ops->SendInfoLine (Line);
++  }
++}
++
++BOOLEAN
++OemPlatformFormatBuildDisplayIdLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize
++  )
++{
++  CHAR8 BuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
++
++  if ((Msg == NULL) || (MsgSize == 0)) {
++    return FALSE;
++  }
++  Msg[0] = '\0';
++
++  if (!FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    return FALSE;
++  }
++
++  ZeroMem (BuildDisplayId, sizeof (BuildDisplayId));
++  if (EFI_ERROR (ReadLenovoBuildDisplayId (Ops,
++                                           BuildDisplayId,
++                                           sizeof (BuildDisplayId))) ||
++      (BuildDisplayId[0] == '\0')) {
++    AsciiStrCpyS (BuildDisplayId, sizeof (BuildDisplayId), "N/A");
++  }
++  AsciiSPrint (Msg, MsgSize, "Build Display ID - %a", BuildDisplayId);
++  return TRUE;
++}
++
++VOID
++OemPlatformFormatSerialLine (
++  IN  CONST CHAR8 *SerialStr,
++  OUT CHAR8       *Msg,
++  IN  UINTN        MsgSize
++  )
++{
++  if ((Msg == NULL) || (MsgSize == 0)) {
++    return;
++  }
++
++  if (FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    AsciiSPrint (Msg, MsgSize, "GSerialno - %a",
++                 (SerialStr != NULL) ? SerialStr : "");
++  } else {
++    AsciiSPrint (Msg, MsgSize, "Serialno - %a",
++                 (SerialStr != NULL) ? SerialStr : "");
++  }
++}
++
++BOOLEAN
++OemPlatformFormatSecondarySerialLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize
++  )
++{
++  CHAR8 Psn[LENOVO_VAR_BUF_SIZE];
++
++  if ((Msg == NULL) || (MsgSize == 0)) {
++    return FALSE;
++  }
++  Msg[0] = '\0';
++
++  if (!FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    return FALSE;
++  }
++
++  ZeroMem (Psn, sizeof (Psn));
++  if (EFI_ERROR (ReadLenovoPsn (Ops, Psn, sizeof (Psn))) || (Psn[0] == '\0')) {
++    AsciiStrCpyS (Psn, sizeof (Psn), "N/A");
++  }
++  AsciiSPrint (Msg, MsgSize, "PSerialno - %a", Psn);
++  return TRUE;
++}
++
++BOOLEAN
++OemPlatformFormatRegionLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize,
++  OUT OEM_UI_COLOR       *OutColor
++  )
++{
++  BOOLEAN HasRpmb = FixedPcdGetBool (PcdOemLenovoHasRpmbRegion);
++  BOOLEAN HasOwnInfo = FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo);
++  EFI_STATUS RpmbStatus = EFI_UNSUPPORTED;
++  EFI_STATUS CountryStatus = EFI_UNSUPPORTED;
++  CHAR8 RpmbStr[LENOVO_VAR_BUF_SIZE];
++  CHAR8 CountryStr[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
++  BOOLEAN IsRpmbPrc = FALSE;
++  BOOLEAN IsRpmbRow = FALSE;
++  BOOLEAN HasCountry = FALSE;
++  BOOLEAN IsCountryCnxx = FALSE;
++
++  if ((Msg == NULL) || (MsgSize == 0)) {
++    return FALSE;
++  }
++  Msg[0] = '\0';
++  if (OutColor != NULL) {
++    *OutColor = OEM_UI_COLOR_WHITE;
++  }
++
++  if (!HasRpmb && !HasOwnInfo) {
++    return FALSE;
++  }
++
++  if (HasRpmb) {
++    ZeroMem (RpmbStr, sizeof (RpmbStr));
++    RpmbStatus = ReadLenovoRpmbRegion (Ops, RpmbStr, sizeof (RpmbStr), NULL);
++    if (RpmbStatus == EFI_NOT_FOUND) {
++      AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unset");
++    } else if (RpmbStatus == EFI_COMPROMISED_DATA) {
++      AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "corrupt");
++    } else if (EFI_ERROR (RpmbStatus) || (RpmbStr[0] == '\0')) {
++      AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unavailable");
++    } else {
++      IsRpmbPrc = (AsciiStriCmp (RpmbStr, "PRC") == 0);
++      IsRpmbRow = (AsciiStriCmp (RpmbStr, "ROW") == 0);
++    }
++  }
++
++  if (HasOwnInfo) {
++    ZeroMem (CountryStr, sizeof (CountryStr));
++    CountryStatus = ReadLenovoCountryCode (Ops, CountryStr, sizeof (CountryStr));
++    if (!EFI_ERROR (CountryStatus) && (CountryStr[0] != '\0')) {
++      HasCountry = TRUE;
++      IsCountryCnxx = (AsciiStriCmp (CountryStr, "CNXX") == 0);
++    } else if (CountryStatus == EFI_NOT_FOUND) {
++      AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unset");
++    } else if (CountryStatus == EFI_COMPROMISED_DATA) {
++      AsciiStrCpyS (CountryStr, sizeof (CountryStr), "corrupt");
++    } else {
++      AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unavailable");
++    }
++  }
++
++  if (HasRpmb && HasOwnInfo) {
++    if ((RpmbStatus == EFI_NOT_FOUND) ||
++        (RpmbStatus == EFI_COMPROMISED_DATA) ||
++        (CountryStatus == EFI_COMPROMISED_DATA)) {
++      AsciiSPrint (Msg, MsgSize,
++                   "RPMB/oemowninfo Region - %a/%a (abnormal)",
++                   RpmbStr, CountryStr);
++      if (OutColor != NULL) {
++        *OutColor = OEM_UI_COLOR_RED;
++      }
++    } else if ((RpmbStatus == EFI_SUCCESS) && !IsRpmbPrc && !IsRpmbRow) {
++      AsciiSPrint (Msg, MsgSize,
++                   "RPMB/oemowninfo Region - %a/%a (invalid)",
++                   RpmbStr, CountryStr);
++      if (OutColor != NULL) {
++        *OutColor = OEM_UI_COLOR_RED;
++      }
++    } else if ((IsRpmbPrc && IsCountryCnxx) ||
++               (IsRpmbRow && HasCountry && !IsCountryCnxx)) {
++      AsciiSPrint (Msg, MsgSize,
++                   "RPMB/oemowninfo Region - %a/%a",
++                   RpmbStr, CountryStr);
++      if (OutColor != NULL) {
++        *OutColor = OEM_UI_COLOR_WHITE;
++      }
++    } else if ((IsRpmbPrc && !IsCountryCnxx) ||
++               (IsRpmbRow && IsCountryCnxx) ||
++               (IsRpmbRow && !HasCountry)) {
++      AsciiSPrint (Msg, MsgSize,
++                   "RPMB/oemowninfo Region - %a/%a (mismatch)",
++                   RpmbStr, CountryStr);
++      if (OutColor != NULL) {
++        *OutColor = OEM_UI_COLOR_RED;
++      }
++    } else {
++      AsciiSPrint (Msg, MsgSize,
++                   "RPMB/oemowninfo Region - %a/%a",
++                   RpmbStr, CountryStr);
++      if (OutColor != NULL) {
++        *OutColor = OEM_UI_COLOR_YELLOW;
++      }
++    }
++  } else if (HasRpmb) {
++    if ((RpmbStatus == EFI_NOT_FOUND) || (RpmbStatus == EFI_COMPROMISED_DATA)) {
++      AsciiSPrint (Msg, MsgSize, "RPMB Region - %a (abnormal)", RpmbStr);
++      if (OutColor != NULL) {
++        *OutColor = OEM_UI_COLOR_RED;
++      }
++    } else if ((RpmbStatus == EFI_SUCCESS) && !IsRpmbPrc && !IsRpmbRow) {
++      AsciiSPrint (Msg, MsgSize, "RPMB Region - %a (invalid)", RpmbStr);
++      if (OutColor != NULL) {
++        *OutColor = OEM_UI_COLOR_RED;
++      }
++    } else if (RpmbStatus == EFI_SUCCESS) {
++      AsciiSPrint (Msg, MsgSize, "RPMB Region - %a", RpmbStr);
++      if (OutColor != NULL) {
++        *OutColor = OEM_UI_COLOR_WHITE;
++      }
++    } else {
++      AsciiSPrint (Msg, MsgSize, "RPMB Region - %a", RpmbStr);
++      if (OutColor != NULL) {
++        *OutColor = OEM_UI_COLOR_YELLOW;
++      }
++    }
++  } else {
++    AsciiSPrint (Msg, MsgSize, "oemowninfo Region - %a", CountryStr);
++    if (OutColor != NULL) {
++      if (CountryStatus == EFI_COMPROMISED_DATA) {
++        *OutColor = OEM_UI_COLOR_RED;
++      } else if (HasCountry) {
++        *OutColor = OEM_UI_COLOR_WHITE;
++      } else {
++        *OutColor = OEM_UI_COLOR_YELLOW;
++      }
++    }
++  }
++
++  return TRUE;
++}
++
++VOID
++OemPlatformAppendBootParams (
++  IN CONST OEM_BOOT_OPS     *Ops,
++  IN OEM_BOOT_PARAM_EMITTER  Emit,
++  IN VOID                   *Ctx
++  )
++{
++  typedef EFI_STATUS (*LENOVO_FIELD_READER) (
++    IN  CONST OEM_BOOT_OPS *Ops,
++    OUT CHAR8              *Buf,
++    IN  UINT32              Len
++    );
++  typedef struct {
++    CONST CHAR8         *Key;
++    LENOVO_FIELD_READER  Reader;
++  } LENOVO_BOOT_PARAM_SPEC;
++  STATIC CONST LENOVO_BOOT_PARAM_SPEC Specs[] = {
++      {" androidboot.lenovo.psn=",      ReadLenovoPsn},
++      {" androidboot.lenovo.gsn=",      ReadLenovoGsn},
++      {" androidboot.lenovo.wifiaddr=", ReadLenovoWifiMac},
++      {" androidboot.lenovo.btaddr=",   ReadLenovoBtMac},
++      {" androidboot.countrycode=",     ReadLenovoCountryCode},
++  };
++  CHAR8 ValBuf[LENOVO_VAR_BUF_SIZE];
++  UINTN i;
++
++  if ((Emit == NULL) || !FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
++    return;
++  }
++
++  for (i = 0; i < ARRAY_SIZE (Specs); i++) {
++    ZeroMem (ValBuf, sizeof (ValBuf));
++    if (!EFI_ERROR (Specs[i].Reader (Ops, ValBuf, sizeof (ValBuf))) &&
++        (ValBuf[0] != '\0')) {
++      Emit (Specs[i].Key, ValBuf, Ctx);
++    }
++  }
++}
+--- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.inf
++++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.inf
+@@ -0,0 +1,32 @@
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = OemPlatformLibLenovo
++  FILE_GUID                      = 7b2c0d3f-5094-4e32-ab86-2f4d9c5e3122
++  MODULE_TYPE                    = BASE
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = OemPlatformLib
++
++[Sources]
++  OemPlatformLibLenovo.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  QcomModulePkg/QcomModulePkg.dec
++
++[LibraryClasses]
++  BaseLib
++  BaseMemoryLib
++  DebugLib
++  MemoryAllocationLib
++  PcdLib
++  PrintLib
++  UefiBootServicesTableLib
++
++[Protocols]
++  gEfiChipInfoProtocolGuid
++
++[FixedPcd]
++  gQcomTokenSpaceGuid.PcdOemLenovoHasOemOwnInfo
++  gQcomTokenSpaceGuid.PcdOemLenovoHasRpmbRegion
++  gQcomTokenSpaceGuid.PcdOemLenovoHasBoardIdDxe
++  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn
+--- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.c
++++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.c
+@@ -0,0 +1,130 @@
++#include <Library/BaseLib.h>
++#include <Library/OemPlatformLib.h>
++#include <Library/PrintLib.h>
++
++EFI_STATUS
++OemPlatformGetSerialNum (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *SerialBuf,
++  IN  UINT32              BufLen
++  )
++{
++  (VOID)Ops;
++  if ((SerialBuf != NULL) && (BufLen > 0)) {
++    SerialBuf[0] = '\0';
++  }
++  return EFI_UNSUPPORTED;
++}
++
++BOOLEAN
++OemPlatformIsProtectedPartition (
++  IN CONST CHAR16 *PartitionName
++  )
++{
++  (VOID)PartitionName;
++  return FALSE;
++}
++
++VOID
++OemPlatformPublishFastbootVars (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  (VOID)Ops;
++}
++
++VOID
++OemPlatformRegisterFastbootCmds (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  (VOID)Ops;
++}
++
++VOID
++OemPlatformRefreshRpmbVars (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  (VOID)Ops;
++}
++
++VOID
++OemPlatformAppendRpmbInfo (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  (VOID)Ops;
++}
++
++BOOLEAN
++OemPlatformFormatBuildDisplayIdLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize
++  )
++{
++  (VOID)Ops;
++  if ((Msg != NULL) && (MsgSize > 0)) {
++    Msg[0] = '\0';
++  }
++  return FALSE;
++}
++
++VOID
++OemPlatformFormatSerialLine (
++  IN  CONST CHAR8 *SerialStr,
++  OUT CHAR8       *Msg,
++  IN  UINTN        MsgSize
++  )
++{
++  if ((Msg == NULL) || (MsgSize == 0)) {
++    return;
++  }
++  AsciiSPrint (Msg, MsgSize, "Serialno - %a",
++               (SerialStr != NULL) ? SerialStr : "");
++}
++
++BOOLEAN
++OemPlatformFormatSecondarySerialLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize
++  )
++{
++  (VOID)Ops;
++  if ((Msg != NULL) && (MsgSize > 0)) {
++    Msg[0] = '\0';
++  }
++  return FALSE;
++}
++
++BOOLEAN
++OemPlatformFormatRegionLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize,
++  OUT OEM_UI_COLOR       *OutColor
++  )
++{
++  (VOID)Ops;
++  if ((Msg != NULL) && (MsgSize > 0)) {
++    Msg[0] = '\0';
++  }
++  if (OutColor != NULL) {
++    *OutColor = OEM_UI_COLOR_WHITE;
++  }
++  return FALSE;
++}
++
++VOID
++OemPlatformAppendBootParams (
++  IN CONST OEM_BOOT_OPS     *Ops,
++  IN OEM_BOOT_PARAM_EMITTER  Emit,
++  IN VOID                   *Ctx
++  )
++{
++  (VOID)Ops;
++  (VOID)Emit;
++  (VOID)Ctx;
++}
+--- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.inf
++++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.inf
+@@ -0,0 +1,18 @@
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = OemPlatformLibNull
++  FILE_GUID                      = 6a1b9c2e-4f83-4d21-9a75-1e3c8b4f2011
++  MODULE_TYPE                    = BASE
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = OemPlatformLib
++
++[Sources]
++  OemPlatformLibNull.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  QcomModulePkg/QcomModulePkg.dec
++
++[LibraryClasses]
++  BaseLib
++  PrintLib
 --- a/QcomModulePkg/Library/StackCanary/StackCanary.inf
 +++ b/QcomModulePkg/Library/StackCanary/StackCanary.inf
 @@ -40,14 +40,14 @@
@@ -19978,6 +21096,11 @@
 -  gEfiMdtpPartitionGuid =               { 0x3878408A, 0xE263, 0x4B67, { 0xB8, 0x78, 0x63, 0x40, 0xB3, 0x5B, 0x11, 0xE3 } }
 -  gBlockIoRefreshGuid =                 { 0xb1eb3d10, 0x9d67, 0x40ca, { 0x95, 0x59, 0xf1, 0x48, 0x8b, 0x1b, 0x2d, 0xdb } }
 -  gEfiRNGAlgRawGuid =                   { 0xe43176d7, 0xb6e8, 0x4827, { 0xb7, 0x84, 0x7f, 0xfd, 0xc4, 0xb6, 0x85, 0x61 } }
+-
+-[Protocols]
+-  # SCM
+-  gQcomScmProtocolGuid =                { 0x77ed108d, 0x8524, 0x4b8b, { 0x9d, 0x2e, 0x34, 0x98, 0x7a, 0xec, 0xb9, 0xc1 } }
+-  # PlatformInfo
 +  gEfiBootImgPartitionGuid            = { 0x07A28114, 0x521F, 0x4A2B, { 0x92, 0xD2, 0x15, 0x14, 0xAA, 0xF5, 0x44, 0x16 } }
 +  gEfiRecoveryImgPartitionGuid        = { 0x36697139, 0x71E8, 0x45A0, { 0xAF, 0x15, 0x41, 0x36, 0x83, 0xD8, 0xAA, 0xBB } }
 +  gEfiDtboPartitionGuid               = { 0x16F27F9E, 0x0C8E, 0x43E3, { 0xAC, 0xED, 0xF8, 0x90, 0x05, 0x56, 0xC6, 0xF3 } }
@@ -19990,11 +21113,7 @@
 +  gEfiAblFvNameGuid                   = { 0x046fae99, 0xcf2e, 0x49ed, { 0xA6, 0xA8, 0xA1, 0x48, 0x8b, 0x7E, 0x80, 0xd3 } }
 +  gBlockIoRefreshGuid                 = { 0x8C7D2951, 0x1B2B, 0x4348, { 0xB0, 0x44, 0xD7, 0xAD, 0x93, 0x8B, 0xA1, 0xE5 } }
 +  gEfiRNGAlgRawGuid                   = { 0xBA9BB06F, 0xF1C9, 0x4164, { 0xAE, 0x17, 0xFE, 0xB3, 0x0A, 0x24, 0xB6, 0x54 } }
- 
--[Protocols]
--  # SCM
--  gQcomScmProtocolGuid =                { 0x77ed108d, 0x8524, 0x4b8b, { 0x9d, 0x2e, 0x34, 0x98, 0x7a, 0xec, 0xb9, 0xc1 } }
--  # PlatformInfo
++
 +  # This is the GUID for EFI_PLATFORMINFO_PROTOCOL_GUID.
 +  # It must match the value defined in Protocol/EFIPlatformInfo.h
 +  gEfiPlatformInfoProtocolGuid        = { 0x07E9DF33, 0xD143, 0x483C, { 0xBD, 0xD7, 0xE3, 0xD7, 0xD7, 0x82, 0x34, 0x0F } }
@@ -20041,3 +21160,12 @@
    # Qseecom Protocol
    gQcomQseecomProtocolGuid =            { 0xa74862ce, 0x680f, 0x4fe1, { 0xa3, 0x11, 0xdf, 0x41, 0xf4, 0x3, 0x3, 0x91 } }
    # Mdtp Protocol
+@@ -182,3 +195,8 @@
+   gQcomTokenSpaceGuid.EnableDdrRegion|TRUE|BOOLEAN|0x0001500D
+   gQcomTokenSpaceGuid.EnableUpdateRankChannel|FALSE|BOOLEAN|0x0001500E
+   gQcomTokenSpaceGuid.EnableForceBootAlternateSlot|TRUE|BOOLEAN|0x0001500F
++  gQcomTokenSpaceGuid.PcdOemLenovoHasOemOwnInfo|FALSE|BOOLEAN|0x00015010
++  gQcomTokenSpaceGuid.PcdOemLenovoHasRpmbRegion|FALSE|BOOLEAN|0x00015011
++  gQcomTokenSpaceGuid.PcdOemLenovoHasBoardIdDxe|FALSE|BOOLEAN|0x00015012
++  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn|FALSE|BOOLEAN|0x00015013
++  gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei|FALSE|BOOLEAN|0x00015014

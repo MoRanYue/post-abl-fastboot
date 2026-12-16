@@ -64,7 +64,7 @@
   gEfiFirmwarePerformanceGuid
   gMmMemoryProtectionSettingsGuid
   gDxeMemoryProtectionSettingsGuid
-  gPakalaAblFdtHobGuid
+  gPablAblFdtHobGuid
 
 [FeaturePcd]
   gEmbeddedTokenSpaceGuid.PcdPrePiProduceMemoryTypeInformationHob

@@ -1,0 +1,18 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = OemPlatformLibNull
+  FILE_GUID                      = 6a1b9c2e-4f83-4d21-9a75-1e3c8b4f2011
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = OemPlatformLib
+
+[Sources]
+  OemPlatformLibNull.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  QcomModulePkg/QcomModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  PrintLib

@@ -105,6 +105,7 @@
   DebugLib
   UbsanLib
   CompilerIntrinsicsLib
+  OemPlatformLib
 
 [Protocols]
   gEfiSimpleTextInProtocolGuid
@@ -139,4 +140,5 @@
   gQcomTokenSpaceGuid.EnableBatteryVoltageCheck
   gQcomTokenSpaceGuid.EnableMultiThreadFlash
   gQcomTokenSpaceGuid.EnableDisplayMenu
+  gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei
   gAndromedaPkgTokenSpaceGuid.PcdABLProduct

@@ -108,6 +108,7 @@ found at
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UnlockMenu.h>
 #include <Library/BootLinux.h>
+#include <Library/OemPlatformLib.h>
 #include <Uefi.h>
 
 #include <Guid/EventGroup.h>
@@ -149,7 +150,7 @@ STATIC CONST CHAR16 *CriticalPartitions[] = {
     L"devcfg",  L"ddr",         L"frp",      L"cdt",       L"cmnlib",
     L"cmnlib64", L"keymaster",  L"mdtp",     L"aop",       L"multiimgoem",
     L"secdata", L"imagefv",     L"qupfw",    L"uefisecapp", L"shrm",
-    L"cpucp",   L"storsec",     L"pvmfw",    L"persist",   L"oemowninfo",
+    L"cpucp",   L"storsec",     L"pvmfw",    L"persist",
     L"modemst", L"fsg",         L"mibib"};
 
 STATIC BOOLEAN
@@ -167,15 +168,6 @@ CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
 STATIC FASTBOOT_VAR *Varlist;
 STATIC BOOLEAN Finished = FALSE;
 STATIC CHAR8 StrSerialNum[MAX_RSP_SIZE];
-STATIC CHAR8 StrGsn[MAX_RSP_SIZE];
-STATIC CHAR8 StrPsn[MAX_RSP_SIZE];
-STATIC CHAR8 StrBlUnlockSn1[LENOVO_BL_UNLOCK_SN_HALF_LEN + 1];
-STATIC CHAR8 StrBlUnlockSn2[LENOVO_BL_UNLOCK_SN_HALF_LEN + 1];
-STATIC CHAR8 StrBuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
-STATIC CHAR8 StrHwBoardId[MAX_RSP_SIZE];
-STATIC CHAR8 StrModelName[LENOVO_OEMOWNINFO_MODELNAME_LEN + 1];
-STATIC CHAR8 StrRpmbRegion[MAX_RSP_SIZE];
-STATIC CHAR8 StrOemOwnInfoRegion[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
 STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
 STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
 STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
@@ -1760,6 +1752,10 @@ IsCriticalPartition (CHAR16 *PartitionName)
     if (!StrnCmp (PartitionName, CriticalPartitions[i],
                   StrLen (CriticalPartitions[i])))
       return TRUE;
+  }
+
+  if (OemPlatformIsProtectedPartition (PartitionName)) {
+    return TRUE;
   }
 
   return FALSE;
@@ -4436,11 +4432,13 @@ CmdOemAllowRpmbOperations (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 }
 
+STATIC CONST OEM_FASTBOOT_OPS mOemFastbootOps;
+
 /* Re-sync the getvar cache after an RPMB DeviceInfo mutation. */
 STATIC VOID
 RefreshPublishedRpmbVars (VOID)
 {
-  ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
+  OemPlatformRefreshRpmbVars (&mOemFastbootOps);
   RefreshFastbootRegionInfo ();
 }
 
@@ -4477,160 +4475,6 @@ CmdOemClearIndex (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   FastbootOkay ("Cleared rollback indices: 0..31");
 }
 
-/* `fastboot oem toggle-region <PRC|ROW>`: rewrite the Lenovo region lock. */
-STATIC VOID
-CmdOemToggleRegion (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
-{
-  CHAR8 ArgBuf[32];
-  CHAR8 Region[LENOVO_REGION_STR_LEN + 1];
-  CHAR8 Resp[MAX_RSP_SIZE];
-  CONST CHAR8 *Ptr;
-  UINTN i;
-  EFI_STATUS Status;
-
-  if (!IsRpmbOperationAllowed ()) {
-    FastbootFail ("RPMB operations disabled, enable allow-rpmb-operations first");
-    return;
-  }
-
-  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
-  if (AsciiStrLen (Ptr) != 3) {
-    FastbootFail ("Usage: fastboot oem toggle-region <PRC|ROW>");
-    return;
-  }
-
-  for (i = 0; i < 3; i++) {
-    CHAR8 Ch = Ptr[i];
-    if ((Ch >= 'a') && (Ch <= 'z')) {
-      Ch = (CHAR8)(Ch - 'a' + 'A');
-    }
-    Region[i] = Ch;
-  }
-  Region[3] = '\0';
-
-  if (AsciiStrCmp (Region, "PRC") && AsciiStrCmp (Region, "ROW")) {
-    FastbootFail ("Usage: fastboot oem toggle-region <PRC|ROW>");
-    return;
-  }
-
-  Status = WriteOemRegion (Region);
-  if (Status == EFI_NOT_READY) {
-    FastbootFail ("RPMB DeviceInfo unavailable");
-    return;
-  }
-  if (EFI_ERROR (Status)) {
-    FastbootFail ("Failed to write RPMB region lock");
-    return;
-  }
-
-  RefreshPublishedRpmbVars ();
-  AsciiSPrint (Resp, sizeof (Resp), "RPMB region set to %a", Region);
-  FastbootOkay (Resp);
-}
-
-typedef struct {
-  CONST CHAR8 *Name;
-  UINT32 Offset;
-  UINT32 Length;
-} LENOVO_OEMOWNINFO_ITEM;
-
-STATIC CONST LENOVO_OEMOWNINFO_ITEM mLenovoOemOwnInfoTable[] = {
-    {"sn",           LENOVO_OEMOWNINFO_GSN_OFFSET,              LENOVO_OEMOWNINFO_GSN_LEN},
-    {"psn",          LENOVO_OEMOWNINFO_PSN_OFFSET,              LENOVO_OEMOWNINFO_PSN_LEN},
-    {"skuid",        LENOVO_OEMOWNINFO_SKUID_OFFSET,            LENOVO_OEMOWNINFO_SKUID_LEN},
-    {"fingerprint",  LENOVO_OEMOWNINFO_FINGERPRINT_OFFSET,      LENOVO_OEMOWNINFO_FINGERPRINT_LEN},
-    {"countrycode",  LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET,      LENOVO_OEMOWNINFO_COUNTRYCODE_LEN},
-    {"btmac",        LENOVO_OEMOWNINFO_BTMAC_OFFSET,            LENOVO_OEMOWNINFO_BTMAC_LEN},
-    {"wifimac",      LENOVO_OEMOWNINFO_WIFIMAC_OFFSET,          LENOVO_OEMOWNINFO_WIFIMAC_LEN},
-    {"usbdebugflag", LENOVO_OEMOWNINFO_USBDEBUGFLAG_OFFSET,     LENOVO_OEMOWNINFO_USBDEBUGFLAG_LEN},
-    {"vibcalil",     LENOVO_OEMOWNINFO_VIBCALIL_OFFSET,         LENOVO_OEMOWNINFO_VIBCALIL_LEN},
-    {"vibcalir",     LENOVO_OEMOWNINFO_VIBCALIR_OFFSET,         LENOVO_OEMOWNINFO_VIBCALIR_LEN},
-    {"displayid",    LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET, LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN},
-    {"model",        LENOVO_OEMOWNINFO_MODELNAME_OFFSET,        LENOVO_OEMOWNINFO_MODELNAME_LEN},
-    {"channelid",    LENOVO_OEMOWNINFO_CHANNELID_OFFSET,        LENOVO_OEMOWNINFO_CHANNELID_LEN},
-};
-
-STATIC VOID
-CmdOemOwnInfoGet (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
-{
-  CONST CHAR8 *Ptr;
-  CHAR8 FieldName[64];
-  UINTN Len;
-  UINTN i;
-  CONST LENOVO_OEMOWNINFO_ITEM *Item = NULL;
-  CHAR8 ReadBuf[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1];
-  EFI_STATUS Status;
-
-  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
-    FastbootFail ("Unknown command");
-    return;
-  }
-
-  if ((Arg == NULL) || (Arg[0] == '\0')) {
-    FastbootFail ("No arg input,please check");
-    return;
-  }
-
-  Ptr = Arg + 1;
-  while (*Ptr == ' ') {
-    Ptr++;
-  }
-
-  Len = AsciiStrLen (Ptr);
-  while ((Len > 0) &&
-         ((Ptr[Len - 1] == ' ') ||
-          (Ptr[Len - 1] == '\r') ||
-          (Ptr[Len - 1] == '\n'))) {
-    Len--;
-  }
-
-  if (Len == 0) {
-    FastbootFail ("No arg input,please check");
-    return;
-  }
-
-  if (Len >= sizeof (FieldName)) {
-    FastbootInfo ("\tnull");
-    WaitForTransferComplete ();
-    FastbootOkay ("");
-    return;
-  }
-
-  CopyMem (FieldName, Ptr, Len);
-  FieldName[Len] = '\0';
-
-  for (i = 0; i < ARRAY_SIZE (mLenovoOemOwnInfoTable); i++) {
-    if (AsciiStrCmp (mLenovoOemOwnInfoTable[i].Name, FieldName) == 0) {
-      Item = &mLenovoOemOwnInfoTable[i];
-      break;
-    }
-  }
-
-  if (Item == NULL) {
-    FastbootInfo ("\tnull");
-    WaitForTransferComplete ();
-    FastbootOkay ("");
-    return;
-  }
-
-  if (Item->Length >= sizeof (ReadBuf)) {
-    FastbootFail ("Error reading oemowninfo partition");
-    return;
-  }
-
-  ZeroMem (ReadBuf, sizeof (ReadBuf));
-  Status = BoardReadLenovoOemOwnInfoRaw (Item->Offset, Item->Length, ReadBuf);
-  if (EFI_ERROR (Status)) {
-    FastbootFail ("Error reading oemowninfo partition");
-    return;
-  }
-
-  ReadBuf[Item->Length] = '\0';
-  FastbootInfo (ReadBuf);
-  WaitForTransferComplete ();
-  FastbootOkay ("");
-}
-
 STATIC VOID
 SendFastbootInfoLine (
   IN CONST CHAR8 *Line
@@ -4639,6 +4483,22 @@ SendFastbootInfoLine (
   FastbootInfo (Line);
   WaitForTransferComplete ();
 }
+
+STATIC CONST OEM_FASTBOOT_OPS mOemFastbootOps = {
+    {
+        BoardReadPartitionRaw,
+        ReadDeviceInfoOemPayload,
+        BoardGetRootCardSerial,
+    },
+    WriteDeviceInfoOemPayload,
+    FastbootPublishVar,
+    FastbootRegister,
+    SendFastbootInfoLine,
+    FastbootOkay,
+    FastbootFail,
+    IsRpmbOperationAllowed,
+    RefreshPublishedRpmbVars,
+};
 
 STATIC VOID
 CmdOemVerifyOemRot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
@@ -4755,8 +4615,6 @@ CmdOemRpmbInfo (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   BOOLEAN      IsRpmbSource;
   DeviceInfo  *DevInfoPtr = NULL;
   CHAR8        Line[FASTBOOT_RSP_BUF_SIZE];
-  CHAR8        RpmbRegion[MAX_RSP_SIZE];
-  CHAR8        CountryCode[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
   EFI_STATUS   Status;
   CHAR8       *UserKeyPtr = NULL;
   UINT32       UserKeyLen = 0;
@@ -4789,26 +4647,7 @@ CmdOemRpmbInfo (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
                mAllowRpmbOperations ? "true" : "false");
   SendFastbootInfoLine (Line);
 
-  ZeroMem (RpmbRegion, sizeof (RpmbRegion));
-  Status = ReadOemRegionString (RpmbRegion, sizeof (RpmbRegion));
-  if ((Status == EFI_SUCCESS) && (DevInfoPtr != NULL)) {
-    AsciiSPrint (Line, sizeof (Line), "rpmb_region: %a (ver=%u)",
-                 RpmbRegion, DevInfoPtr->OemRegion.Version);
-  } else {
-    AsciiSPrint (Line, sizeof (Line), "rpmb_region: %a", RpmbRegion);
-  }
-  SendFastbootInfoLine (Line);
-
-  ZeroMem (CountryCode, sizeof (CountryCode));
-  Status = BoardReadLenovoCountryCode (CountryCode, sizeof (CountryCode));
-  if (!EFI_ERROR (Status) && (CountryCode[0] != '\0')) {
-    AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: %a", CountryCode);
-  } else if (Status == EFI_NOT_FOUND) {
-    AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: unset");
-  } else {
-    AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: unavailable");
-  }
-  SendFastbootInfoLine (Line);
+  OemPlatformAppendRpmbInfo (&mOemFastbootOps);
 
   if (!IsRpmbSource) {
     SendFastbootInfoLine ("avb_custom_key: unavailable");
@@ -6225,8 +6064,6 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
       {"oem rpmb-info", CmdOemRpmbInfo},
       {"oem clearindex", CmdOemClearIndex},
-      {"oem toggle-region", CmdOemToggleRegion},
-      {"oem oemowninfo-get", CmdOemOwnInfoGet},
       {"oem verify-oem-rot", CmdOemVerifyOemRot},
       {"oem super-partition-state", CmdOemSuperPartitionState},
 #if HIBERNATION_SUPPORT_NO_AES
@@ -6293,53 +6130,15 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   }
   FastbootPublishVar ("is-userspace", "no");
 
-  if (!EFI_ERROR (BoardReadLenovoUnlockSn (StrBlUnlockSn1,
-                                           sizeof (StrBlUnlockSn1),
-                                           StrBlUnlockSn2,
-                                           sizeof (StrBlUnlockSn2))) &&
-      (StrBlUnlockSn1[0] != '\0') && (StrBlUnlockSn2[0] != '\0')) {
-    FastbootPublishVar ("BL_UNLOCK_SN2", StrBlUnlockSn2);
-    FastbootPublishVar ("BL_UNLOCK_SN1", StrBlUnlockSn1);
-  }
-
-  Status = BoardReadLenovoPsn (StrPsn, sizeof (StrPsn));
-  if (!EFI_ERROR (Status) && (StrPsn[0] != '\0')) {
-    FastbootPublishVar ("pserialno", StrPsn);
-  }
-  Status = BoardReadLenovoGsn (StrGsn, sizeof (StrGsn));
-  if (!EFI_ERROR (Status) && (StrGsn[0] != '\0')) {
-    FastbootPublishVar ("gserialno", StrGsn);
-  }
   FastbootPublishVar ("serialno", StrSerialNum);
-
-  Status = BoardReadLenovoBuildDisplayId (StrBuildDisplayId,
-                                          sizeof (StrBuildDisplayId));
-  if (!EFI_ERROR (Status) && (StrBuildDisplayId[0] != '\0')) {
-    FastbootPublishVar ("build.display.id", StrBuildDisplayId);
-  }
-  Status = BoardReadLenovoHwBoardId (StrHwBoardId, sizeof (StrHwBoardId));
-  if (!EFI_ERROR (Status) && (StrHwBoardId[0] != '\0')) {
-    FastbootPublishVar ("hwboardid", StrHwBoardId);
-  }
-  Status = BoardReadLenovoModelName (StrModelName, sizeof (StrModelName));
-  if (!EFI_ERROR (Status) && (StrModelName[0] != '\0')) {
-    FastbootPublishVar ("modelname", StrModelName);
-  }
   FastbootPublishVar ("devinfo-source", GetDeviceInfoSourceString ());
-  Status = ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
-  if (Status == EFI_NOT_FOUND) {
-    DEBUG ((EFI_D_ERROR,
-            "No region lock info detected in RPMB, this is abnormal!\n"));
+  OemPlatformPublishFastbootVars (&mOemFastbootOps);
+
+  if (FixedPcdGetBool (PcdOemReportWifiOnlyNoImei)) {
+    FastbootPublishVar ("imei1", "NotSupport!");
+    FastbootPublishVar ("imei2", "NotSupport!");
+    FastbootPublishVar ("meid", "NotSupport!");
   }
-  FastbootPublishVar ("rpmb-region", StrRpmbRegion);
-  Status = BoardReadLenovoCountryCode (StrOemOwnInfoRegion,
-                                       sizeof (StrOemOwnInfoRegion));
-  if (!EFI_ERROR (Status) && (StrOemOwnInfoRegion[0] != '\0')) {
-    FastbootPublishVar ("oemowninfo-region", StrOemOwnInfoRegion);
-  }
-  FastbootPublishVar ("imei1", "NotSupport!");
-  FastbootPublishVar ("imei2", "NotSupport!");
-  FastbootPublishVar ("meid", "NotSupport!");
 
   AsciiSPrint (FullProduct, sizeof (FullProduct), "%a",
                (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct));
@@ -6409,6 +6208,8 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   UINT32 FastbootCmdCnt = sizeof (cmd_list) / sizeof (cmd_list[0]);
   for (i = 1; i < FastbootCmdCnt; i++)
     FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
+
+  OemPlatformRegisterFastbootCmds (&mOemFastbootOps);
 
   if (IsDynamicPartitionSupport ()) {
     FastbootRegister ("reboot-recovery", CmdRebootRecovery);

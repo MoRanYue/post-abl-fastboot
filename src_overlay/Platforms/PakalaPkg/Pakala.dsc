@@ -56,6 +56,8 @@
   PLATFORM_HAS_GIC_V3_WITHOUT_IRM_FLAG_SUPPORT_ERRATA = 0
   PLATFORM_HAS_PSCI_MEMPROTECT_FAILING_ERRATA         = 0
 
+  DEFINE OEM_PLATFORM_LIB_INF = QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.inf
+
 !include $(PACKAGE_NAME)/Device/$(TARGET_DEVICE)/Defines.dsc.inc
 
 [PcdsFixedAtBuild.common]

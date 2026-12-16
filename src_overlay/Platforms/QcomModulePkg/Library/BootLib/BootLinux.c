@@ -124,11 +124,6 @@ STATIC VOID *mStockAblFdtBlob = NULL;
 STATIC UINT32 mStockAblFdtSize = 0;
 STATIC UINT32 mStockAblInitrdPropLen = 8;
 
-STATIC CONST CHAR8 *mPakalaRamoopsArgs =
-    " ramoops.mem_address=0xf3000000 ramoops.mem_size=0x100000"
-    " ramoops.console_size=0x40000 ramoops.record_size=0x20000"
-    " ramoops.pmsg_size=0x0 ramoops.ftrace_size=0x0 ramoops.dump_oops=1";
-
 STATIC BOOLEAN
 IsRangeInMappedArea (
   IN UINT64 Addr,
@@ -251,7 +246,7 @@ CaptureStockAblHandoff (
   }
   mStockAblProbed = TRUE;
 
-  GuidHob = GetFirstGuidHob (&gPakalaAblFdtHobGuid);
+  GuidHob = GetFirstGuidHob (&gPablAblFdtHobGuid);
   if (GuidHob == NULL || GET_GUID_HOB_DATA_SIZE (GuidHob) < sizeof (UINT64)) {
     DEBUG ((EFI_D_WARN, "StockABL: FDT HOB not found\n"));
     return;
@@ -1844,16 +1839,30 @@ AppendPvmFwConfig (BootInfo *Info, BootParamlist *BootParamlistPtr) {
 #endif
 
 STATIC VOID
-AddPakalaRamoopsReservedMemory (IN VOID *Fdt)
+AddPablRamoopsReservedMemory (IN VOID *Fdt)
 {
   INT32 Ret;
   INT32 ResvOff;
   INT32 NodeOff;
   INT32 SubOff;
   BOOLEAN Covered = FALSE;
+  EFI_PHYSICAL_ADDRESS RamoopsBase = 0;
+  UINT64 RamoopsTotalSize = 0;
+  UINT64 RamoopsEnd;
+  CHAR8 NodeName[48];
+  CHAR8 NodePath[64];
   UINT64 Reg[2];
 
   if (Fdt == NULL) {
+    return;
+  }
+
+  if (EFI_ERROR (GetPablRamoopsRegion (&RamoopsBase, &RamoopsTotalSize, NULL)) ||
+      (RamoopsBase == 0) || (RamoopsTotalSize == 0)) {
+    return;
+  }
+  RamoopsEnd = (UINT64)RamoopsBase + RamoopsTotalSize;
+  if (RamoopsEnd <= (UINT64)RamoopsBase) {
     return;
   }
 
@@ -1892,12 +1901,12 @@ AddPakalaRamoopsReservedMemory (IN VOID *Fdt)
       Size = fdt64_to_cpu (RawSize);
       End = Base + Size;
       if (Size > 0 && End > Base &&
-          Base < 0xF3200000ULL && End > 0xF3000000ULL) {
+          Base < RamoopsEnd && End > (UINT64)RamoopsBase) {
         CONST CHAR8 *SubName = fdt_get_name (Fdt, SubOff, NULL);
         DEBUG ((EFI_D_WARN,
                 "BootLinux: reserved-memory overlap existing=%a [0x%llx..0x%llx)\n",
                 SubName != NULL ? SubName : "<noname>", Base, End));
-        if (Base <= 0xF3000000ULL && End >= 0xF3200000ULL) {
+        if (Base <= (UINT64)RamoopsBase && End >= RamoopsEnd) {
           Covered = TRUE;
         }
       }
@@ -1908,25 +1917,28 @@ AddPakalaRamoopsReservedMemory (IN VOID *Fdt)
     goto PackOut;
   }
 
-  NodeOff = fdt_path_offset (Fdt, "/reserved-memory/pakala_ramoops@f3000000");
+  AsciiSPrint (NodeName, sizeof (NodeName), "pabl_ramoops@%llx", (UINT64)RamoopsBase);
+  AsciiSPrint (NodePath, sizeof (NodePath), "/reserved-memory/%a", NodeName);
+  NodeOff = fdt_path_offset (Fdt, NodePath);
   if (NodeOff < 0) {
-    NodeOff = fdt_add_subnode (Fdt, ResvOff, "pakala_ramoops@f3000000");
+    NodeOff = fdt_add_subnode (Fdt, ResvOff, NodeName);
     if (NodeOff < 0) {
-      DEBUG ((EFI_D_ERROR, "BootLinux: add pakala_ramoops failed: %d\n", NodeOff));
+      DEBUG ((EFI_D_ERROR, "BootLinux: add %a failed: %d\n", NodeName, NodeOff));
       goto PackOut;
     }
   }
 
-  Reg[0] = cpu_to_fdt64 (0x00000000F3000000ULL);
-  Reg[1] = cpu_to_fdt64 (0x0000000000200000ULL);
+  Reg[0] = cpu_to_fdt64 ((UINT64)RamoopsBase);
+  Reg[1] = cpu_to_fdt64 (RamoopsTotalSize);
   Ret = fdt_setprop (Fdt, NodeOff, "reg", Reg, sizeof (Reg));
   if (Ret == 0) {
     Ret = fdt_setprop (Fdt, NodeOff, "no-map", NULL, 0);
   }
   if (Ret != 0) {
-    DEBUG ((EFI_D_ERROR, "BootLinux: set pakala_ramoops props failed: %d\n", Ret));
+    DEBUG ((EFI_D_ERROR, "BootLinux: set %a props failed: %d\n", NodeName, Ret));
   } else {
-    DEBUG ((EFI_D_WARN, "BootLinux: reserved-memory pakala_ramoops@f3000000 (2 MiB) updated\n"));
+    DEBUG ((EFI_D_WARN, "BootLinux: reserved-memory %a (0x%llx B) updated\n",
+            NodeName, RamoopsTotalSize));
   }
 
 PackOut:
@@ -3400,7 +3412,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
     }
   }
 
-  AddPakalaRamoopsReservedMemory ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
+  AddPablRamoopsReservedMemory ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
   if (IsRecordEarlyKlogEnabled ()) {
     DisableStockQcomRamoopsNode ((VOID *)BootParamlistPtr->DeviceTreeLoadAddr);
   }
@@ -3992,8 +4004,13 @@ BootLinux (BootInfo *Info)
     }
     BootHdrCmdLine[BootHdrMaxLen] = '\0';
 
+    CHAR8 RamoopsArgs[192] = "";
+    BOOLEAN HasRamoopsArgs = (IsRecordEarlyKlogEnabled () &&
+                              !EFI_ERROR (FormatPablRamoopsCmdLine (RamoopsArgs,
+                                                                    sizeof (RamoopsArgs))));
+
     MergedMaxLen = StockLen + AsciiStrLen (BootHdrCmdLine) +
-                   AsciiStrLen (mPakalaRamoopsArgs) + 64U;
+                   AsciiStrLen (RamoopsArgs) + 64U;
     MergedCmdLine = AllocateZeroPool (MergedMaxLen);
     if (MergedCmdLine == NULL) {
       DEBUG ((EFI_D_ERROR, "BootLinux: Failed to allocate MergedCmdLine\n"));
@@ -4031,8 +4048,9 @@ BootLinux (BootInfo *Info)
     }
 
     if (IsRecordEarlyKlogEnabled ()) {
-      if (AsciiStrStr (MergedCmdLine, "ramoops.mem_address=") == NULL) {
-        AsciiStrCatS (MergedCmdLine, MergedMaxLen, mPakalaRamoopsArgs);
+      if (HasRamoopsArgs &&
+          (AsciiStrStr (MergedCmdLine, "ramoops.mem_address=") == NULL)) {
+        AsciiStrCatS (MergedCmdLine, MergedMaxLen, RamoopsArgs);
       }
     } else {
       DEBUG ((EFI_D_INFO,

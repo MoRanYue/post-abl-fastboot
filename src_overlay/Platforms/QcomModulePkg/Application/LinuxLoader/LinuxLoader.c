@@ -218,7 +218,7 @@ BootFromEsp (IN EFI_HANDLE ParentImageHandle)
 
   DEBUG ((EFI_D_WARN, "\f"));
   gST->ConOut->ClearScreen (gST->ConOut);
-  Print (L"Pakala UEFI: Connecting block & filesystem devices...\r\n");
+  Print (L"PABL-FB UEFI: Connecting block & filesystem devices...\r\n");
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL,
                                     &HandleCount, &Handles);
@@ -233,7 +233,7 @@ BootFromEsp (IN EFI_HANDLE ParentImageHandle)
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid,
                                     NULL, &HandleCount, &Handles);
   if (EFI_ERROR (Status) || Handles == NULL || HandleCount == 0) {
-    Print (L"Pakala UEFI: No SimpleFileSystem partitions found.\r\n");
+    Print (L"PABL-FB UEFI: No SimpleFileSystem partitions found.\r\n");
     Print (L"Returning to UEFI Boot Manager / Shell...\r\n");
     gBS->Stall (1500000);
     return EFI_NOT_FOUND;

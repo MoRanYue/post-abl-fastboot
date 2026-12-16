@@ -29,6 +29,8 @@
 #include "UsbDescriptors.h"
 #include "FastbootCmds.h"
 #include <Library/Board.h>
+#include <Library/PcdLib.h>
+#include <Library/PrintLib.h>
 
 #define FAST_BOOT_VENDOR 0x18D1
 #define FAST_BOOT_IDPRODUCT 0xD00D
@@ -298,8 +300,13 @@ BuildDefaultDescriptors (OUT USB_DEVICE_DESCRIPTOR **DevDesc,
   ZeroMem (Str_UUID, sizeof (Str_UUID));
   Status = BoardSerialNum (Str_UUID, sizeof (Str_UUID));
   if (Status != EFI_SUCCESS || Str_UUID[0] == '\0') {
+    CONST CHAR8 *Prod = (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct);
     DEBUG ((EFI_D_WARN, "BoardSerialNum unavailable (%r), using fallback serial\n", Status));
-    AsciiStrCpyS (Str_UUID, sizeof (Str_UUID), "tb522fastboot");
+    if ((Prod != NULL) && (Prod[0] != '\0')) {
+      AsciiSPrint (Str_UUID, sizeof (Str_UUID), "%a-fastboot", Prod);
+    } else {
+      AsciiStrCpyS (Str_UUID, sizeof (Str_UUID), "pabl-fastboot");
+    }
   }
 
   MaxSerialChars = (MAX_DESC_LEN - 4) / 2;

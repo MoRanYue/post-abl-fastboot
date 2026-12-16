@@ -85,6 +85,7 @@
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UpdateDeviceTree.h>
 #include <Library/BootLinux.h>
+#include <Library/OemPlatformLib.h>
 #include <Protocol/EFIChargerEx.h>
 #include <Protocol/EFIPmicRtc.h>
 #include <Protocol/EFIVerifiedBoot.h>
@@ -208,8 +209,7 @@ STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
 };
 
 STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
-    {{"\nPost-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\n"
-      "Volume up/down to browse menu, Power to select\n\n"},
+    {{""},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -244,21 +244,21 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      COMMON,
      0,
      NOACTION},
-    {{"Build Display ID - "},
+    {{""},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
      COMMON,
      0,
      NOACTION},
-    {{"GSerialno - "},
+    {{""},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
      COMMON,
      0,
      NOACTION},
-    {{"PSerialno - "},
+    {{""},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -300,7 +300,7 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      ALIGN_LEFT,
      0,
      NOACTION},
-    {{"RPMB/oemowninfo Region - "},
+    {{""},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -580,76 +580,21 @@ FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
   }
 }
 
-STATIC VOID
-FormatFastbootRegionInfo (OUT CHAR8 *Msg,
-                          IN UINTN MsgSize,
-                          OUT UINT32 *FgColor)
+STATIC UINT32
+MapOemUiColor (IN OEM_UI_COLOR Color)
 {
-  EFI_STATUS RpmbStatus;
-  EFI_STATUS CountryStatus;
-  CHAR8 RpmbStr[MAX_RSP_SIZE];
-  CHAR8 CountryStr[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
-  BOOLEAN IsRpmbPrc = FALSE;
-  BOOLEAN IsRpmbRow = FALSE;
-  BOOLEAN HasCountry = FALSE;
-  BOOLEAN IsCountryCnxx = FALSE;
-
-  ZeroMem (RpmbStr, sizeof (RpmbStr));
-  RpmbStatus = ReadOemRegionString (RpmbStr, sizeof (RpmbStr));
-  if (RpmbStatus == EFI_NOT_FOUND) {
-    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unset");
-  } else if (RpmbStatus == EFI_COMPROMISED_DATA) {
-    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "corrupt");
-  } else if (EFI_ERROR (RpmbStatus) || (RpmbStr[0] == '\0')) {
-    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unavailable");
-  } else {
-    IsRpmbPrc = (AsciiStriCmp (RpmbStr, "PRC") == 0);
-    IsRpmbRow = (AsciiStriCmp (RpmbStr, "ROW") == 0);
-  }
-
-  ZeroMem (CountryStr, sizeof (CountryStr));
-  CountryStatus = BoardReadLenovoCountryCode (CountryStr, sizeof (CountryStr));
-  if (!EFI_ERROR (CountryStatus) && (CountryStr[0] != '\0')) {
-    HasCountry = TRUE;
-    IsCountryCnxx = (AsciiStriCmp (CountryStr, "CNXX") == 0);
-  } else if (CountryStatus == EFI_NOT_FOUND) {
-    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unset");
-  } else if (CountryStatus == EFI_COMPROMISED_DATA) {
-    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "corrupt");
-  } else {
-    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unavailable");
-  }
-
-  if ((RpmbStatus == EFI_NOT_FOUND) ||
-      (RpmbStatus == EFI_COMPROMISED_DATA) ||
-      (CountryStatus == EFI_COMPROMISED_DATA)) {
-    AsciiSPrint (Msg, MsgSize,
-                 "RPMB/oemowninfo Region - %a/%a (abnormal)",
-                 RpmbStr, CountryStr);
-    *FgColor = BGR_RED;
-  } else if ((RpmbStatus == EFI_SUCCESS) && !IsRpmbPrc && !IsRpmbRow) {
-    AsciiSPrint (Msg, MsgSize,
-                 "RPMB/oemowninfo Region - %a/%a (invalid)",
-                 RpmbStr, CountryStr);
-    *FgColor = BGR_RED;
-  } else if ((IsRpmbPrc && IsCountryCnxx) ||
-             (IsRpmbRow && HasCountry && !IsCountryCnxx)) {
-    AsciiSPrint (Msg, MsgSize,
-                 "RPMB/oemowninfo Region - %a/%a",
-                 RpmbStr, CountryStr);
-    *FgColor = BGR_WHITE;
-  } else if ((IsRpmbPrc && !IsCountryCnxx) ||
-             (IsRpmbRow && IsCountryCnxx) ||
-             (IsRpmbRow && !HasCountry)) {
-    AsciiSPrint (Msg, MsgSize,
-                 "RPMB/oemowninfo Region - %a/%a (mismatch)",
-                 RpmbStr, CountryStr);
-    *FgColor = BGR_RED;
-  } else {
-    AsciiSPrint (Msg, MsgSize,
-                 "RPMB/oemowninfo Region - %a/%a",
-                 RpmbStr, CountryStr);
-    *FgColor = BGR_YELLOW;
+  switch (Color) {
+  case OEM_UI_COLOR_YELLOW:
+    return BGR_YELLOW;
+  case OEM_UI_COLOR_RED:
+    return BGR_RED;
+  case OEM_UI_COLOR_GREEN:
+    return BGR_GREEN;
+  case OEM_UI_COLOR_CYAN:
+    return BGR_CYAN;
+  case OEM_UI_COLOR_WHITE:
+  default:
+    return BGR_WHITE;
   }
 }
 
@@ -760,7 +705,6 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   UINT32 i = 0;
   CHAR8 StrTemp[MAX_RSP_SIZE] = "";
   CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
-  CHAR8 StrBuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1] = "";
   CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
   CHAR8 RegionMsg[MAX_MSG_SIZE] = "";
   CHAR8 SuperMsg[MAX_MSG_SIZE] = "";
@@ -788,6 +732,18 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   for (i = 0; i < ARRAY_SIZE (mFastbootCommonMsgInfo); i++) {
     switch (i) {
     case 0:
+      {
+        CONST CHAR8 *BannerModel = (CONST CHAR8 *)FixedPcdGetPtr (PcdSmbiosSystemModel);
+        if ((BannerModel == NULL) || (BannerModel[0] == '\0')) {
+          BannerModel = (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct);
+        }
+        AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
+                     sizeof (mFastbootCommonMsgInfo[i].Msg),
+                     "\nPost-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\n"
+                     "Volume up/down to browse menu, Power to select\n\n",
+                     BannerModel);
+      }
+      break;
     case 1:
       break;
     case 2:
@@ -824,32 +780,27 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
       }
       break;
     case 5:
-      ZeroMem (StrBuildDisplayId, sizeof (StrBuildDisplayId));
-      if (EFI_ERROR (BoardReadLenovoBuildDisplayId (StrBuildDisplayId,
-                                                    sizeof (StrBuildDisplayId))) ||
-          (StrBuildDisplayId[0] == '\0')) {
-        AsciiStrCpyS (StrBuildDisplayId, sizeof (StrBuildDisplayId), "N/A");
+      if (!OemPlatformFormatBuildDisplayIdLine (GetOemBootOps (),
+                                                mFastbootCommonMsgInfo[i].Msg,
+                                                sizeof (mFastbootCommonMsgInfo[i].Msg))) {
+        mFastbootCommonMsgInfo[i].Location = 0;
+        continue;
       }
-      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Build Display ID - %a", StrBuildDisplayId);
       break;
     case 6:
       ZeroMem (StrTemp, sizeof (StrTemp));
       BoardSerialNum (StrTemp, MAX_RSP_SIZE);
-      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "GSerialno - %a", StrTemp);
+      OemPlatformFormatSerialLine (StrTemp,
+                                   mFastbootCommonMsgInfo[i].Msg,
+                                   sizeof (mFastbootCommonMsgInfo[i].Msg));
       break;
     case 7:
-      ZeroMem (StrTemp, sizeof (StrTemp));
-      if (EFI_ERROR (BoardReadLenovoPsn (StrTemp, sizeof (StrTemp))) ||
-          (StrTemp[0] == '\0')) {
-        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "N/A");
+      if (!OemPlatformFormatSecondarySerialLine (GetOemBootOps (),
+                                                 mFastbootCommonMsgInfo[i].Msg,
+                                                 sizeof (mFastbootCommonMsgInfo[i].Msg))) {
+        mFastbootCommonMsgInfo[i].Location = 0;
+        continue;
       }
-      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "PSerialno - %a", StrTemp);
       break;
     case 8:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
@@ -892,13 +843,23 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
       mTrailingBootRefreshInitialized = TRUE;
       break;
     case FASTBOOT_REGION_INFO_INDEX:
-      FormatFastbootRegionInfo (RegionMsg, sizeof (RegionMsg),
-                                &mFastbootCommonMsgInfo[i].FgColor);
-      AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
-                    sizeof (mFastbootCommonMsgInfo[i].Msg), RegionMsg);
-      AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RegionMsg);
-      mLastRegionFgColor = mFastbootCommonMsgInfo[i].FgColor;
-      mRegionRefreshInitialized = TRUE;
+      {
+        OEM_UI_COLOR OemColor = OEM_UI_COLOR_WHITE;
+        if (!OemPlatformFormatRegionLine (GetOemBootOps (),
+                                          RegionMsg,
+                                          sizeof (RegionMsg),
+                                          &OemColor)) {
+          mFastbootCommonMsgInfo[i].Location = 0;
+          mRegionRefreshInitialized = FALSE;
+          continue;
+        }
+        mFastbootCommonMsgInfo[i].FgColor = MapOemUiColor (OemColor);
+        AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
+                      sizeof (mFastbootCommonMsgInfo[i].Msg), RegionMsg);
+        AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RegionMsg);
+        mLastRegionFgColor = mFastbootCommonMsgInfo[i].FgColor;
+        mRegionRefreshInitialized = TRUE;
+      }
       break;
     case FASTBOOT_SUPER_INFO_INDEX:
       FormatFastbootSuperInfo (SuperMsg, sizeof (SuperMsg),
@@ -1085,6 +1046,7 @@ VOID RefreshFastbootRegionInfo (VOID)
   EFI_STATUS Status;
   UINT32 Height = 0;
   UINT32 FgColor = BGR_WHITE;
+  OEM_UI_COLOR OemColor = OEM_UI_COLOR_WHITE;
   CHAR8 RawMsg[MAX_MSG_SIZE] = "";
 
   if (!IsEnableDisplayMenuFlagSupported () ||
@@ -1094,7 +1056,13 @@ VOID RefreshFastbootRegionInfo (VOID)
     return;
   }
 
-  FormatFastbootRegionInfo (RawMsg, sizeof (RawMsg), &FgColor);
+  if (!OemPlatformFormatRegionLine (GetOemBootOps (),
+                                    RawMsg,
+                                    sizeof (RawMsg),
+                                    &OemColor)) {
+    return;
+  }
+  FgColor = MapOemUiColor (OemColor);
   if ((AsciiStrCmp (RawMsg, mLastRegionRawMsg) != 0) ||
       (FgColor != mLastRegionFgColor)) {
     AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Msg,

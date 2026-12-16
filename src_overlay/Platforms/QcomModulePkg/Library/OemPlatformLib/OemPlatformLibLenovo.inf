@@ -1,0 +1,32 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = OemPlatformLibLenovo
+  FILE_GUID                      = 7b2c0d3f-5094-4e32-ab86-2f4d9c5e3122
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = OemPlatformLib
+
+[Sources]
+  OemPlatformLibLenovo.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  QcomModulePkg/QcomModulePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  PcdLib
+  PrintLib
+  UefiBootServicesTableLib
+
+[Protocols]
+  gEfiChipInfoProtocolGuid
+
+[FixedPcd]
+  gQcomTokenSpaceGuid.PcdOemLenovoHasOemOwnInfo
+  gQcomTokenSpaceGuid.PcdOemLenovoHasRpmbRegion
+  gQcomTokenSpaceGuid.PcdOemLenovoHasBoardIdDxe
+  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn

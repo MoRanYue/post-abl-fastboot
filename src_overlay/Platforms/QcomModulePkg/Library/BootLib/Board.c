@@ -66,6 +66,7 @@
 #include "AutoGen.h"
 #include <Board.h>
 #include <Library/BootImage.h>
+#include <Library/PartitionTableUpdate.h>
 #include <Library/UpdateCmdLine.h>
 #include <Library/UpdateDeviceTree.h>
 #include <Protocol/EFICardInfo.h>
@@ -743,16 +744,19 @@ GetMemCardInfo (VOID **MemCardInfo)
 }
 
 EFI_STATUS
-BoardReadLenovoOemOwnInfoRaw (UINT32 Offset,
-                              UINT32 FieldLen,
-                              VOID *OutBuf)
+BoardReadPartitionRaw (
+  IN  CONST CHAR16 *PartitionLabel,
+  IN  UINT32        Offset,
+  IN  UINT32        FieldLen,
+  OUT VOID         *OutBuf
+  )
 {
   EFI_STATUS Status;
   EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
   PartiSelectFilter PartiSelectFilter;
   HandleInfo HandleInfoList[1];
   UINT32 MaxHandles = ARRAY_SIZE (HandleInfoList);
-  CHAR16 OemOwnInfoLabel[] = LENOVO_OEMOWNINFO_PARTITION_LABEL;
+  CHAR16 LabelBuf[MAX_GPT_NAME_SIZE];
   UINT32 BlockSize;
   UINT64 RequiredBytes;
   EFI_LBA StartLba;
@@ -760,12 +764,17 @@ BoardReadLenovoOemOwnInfoRaw (UINT32 Offset,
   UINTN AlignedSize;
   UINT8 *Buf = NULL;
 
-  if ((OutBuf == NULL) || (FieldLen == 0)) {
+  if ((PartitionLabel == NULL) || (PartitionLabel[0] == L'\0') ||
+      (OutBuf == NULL) || (FieldLen == 0)) {
     return EFI_INVALID_PARAMETER;
   }
 
+  ZeroMem (LabelBuf, sizeof (LabelBuf));
+  StrnCpyS (LabelBuf, ARRAY_SIZE (LabelBuf), PartitionLabel,
+            ARRAY_SIZE (LabelBuf) - 1);
+
   ZeroMem (&PartiSelectFilter, sizeof (PartiSelectFilter));
-  PartiSelectFilter.PartitionLabel = OemOwnInfoLabel;
+  PartiSelectFilter.PartitionLabel = LabelBuf;
 
   Status = GetBlkIOHandles (BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
                             BLK_IO_SEL_PARTITIONED_GPT |
@@ -808,431 +817,25 @@ BoardReadLenovoOemOwnInfoRaw (UINT32 Offset,
   return EFI_SUCCESS;
 }
 
-STATIC EFI_STATUS
-ReadLenovoOemOwnInfoField (UINT32 Offset,
-                           UINT32 FieldLen,
-                           CHAR8 *OutBuf,
-                           UINT32 OutBufLen)
+EFI_STATUS
+BoardGetRootCardSerial (
+  OUT UINT8  *OutSerial,
+  IN  UINT32  MaxLen,
+  OUT UINT32 *OutLen
+  )
 {
   EFI_STATUS Status;
-  UINT8 *RawBuf = NULL;
-  UINT32 CopyLen;
-  UINT32 OutLen = 0;
-  UINT32 i;
-
-  if ((OutBuf == NULL) || (OutBufLen == 0) || (FieldLen == 0)) {
-    return EFI_INVALID_PARAMETER;
-  }
-
-  OutBuf[0] = '\0';
-  if (OutBufLen < 2) {
-    return EFI_BUFFER_TOO_SMALL;
-  }
-
-  RawBuf = AllocateZeroPool (FieldLen);
-  if (RawBuf == NULL) {
-    return EFI_OUT_OF_RESOURCES;
-  }
-
-  Status = BoardReadLenovoOemOwnInfoRaw (Offset, FieldLen, RawBuf);
-  if (EFI_ERROR (Status)) {
-    FreePool (RawBuf);
-    return Status;
-  }
-
-  {
-    BOOLEAN AllZero = TRUE;
-    BOOLEAN AllFf = TRUE;
-    BOOLEAN AllBlank = TRUE;
-
-    for (i = 0; i < FieldLen; i++) {
-      UINT8 Byte = RawBuf[i];
-      if (Byte != 0x00) {
-        AllZero = FALSE;
-      }
-      if (Byte != 0xFF) {
-        AllFf = FALSE;
-      }
-      if ((Byte != 0x00) && (Byte != 0xFF) &&
-          (Byte != ' ') && (Byte != '\r') && (Byte != '\n')) {
-        AllBlank = FALSE;
-      }
-    }
-
-    if (AllZero || AllFf) {
-      FreePool (RawBuf);
-      return EFI_NOT_FOUND;
-    }
-
-    CopyLen = MIN (FieldLen, OutBufLen - 1);
-    for (i = 0; i < CopyLen; i++) {
-      UINT8 Byte = RawBuf[i];
-      if ((Byte == '\0') || (Byte == 0xFF)) {
-        break;
-      }
-      OutBuf[OutLen++] = (CHAR8)Byte;
-    }
-    OutBuf[OutLen] = '\0';
-
-    while ((OutLen > 0) &&
-           ((OutBuf[OutLen - 1] == ' ') ||
-            (OutBuf[OutLen - 1] == '\r') ||
-            (OutBuf[OutLen - 1] == '\n'))) {
-      OutBuf[--OutLen] = '\0';
-    }
-
-    if (OutLen == 0) {
-      FreePool (RawBuf);
-      return AllBlank ? EFI_NOT_FOUND : EFI_COMPROMISED_DATA;
-    }
-  }
-
-  for (i = 0; i < OutLen; i++) {
-    UINT8 Byte = (UINT8)OutBuf[i];
-    if ((Byte < 0x20) || (Byte > 0x7E)) {
-      OutBuf[0] = '\0';
-      FreePool (RawBuf);
-      return EFI_COMPROMISED_DATA;
-    }
-  }
-
-  FreePool (RawBuf);
-  return EFI_SUCCESS;
-}
-
-EFI_STATUS
-BoardReadLenovoGsn (CHAR8 *StrGsn, UINT32 Len)
-{
-  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_GSN_OFFSET,
-                                    LENOVO_OEMOWNINFO_GSN_LEN,
-                                    StrGsn,
-                                    Len);
-}
-
-EFI_STATUS
-BoardReadLenovoPsn (CHAR8 *StrPsn, UINT32 Len)
-{
-  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_PSN_OFFSET,
-                                    LENOVO_OEMOWNINFO_PSN_LEN,
-                                    StrPsn,
-                                    Len);
-}
-
-EFI_STATUS
-BoardReadLenovoBuildDisplayId (CHAR8 *StrBuildDisplayId, UINT32 Len)
-{
-  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_OFFSET,
-                                    LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN,
-                                    StrBuildDisplayId,
-                                    Len);
-}
-
-EFI_STATUS
-BoardReadLenovoModelName (CHAR8 *StrModelName, UINT32 Len)
-{
-  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_MODELNAME_OFFSET,
-                                    LENOVO_OEMOWNINFO_MODELNAME_LEN,
-                                    StrModelName,
-                                    Len);
-}
-
-EFI_STATUS
-BoardReadLenovoCountryCode (CHAR8 *StrCountryCode, UINT32 Len)
-{
-  return ReadLenovoOemOwnInfoField (LENOVO_OEMOWNINFO_COUNTRYCODE_OFFSET,
-                                    LENOVO_OEMOWNINFO_COUNTRYCODE_LEN,
-                                    StrCountryCode,
-                                    Len);
-}
-
-EFI_STATUS
-BoardReadLenovoWifiMac (CHAR8 *StrWifiMac, UINT32 Len)
-{
-  EFI_STATUS Status;
-  UINT8 Raw[LENOVO_OEMOWNINFO_MAC_RAW_LEN];
-
-  if ((StrWifiMac == NULL) || (Len == 0)) {
-    return EFI_INVALID_PARAMETER;
-  }
-
-  StrWifiMac[0] = '\0';
-  if (Len < LENOVO_OEMOWNINFO_MAC_STR_LEN) {
-    return EFI_BUFFER_TOO_SMALL;
-  }
-
-  Status = BoardReadLenovoOemOwnInfoRaw (LENOVO_OEMOWNINFO_WIFIMAC_OFFSET,
-                                         sizeof (Raw),
-                                         Raw);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  AsciiSPrint (StrWifiMac, Len, "%02x:%02x:%02x:%02x:%02x:%02x",
-               Raw[0], Raw[1], Raw[2], Raw[3], Raw[4], Raw[5]);
-  return EFI_SUCCESS;
-}
-
-EFI_STATUS
-BoardReadLenovoBtMac (CHAR8 *StrBtMac, UINT32 Len)
-{
-  EFI_STATUS Status;
-  UINT8 Raw[LENOVO_OEMOWNINFO_MAC_RAW_LEN];
-
-  if ((StrBtMac == NULL) || (Len == 0)) {
-    return EFI_INVALID_PARAMETER;
-  }
-
-  StrBtMac[0] = '\0';
-  if (Len < LENOVO_OEMOWNINFO_MAC_STR_LEN) {
-    return EFI_BUFFER_TOO_SMALL;
-  }
-
-  Status = BoardReadLenovoOemOwnInfoRaw (LENOVO_OEMOWNINFO_BTMAC_OFFSET,
-                                         sizeof (Raw),
-                                         Raw);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  AsciiSPrint (StrBtMac, Len, "%02x:%02x:%02x:%02x:%02x:%02x",
-               Raw[5], Raw[4], Raw[3], Raw[2], Raw[1], Raw[0]);
-  return EFI_SUCCESS;
-}
-
-STATIC EFI_GUID mQcomBoardIdProtocolGuid = {
-    0xb1289d2a, 0x80f5, 0x4034, {0x88, 0xf0, 0x57, 0x6d, 0x1f, 0x7d, 0xd2, 0xb2}
-};
-
-typedef EFI_STATUS (EFIAPI *EFI_QCOM_BOARDID_GET_STRING) (OUT CHAR8 *Buf);
-
-typedef struct {
-  UINT64 Revision;
-  EFI_QCOM_BOARDID_GET_STRING GetProjectStage;
-  EFI_QCOM_BOARDID_GET_STRING GetProjectHwID;
-  EFI_QCOM_BOARDID_GET_STRING GetProjectConfig;
-} EFI_QCOM_BOARDID_PROTOCOL;
-
-EFI_STATUS
-BoardReadLenovoHwBoardId (CHAR8 *StrHwBoardId, UINT32 Len)
-{
-  EFI_STATUS Status;
-  EFI_QCOM_BOARDID_PROTOCOL *BoardIdProtocol = NULL;
-  CHAR8 TmpBuf[64];
-  UINT32 OutLen;
-  UINT32 i;
-
-  if ((StrHwBoardId == NULL) || (Len == 0)) {
-    return EFI_INVALID_PARAMETER;
-  }
-  StrHwBoardId[0] = '\0';
-  if (Len < 2) {
-    return EFI_BUFFER_TOO_SMALL;
-  }
-
-  Status = gBS->LocateProtocol (&mQcomBoardIdProtocolGuid, NULL,
-                                (VOID **)&BoardIdProtocol);
-  if (EFI_ERROR (Status) || (BoardIdProtocol == NULL) ||
-      (BoardIdProtocol->GetProjectHwID == NULL)) {
-    return EFI_NOT_FOUND;
-  }
-
-  ZeroMem (TmpBuf, sizeof (TmpBuf));
-  Status = BoardIdProtocol->GetProjectHwID (TmpBuf);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  TmpBuf[sizeof (TmpBuf) - 1] = '\0';
-  OutLen = (UINT32)AsciiStrLen (TmpBuf);
-  while ((OutLen > 0) &&
-         ((TmpBuf[OutLen - 1] == ' ') ||
-          (TmpBuf[OutLen - 1] == '\r') ||
-          (TmpBuf[OutLen - 1] == '\n'))) {
-    TmpBuf[--OutLen] = '\0';
-  }
-
-  if (OutLen == 0) {
-    return EFI_NOT_FOUND;
-  }
-
-  for (i = 0; i < OutLen; i++) {
-    UINT8 Byte = (UINT8)TmpBuf[i];
-    if ((Byte < 0x20) || (Byte > 0x7E)) {
-      return EFI_NOT_FOUND;
-    }
-  }
-
-  AsciiStrnCpyS (StrHwBoardId, Len, TmpBuf, Len - 1);
-  return EFI_SUCCESS;
-}
-
-#define SHA256_ROTR(x, n) (((x) >> (n)) | ((x) << (32U - (n))))
-
-STATIC VOID
-Sha256Transform (UINT32 State[8], CONST UINT8 Block[64])
-{
-  STATIC CONST UINT32 K[64] = {
-      0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
-      0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
-      0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
-      0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
-      0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU,
-      0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
-      0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
-      0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
-      0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
-      0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
-      0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U,
-      0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
-      0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U,
-      0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
-      0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
-      0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U
-  };
-  UINT32 W[64];
-  UINT32 a, b, c, d, e, f, g, h;
-  UINT32 i;
-
-  for (i = 0; i < 16; i++) {
-    W[i] = ((UINT32)Block[i * 4] << 24) |
-           ((UINT32)Block[i * 4 + 1] << 16) |
-           ((UINT32)Block[i * 4 + 2] << 8) |
-           ((UINT32)Block[i * 4 + 3]);
-  }
-  for (i = 16; i < 64; i++) {
-    UINT32 s0 = SHA256_ROTR (W[i - 15], 7) ^ SHA256_ROTR (W[i - 15], 18) ^ (W[i - 15] >> 3);
-    UINT32 s1 = SHA256_ROTR (W[i - 2], 17) ^ SHA256_ROTR (W[i - 2], 19) ^ (W[i - 2] >> 10);
-    W[i] = W[i - 16] + s0 + W[i - 7] + s1;
-  }
-
-  a = State[0];
-  b = State[1];
-  c = State[2];
-  d = State[3];
-  e = State[4];
-  f = State[5];
-  g = State[6];
-  h = State[7];
-
-  for (i = 0; i < 64; i++) {
-    UINT32 S1 = SHA256_ROTR (e, 6) ^ SHA256_ROTR (e, 11) ^ SHA256_ROTR (e, 25);
-    UINT32 ch = (e & f) ^ ((~e) & g);
-    UINT32 temp1 = h + S1 + ch + K[i] + W[i];
-    UINT32 S0 = SHA256_ROTR (a, 2) ^ SHA256_ROTR (a, 13) ^ SHA256_ROTR (a, 22);
-    UINT32 maj = (a & b) ^ (a & c) ^ (b & c);
-    UINT32 temp2 = S0 + maj;
-
-    h = g;
-    g = f;
-    f = e;
-    e = d + temp1;
-    d = c;
-    c = b;
-    b = a;
-    a = temp1 + temp2;
-  }
-
-  State[0] += a;
-  State[1] += b;
-  State[2] += c;
-  State[3] += d;
-  State[4] += e;
-  State[5] += f;
-  State[6] += g;
-  State[7] += h;
-}
-
-STATIC VOID
-Sha256Compute (IN CONST UINT8 *Data, IN UINTN Len, OUT UINT8 Digest[32])
-{
-  UINT32 State[8] = {
-      0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
-      0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
-  };
-  UINT8 Block[64];
-  UINTN Offset = 0;
-  UINTN Rem;
-  UINT64 BitLen = (UINT64)Len * 8ULL;
-  UINT32 i;
-
-  while (Len - Offset >= 64) {
-    Sha256Transform (State, Data + Offset);
-    Offset += 64;
-  }
-
-  Rem = Len - Offset;
-  ZeroMem (Block, sizeof (Block));
-  if (Rem > 0) {
-    CopyMem (Block, Data + Offset, Rem);
-  }
-  Block[Rem] = 0x80;
-
-  if (Rem >= 56) {
-    Sha256Transform (State, Block);
-    ZeroMem (Block, sizeof (Block));
-  }
-
-  for (i = 0; i < 8; i++) {
-    Block[56 + i] = (UINT8)((BitLen >> ((7 - i) * 8)) & 0xFF);
-  }
-  Sha256Transform (State, Block);
-
-  for (i = 0; i < 8; i++) {
-    Digest[i * 4]     = (UINT8)((State[i] >> 24) & 0xFF);
-    Digest[i * 4 + 1] = (UINT8)((State[i] >> 16) & 0xFF);
-    Digest[i * 4 + 2] = (UINT8)((State[i] >> 8) & 0xFF);
-    Digest[i * 4 + 3] = (UINT8)(State[i] & 0xFF);
-  }
-}
-
-EFI_STATUS
-BoardReadLenovoUnlockSn (CHAR8 *StrUnlockSn1,
-                         UINT32 Sn1Len,
-                         CHAR8 *StrUnlockSn2,
-                         UINT32 Sn2Len)
-{
-  STATIC CONST CHAR8 HexUpper[] = "0123456789ABCDEF";
-  EFI_STATUS Status;
-  EFI_CHIPINFO_PROTOCOL *pChipInfoProtocol = NULL;
-  EFIChipInfoSerialNumType ChipSerial = 0;
   MEM_CARD_INFO CardInfoData;
   EFI_MEM_CARDINFO_PROTOCOL *CardInfo = NULL;
   HandleInfo HandleInfoList[HANDLE_MAX_INFO_LIST];
   UINT32 MaxHandles = ARRAY_SIZE (HandleInfoList);
   MemCardType Type;
-  CHAR8 BoardSn[256];
-  UINT32 PrefixLen;
   UINT32 CopyLen;
-  UINT32 TotalLen;
-  UINT8 Digest[32];
-  UINT32 i;
 
-  if ((StrUnlockSn1 == NULL) || (StrUnlockSn2 == NULL) ||
-      (Sn1Len == 0) || (Sn2Len == 0)) {
+  if ((OutSerial == NULL) || (OutLen == NULL)) {
     return EFI_INVALID_PARAMETER;
   }
-  StrUnlockSn1[0] = '\0';
-  StrUnlockSn2[0] = '\0';
-  if ((Sn1Len <= LENOVO_BL_UNLOCK_SN_HALF_LEN) ||
-      (Sn2Len <= LENOVO_BL_UNLOCK_SN_HALF_LEN)) {
-    return EFI_BUFFER_TOO_SMALL;
-  }
-
-  Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL,
-                                (VOID **)&pChipInfoProtocol);
-  if (EFI_ERROR (Status) || (pChipInfoProtocol == NULL) ||
-      (pChipInfoProtocol->GetSerialNumber == NULL)) {
-    return EFI_ERROR (Status) ? Status : EFI_NOT_FOUND;
-  }
-
-  Status = pChipInfoProtocol->GetSerialNumber (pChipInfoProtocol, &ChipSerial);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  ZeroMem (BoardSn, sizeof (BoardSn));
-  AsciiSPrint (BoardSn, sizeof (BoardSn), "%x-", ChipSerial);
-  PrefixLen = (UINT32)AsciiStrLen (BoardSn);
+  *OutLen = 0;
 
   Type = CheckRootDeviceType ();
   if (Type == UNKNOWN) {
@@ -1258,25 +861,24 @@ BoardReadLenovoUnlockSn (CHAR8 *StrUnlockSn1,
     return Status;
   }
 
-  CopyLen = MIN ((UINT32)(sizeof (BoardSn) - 1U) - PrefixLen,
-                 CardInfoData.serial_num_len);
+  CopyLen = MIN (MaxLen, CardInfoData.serial_num_len);
   if (CopyLen > 0) {
-    CopyMem (BoardSn + PrefixLen, CardInfoData.product_serial_num, CopyLen);
+    CopyMem (OutSerial, CardInfoData.product_serial_num, CopyLen);
   }
-  TotalLen = PrefixLen + CopyLen;
-
-  Sha256Compute ((CONST UINT8 *)BoardSn, TotalLen, Digest);
-
-  for (i = 0; i < 16; i++) {
-    StrUnlockSn1[i * 2]     = HexUpper[(Digest[i] >> 4) & 0x0F];
-    StrUnlockSn1[i * 2 + 1] = HexUpper[Digest[i] & 0x0F];
-    StrUnlockSn2[i * 2]     = HexUpper[(Digest[i + 16] >> 4) & 0x0F];
-    StrUnlockSn2[i * 2 + 1] = HexUpper[Digest[i + 16] & 0x0F];
-  }
-  StrUnlockSn1[LENOVO_BL_UNLOCK_SN_HALF_LEN] = '\0';
-  StrUnlockSn2[LENOVO_BL_UNLOCK_SN_HALF_LEN] = '\0';
-
+  *OutLen = CopyLen;
   return EFI_SUCCESS;
+}
+
+STATIC CONST OEM_BOOT_OPS mOemBootOps = {
+    BoardReadPartitionRaw,
+    ReadDeviceInfoOemPayload,
+    BoardGetRootCardSerial,
+};
+
+CONST OEM_BOOT_OPS *
+GetOemBootOps (VOID)
+{
+  return &mOemBootOps;
 }
 
 EFI_STATUS
@@ -1293,7 +895,7 @@ BoardSerialNum (CHAR8 *StrSerialNum, UINT32 Len)
     return EFI_INVALID_PARAMETER;
   }
 
-  Status = BoardReadLenovoGsn (StrSerialNum, Len);
+  Status = OemPlatformGetSerialNum (GetOemBootOps (), StrSerialNum, Len);
   if ((Status == EFI_SUCCESS) && (StrSerialNum[0] != '\0')) {
     return EFI_SUCCESS;
   }

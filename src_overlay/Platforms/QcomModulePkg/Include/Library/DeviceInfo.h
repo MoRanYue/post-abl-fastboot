@@ -80,13 +80,7 @@
 #define MAX_AUDIO_FW_LENGTH 16
 #define DICE_HIDDEN_SIZE 32
 
-#define LENOVO_REGION_MAGIC1    "deadbeef"
-#define LENOVO_REGION_MAGIC2    "beefdead"
-#define LENOVO_REGION_MAGIC_LEN 8
-#define LENOVO_REGION_STR_LEN   16
-#define LENOVO_REGION_RSVD_LEN  40
-#define LENOVO_REGION_MAX_VER   2
-#define LENOVO_REGION_VERSION   1
+#define DEVINFO_OEM_PAYLOAD_SIZE 76
 
 #ifdef HIBERNATION_SWAP_PARTITION_NAME
 #define SWAP_PARTITION_NAME     HIBERNATION_SWAP_PARTITION_NAME
@@ -114,14 +108,6 @@ typedef struct {
   UINT8   value[MAX_VALUE_SIZE];
 } persistent_value_type;
 
-typedef struct {
-  CHAR8  Magic1[LENOVO_REGION_MAGIC_LEN];
-  UINT32 Version;
-  CHAR8  Region[LENOVO_REGION_STR_LEN];
-  CHAR8  Magic2[LENOVO_REGION_MAGIC_LEN];
-  UINT8  Reserved[LENOVO_REGION_RSVD_LEN];
-} OemRegionInfo;
-
 typedef struct device_info {
   CHAR8 magic[DEVICE_MAGIC_SIZE];
 #ifdef AUTO_VIRT_ABL
@@ -143,13 +129,12 @@ typedef struct device_info {
   UINT8 FdrFlag;
   UINT32 FrsSecLen; /*Holds length of FRS secret*/
   UINT8 FrsSec[DICE_HIDDEN_SIZE]; /*Holds plain secret*/
-  OemRegionInfo OemRegion;
+  UINT8 OemPayload[DEVINFO_OEM_PAYLOAD_SIZE];
 } DeviceInfo;
 
 #ifndef AUTO_VIRT_ABL
-STATIC_ASSERT (sizeof (OemRegionInfo) == 76, "OemRegionInfo size mismatch");
 STATIC_ASSERT (OFFSET_OF (DeviceInfo, rollback_index) == 2200, "rollback_index offset mismatch");
-STATIC_ASSERT (OFFSET_OF (DeviceInfo, OemRegion) == 3272, "OemRegion offset mismatch");
+STATIC_ASSERT (OFFSET_OF (DeviceInfo, OemPayload) == 3272, "OemPayload offset mismatch");
 STATIC_ASSERT (sizeof (DeviceInfo) == 3352, "DeviceInfo size mismatch");
 #endif
 
@@ -176,8 +161,8 @@ EFI_STATUS SetDeviceUnlockValue (UINT32 Type, BOOLEAN State);
 EFI_STATUS DeviceInfoInit (VOID);
 DEVICE_INFO_SOURCE GetDeviceInfoSource (VOID);
 CONST CHAR8 *GetDeviceInfoSourceString (VOID);
-EFI_STATUS ReadOemRegionString (OUT CHAR8 *RegionBuf, IN UINT32 RegionBufLen);
-EFI_STATUS WriteOemRegion (IN CONST CHAR8 *Region);
+EFI_STATUS ReadDeviceInfoOemPayload (OUT VOID *OutBuf, IN UINT32 BufLen);
+EFI_STATUS WriteDeviceInfoOemPayload (IN CONST VOID *InBuf, IN UINT32 BufLen);
 EFI_STATUS ClearAllRollbackIndices (VOID);
 EFI_STATUS ReadRollbackIndex (UINT32 Loc, UINT64 *RollbackIndex);
 EFI_STATUS WriteRollbackIndex (UINT32 Loc, UINT64 RollbackIndex);

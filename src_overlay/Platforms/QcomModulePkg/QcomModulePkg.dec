@@ -195,3 +195,8 @@
   gQcomTokenSpaceGuid.EnableDdrRegion|TRUE|BOOLEAN|0x0001500D
   gQcomTokenSpaceGuid.EnableUpdateRankChannel|FALSE|BOOLEAN|0x0001500E
   gQcomTokenSpaceGuid.EnableForceBootAlternateSlot|TRUE|BOOLEAN|0x0001500F
+  gQcomTokenSpaceGuid.PcdOemLenovoHasOemOwnInfo|FALSE|BOOLEAN|0x00015010
+  gQcomTokenSpaceGuid.PcdOemLenovoHasRpmbRegion|FALSE|BOOLEAN|0x00015011
+  gQcomTokenSpaceGuid.PcdOemLenovoHasBoardIdDxe|FALSE|BOOLEAN|0x00015012
+  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn|FALSE|BOOLEAN|0x00015013
+  gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei|FALSE|BOOLEAN|0x00015014

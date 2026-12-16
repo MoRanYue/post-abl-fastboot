@@ -1471,7 +1471,7 @@ FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL)
 
   HeaderLen = AsciiSPrint (
       HeaderBuf, sizeof (HeaderBuf),
-      "=== Pakala MU_RING_LOG (slot=%u, stage=%a, total=%u, bytes=%u, wrapped=%u) ===\n",
+      "=== PABL-FB MU_RING_LOG (slot=%u, stage=%a, total=%u, bytes=%u, wrapped=%u) ===\n",
       Slot,
       (StageTag != NULL) ? StageTag : "unknown",
       TotalWritten,
@@ -1661,7 +1661,7 @@ FlushPrevLogsToLogFs (VOID)
       ReconstructMuRingLog (PrevRing, PayloadBuf, &PayloadLen, &PrevTotal, &PrevWrapped);
       HeaderLen = AsciiSPrint (
           HeaderBuf, sizeof (HeaderBuf),
-          "=== Pakala PREV MU_RING_LOG (total=%u, bytes=%u, wrapped=%u) ===\n",
+          "=== PABL-FB PREV MU_RING_LOG (total=%u, bytes=%u, wrapped=%u) ===\n",
           PrevTotal, (UINT32)PayloadLen, PrevWrapped ? 1U : 0U);
       if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
         HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
@@ -1701,7 +1701,7 @@ FlushPrevLogsToLogFs (VOID)
                                   PayloadBuf, &PayloadLen);
         HeaderLen = AsciiSPrint (
             HeaderBuf, sizeof (HeaderBuf),
-            "=== Pakala KERNEL RAMOOPS CONSOLE (slot=%u, bytes=%u, start=%u) ===\n",
+            "=== PABL-FB KERNEL RAMOOPS CONSOLE (slot=%u, bytes=%u, start=%u) ===\n",
             KSlot, (UINT32)PayloadLen, ConsoleBuf->Start);
         if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
           HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
@@ -1730,7 +1730,7 @@ FlushPrevLogsToLogFs (VOID)
         Compressed = (PayloadLen > 0 && PayloadBuf[0] == 0x78) ? 1U : 0U;
         HeaderLen = AsciiSPrint (
             HeaderBuf, sizeof (HeaderBuf),
-            "=== Pakala KERNEL RAMOOPS PANIC (rec=%d, bytes=%u, compressed=%u) ===\n",
+            "=== PABL-FB KERNEL RAMOOPS PANIC (rec=%d, bytes=%u, compressed=%u) ===\n",
             LastPanicIdx, (UINT32)PayloadLen, Compressed);
         if (HeaderLen >= LOGFS_HEADER_MAX_BYTES) {
           HeaderLen = LOGFS_HEADER_MAX_BYTES - 1U;
@@ -1795,4 +1795,76 @@ Cleanup:
   }
 
   return Status;
+}
+
+EFI_STATUS
+GetPablRamoopsRegion (
+  OUT EFI_PHYSICAL_ADDRESS *Base,
+  OUT UINT64 *TotalSize OPTIONAL,
+  OUT UINT64 *RamoopsSize OPTIONAL
+  )
+{
+  EFI_STATUS Status;
+  ARM_MEMORY_REGION_DESCRIPTOR_EX KernelLogRegion;
+
+  if (Base == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  *Base = 0;
+  if (TotalSize != NULL) {
+    *TotalSize = 0;
+  }
+  if (RamoopsSize != NULL) {
+    *RamoopsSize = 0;
+  }
+
+  Status = LocateMemoryMapAreaByName ("Kernel Log", &KernelLogRegion);
+  if (EFI_ERROR (Status) || (KernelLogRegion.Address == 0) ||
+      (KernelLogRegion.Length < LOGFS_KERNEL_LOG_MIN_SIZE)) {
+    return EFI_NOT_FOUND;
+  }
+
+  *Base = KernelLogRegion.Address;
+  if (TotalSize != NULL) {
+    *TotalSize = KernelLogRegion.Length;
+  }
+  if (RamoopsSize != NULL) {
+    *RamoopsSize = LOGFS_RAMOOPS_MEM_SIZE;
+  }
+
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+FormatPablRamoopsCmdLine (
+  OUT CHAR8 *Buf,
+  IN  UINTN  BufSize
+  )
+{
+  EFI_STATUS Status;
+  EFI_PHYSICAL_ADDRESS Base = 0;
+  UINT64 RamoopsSize = 0;
+
+  if ((Buf == NULL) || (BufSize == 0)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Buf[0] = '\0';
+  Status = GetPablRamoopsRegion (&Base, NULL, &RamoopsSize);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  AsciiSPrint (
+      Buf,
+      BufSize,
+      " ramoops.mem_address=0x%llx ramoops.mem_size=0x%llx"
+      " ramoops.console_size=0x%x ramoops.record_size=0x%x"
+      " ramoops.pmsg_size=0x0 ramoops.ftrace_size=0x0 ramoops.dump_oops=1",
+      (UINT64)Base,
+      RamoopsSize,
+      LOGFS_RAMOOPS_CONSOLE_SIZE,
+      LOGFS_RAMOOPS_RECORD_SIZE);
+  return EFI_SUCCESS;
 }
