@@ -1102,7 +1102,7 @@
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,86 @@
+@@ -29,7 +29,87 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -1160,6 +1160,7 @@
  VOID DisplayFastbootMenu (VOID);
 +VOID RefreshFastbootDeviceInfo (VOID);
 +VOID RefreshFastbootTrailingBootInfo (VOID);
++VOID RefreshFastbootRegionInfo (VOID);
  EFI_STATUS
  UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation);
 +BOOLEAN IsBootToEspRequested (VOID);
@@ -5818,7 +5819,7 @@
  #include <Library/BaseLib.h>
  #include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
-@@ -72,13 +76,49 @@
+@@ -72,13 +76,53 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
@@ -5838,7 +5839,8 @@
 +#define FASTBOOT_CURRENT_SLOT_INDEX 9
 +#define FASTBOOT_PRIMARY_BOOT_INDEX 10
 +#define FASTBOOT_TRAILING_BOOT_INDEX 11
-+#define FASTBOOT_BATTERY_INFO_INDEX 12
++#define FASTBOOT_REGION_INFO_INDEX 12
++#define FASTBOOT_BATTERY_INFO_INDEX 13
 +#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 +
  STATIC OPTION_MENU_INFO gMenuInfo;
@@ -5847,6 +5849,9 @@
 +STATIC CHAR8 mLastTrailingBootRawMsg[MAX_MSG_SIZE];
 +STATIC UINT32 mLastTrailingBootFgColor = BGR_WHITE;
 +STATIC BOOLEAN mTrailingBootRefreshInitialized;
++STATIC CHAR8 mLastRegionRawMsg[MAX_MSG_SIZE];
++STATIC UINT32 mLastRegionFgColor = BGR_WHITE;
++STATIC BOOLEAN mRegionRefreshInitialized;
 +STATIC CHAR8 mLastBatteryRawMsg[MAX_MSG_SIZE];
 +STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 +STATIC UINT64 mLastBatteryRefreshMs;
@@ -5868,7 +5873,7 @@
  
  STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
      {{"START"},
-@@ -88,7 +128,35 @@
+@@ -88,7 +132,35 @@
       OPTION_ITEM,
       0,
       RESTART},
@@ -5905,7 +5910,7 @@
       BIG_FACTOR,
       BGR_RED,
       BGR_BLACK,
-@@ -102,6 +170,13 @@
+@@ -102,6 +174,13 @@
       OPTION_ITEM,
       0,
       RECOVER},
@@ -5919,7 +5924,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +185,378 @@
+@@ -110,144 +189,458 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -6052,6 +6057,13 @@
 +     ALIGN_LEFT,
 +     0,
 +     NOACTION},
++    {{"RPMB/oemowninfo Region - "},
++     COMMON_FACTOR,
++     BGR_WHITE,
++     BGR_BLACK,
++     ALIGN_LEFT,
++     0,
++     NOACTION},
 +    {{"Battery Voltage - "},
 +     COMMON_FACTOR,
 +     BGR_WHITE,
@@ -6130,16 +6142,16 @@
 +
 +  if (Msg == NULL || MsgSize == 0) {
 +    return FALSE;
-   }
--  for (Count = 0; Count < MessageLen; Count++) {
--    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
++  }
 +  Msg[0] = '\0';
 +
 +  if (!mRtcAnchorLoaded) {
 +    Status = ReadPostAblRtcAnchor (&mRtcAnchor);
 +    mRtcAnchorLoaded = TRUE;
 +    mRtcAnchorValid = !EFI_ERROR (Status);
-+  }
+   }
+-  for (Count = 0; Count < MessageLen; Count++) {
+-    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
 +  if (!mRtcAnchorValid) {
 +    return FALSE;
    }
@@ -6335,6 +6347,79 @@
 +    }
 +    break;
 +  }
++}
++
++STATIC VOID
++FormatFastbootRegionInfo (OUT CHAR8 *Msg,
++                          IN UINTN MsgSize,
++                          OUT UINT32 *FgColor)
++{
++  EFI_STATUS RpmbStatus;
++  EFI_STATUS CountryStatus;
++  CHAR8 RpmbStr[MAX_RSP_SIZE];
++  CHAR8 CountryStr[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
++  BOOLEAN IsRpmbPrc = FALSE;
++  BOOLEAN IsRpmbRow = FALSE;
++  BOOLEAN HasCountry = FALSE;
++  BOOLEAN IsCountryCnxx = FALSE;
++
++  ZeroMem (RpmbStr, sizeof (RpmbStr));
++  RpmbStatus = ReadOemRegionString (RpmbStr, sizeof (RpmbStr));
++  if (RpmbStatus == EFI_NOT_FOUND) {
++    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unset");
++  } else if (RpmbStatus == EFI_COMPROMISED_DATA) {
++    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "corrupt");
++  } else if (EFI_ERROR (RpmbStatus) || (RpmbStr[0] == '\0')) {
++    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unavailable");
++  } else {
++    IsRpmbPrc = (AsciiStriCmp (RpmbStr, "PRC") == 0);
++    IsRpmbRow = (AsciiStriCmp (RpmbStr, "ROW") == 0);
++  }
++
++  ZeroMem (CountryStr, sizeof (CountryStr));
++  CountryStatus = BoardReadLenovoCountryCode (CountryStr, sizeof (CountryStr));
++  if (!EFI_ERROR (CountryStatus) && (CountryStr[0] != '\0')) {
++    HasCountry = TRUE;
++    IsCountryCnxx = (AsciiStriCmp (CountryStr, "CNXX") == 0);
++  } else if (CountryStatus == EFI_NOT_FOUND) {
++    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unset");
++  } else if (CountryStatus == EFI_COMPROMISED_DATA) {
++    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "corrupt");
++  } else {
++    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unavailable");
++  }
++
++  if ((RpmbStatus == EFI_NOT_FOUND) ||
++      (RpmbStatus == EFI_COMPROMISED_DATA) ||
++      (CountryStatus == EFI_COMPROMISED_DATA)) {
++    AsciiSPrint (Msg, MsgSize,
++                 "RPMB/oemowninfo Region - %a/%a (abnormal)",
++                 RpmbStr, CountryStr);
++    *FgColor = BGR_RED;
++  } else if ((RpmbStatus == EFI_SUCCESS) && !IsRpmbPrc && !IsRpmbRow) {
++    AsciiSPrint (Msg, MsgSize,
++                 "RPMB/oemowninfo Region - %a/%a (invalid)",
++                 RpmbStr, CountryStr);
++    *FgColor = BGR_RED;
++  } else if ((IsRpmbPrc && IsCountryCnxx) ||
++             (IsRpmbRow && HasCountry && !IsCountryCnxx)) {
++    AsciiSPrint (Msg, MsgSize,
++                 "RPMB/oemowninfo Region - %a/%a",
++                 RpmbStr, CountryStr);
++    *FgColor = BGR_WHITE;
++  } else if ((IsRpmbPrc && !IsCountryCnxx) ||
++             (IsRpmbRow && IsCountryCnxx) ||
++             (IsRpmbRow && !HasCountry)) {
++    AsciiSPrint (Msg, MsgSize,
++                 "RPMB/oemowninfo Region - %a/%a (mismatch)",
++                 RpmbStr, CountryStr);
++    *FgColor = BGR_RED;
++  } else {
++    AsciiSPrint (Msg, MsgSize,
++                 "RPMB/oemowninfo Region - %a/%a",
++                 RpmbStr, CountryStr);
++    *FgColor = BGR_YELLOW;
++  }
  }
  
 -/**
@@ -6359,7 +6444,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +572,6 @@
+@@ -263,7 +656,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -6367,7 +6452,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +583,7 @@
+@@ -275,38 +667,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -6407,7 +6492,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,12 +595,6 @@
+@@ -318,12 +679,6 @@
    return Status;
  }
  
@@ -6420,13 +6505,14 @@
  STATIC EFI_STATUS
  FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
  {
-@@ -334,20 +605,20 @@
+@@ -334,20 +689,21 @@
    UINT32 i = 0;
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
 -  CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
 -  UINT32 OptionTotal = ARRAY_SIZE (mFastbootOptionTitle);
 +  CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
++  CHAR8 RegionMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 LateNightMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
@@ -6451,7 +6537,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,85 +627,272 @@
+@@ -356,85 +712,311 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -6593,6 +6679,15 @@
 +                    TrailingBootMsg);
 +      mLastTrailingBootFgColor = mFastbootCommonMsgInfo[i].FgColor;
 +      mTrailingBootRefreshInitialized = TRUE;
++      break;
++    case FASTBOOT_REGION_INFO_INDEX:
++      FormatFastbootRegionInfo (RegionMsg, sizeof (RegionMsg),
++                                &mFastbootCommonMsgInfo[i].FgColor);
++      AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
++                    sizeof (mFastbootCommonMsgInfo[i].Msg), RegionMsg);
++      AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RegionMsg);
++      mLastRegionFgColor = mFastbootCommonMsgInfo[i].FgColor;
++      mRegionRefreshInitialized = TRUE;
 +      break;
 +    case FASTBOOT_BATTERY_INFO_INDEX:
 +      FormatFastbootBatteryInfo (BatteryMsg, sizeof (BatteryMsg),
@@ -6768,10 +6863,40 @@
 +  }
 +}
 +
++VOID RefreshFastbootRegionInfo (VOID)
++{
++  EFI_STATUS Status;
++  UINT32 Height = 0;
++  UINT32 FgColor = BGR_WHITE;
++  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
++
++  if (!IsEnableDisplayMenuFlagSupported () ||
++      !mRegionRefreshInitialized ||
++      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
++      (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Location == 0)) {
++    return;
++  }
++
++  FormatFastbootRegionInfo (RawMsg, sizeof (RawMsg), &FgColor);
++  if ((AsciiStrCmp (RawMsg, mLastRegionRawMsg) != 0) ||
++      (FgColor != mLastRegionFgColor)) {
++    AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Msg,
++                  sizeof (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Msg),
++                  RawMsg);
++    mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].FgColor = FgColor;
++    Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX],
++                       &Height);
++    if (!EFI_ERROR (Status)) {
++      AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RawMsg);
++      mLastRegionFgColor = FgColor;
++    }
++  }
++}
++
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +901,7 @@
+@@ -443,6 +1025,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -6779,7 +6904,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +913,5 @@
+@@ -454,7 +1037,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -6794,12 +6919,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     90U
-+#define PABL_FB_VERSION_CODE_STR "90"
++#define PABL_FB_VERSION_CODE     91U
++#define PABL_FB_VERSION_CODE_STR "91"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "52f3303"
++#define PABL_FB_GIT_SHA1         "dc2e1ea"
 +#define PABL_FB_BUILD_DATE       "2026-12-17"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#90, 52f3303, 2026-12-17)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#91, dc2e1ea, 2026-12-17)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -14802,7 +14927,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3932,820 @@
+@@ -2999,20 +3932,821 @@
      goto out;
    }
  
@@ -15173,6 +15298,7 @@
 +RefreshPublishedRpmbVars (VOID)
 +{
 +  ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
++  RefreshFastbootRegionInfo ();
 +}
 +
 +/* `fastboot oem clearindex`: zero every rollback index slot in RPMB. */
@@ -15624,7 +15750,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4757,186 @@
+@@ -3024,6 +4758,186 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -15811,7 +15937,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +5371,11 @@
+@@ -3458,6 +5372,11 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -15823,7 +15949,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5446,10 @@
+@@ -3528,6 +5447,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -15834,7 +15960,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5664,7 @@
+@@ -3742,7 +5665,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -15843,7 +15969,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +5717,7 @@
+@@ -3795,7 +5718,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -15852,7 +15978,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +5748,25 @@
+@@ -3826,15 +5749,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -15883,7 +16009,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5781,12 @@
+@@ -3849,10 +5782,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -15899,7 +16025,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +5920,18 @@
+@@ -3986,6 +5921,18 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -15918,7 +16044,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +5940,7 @@
+@@ -3994,6 +5941,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -15926,7 +16052,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +5955,97 @@
+@@ -4008,14 +5956,97 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -16027,7 +16153,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6080,8 @@
+@@ -4050,6 +6081,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -16036,7 +16162,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4126,3 +6158,9 @@
+@@ -4126,3 +6159,9 @@
  {
    return mState;
  }

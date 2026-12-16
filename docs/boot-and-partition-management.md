@@ -148,18 +148,21 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 - 若字段首字节为 `0x00`/`0xFF` 但后续包含非空白残余，或存在不可打印 ASCII 字符（`< 0x20` 或 `> 0x7E`），返回 `EFI_COMPROMISED_DATA`。
 - 成功读取有效 ASCII 字符串则返回 `EFI_SUCCESS`。
 
-### Fastboot 屏幕 `Trailing Boot`、`Battery Voltage` 与地区码展示规则
+### Fastboot 屏幕 `Trailing Boot`、`RPMB/oemowninfo Region` 与 `Battery Voltage` 展示规则
 
-`FastbootMenu.c` 在 `mFastbootCommonMsgInfo[]` 中移除了 Wi-Fi 版 TB522FU 无用的 `Baseband Version -` 行（并将 `Serial Number -` 更名为 `GSerialno -` 与下方的 `PSerialno -` 对齐），在 `Primary Boot OS -` 下方加入了 `Trailing Boot -` 状态行，并将原有的 `RPMB Region Info -` 与 `Oemowninfo Region Info -` 两行从屏幕菜单迁出至 `fastboot oem rpmb-info`（当前 `mFastbootCommonMsgInfo[]` 共 13 项），为屏幕保留更充裕的间距而不侵入底部 1/3 日志区：
+`FastbootMenu.c` 在 `mFastbootCommonMsgInfo[]` 中移除了 Wi-Fi 版 TB522FU 无用的 `Baseband Version -` 行（并将 `Serial Number -` 更名为 `GSerialno -` 与下方的 `PSerialno -` 对齐），在 `Primary Boot OS -` 下方加入了 `Trailing Boot -` 状态行，同时将原有的 `RPMB Region Info -` 与 `Oemowninfo Region Info -` 两行合并精简为单行 `RPMB/oemowninfo Region -`（当前 `mFastbootCommonMsgInfo[]` 共 14 项，完整回滚索引与区域详情由 `fastboot oem rpmb-info` 查询），在保留一屏直接识别地区一致性能力的同时不侵入底部 1/3 日志区：
 
 - `Trailing Boot - <status>`：结合 `ReadTrailingBootMeta()` 与 `InspectNoAvbOemRot()` 展示当前活动槽位尾随内核状态与 OEM 公钥匹配状态，并在执行 `flash` / `erase` / `set_active` / `misc` 变更后通过 `RefreshFastbootTrailingBootInfo()` 原地无闪烁刷新（同步刷新 `Current Slot -` 与 `Primary Boot OS -`）：
   - 绿色（正常）：尾随内核存在且其 `AVB0` 公钥与 OEM 分区公钥匹配，显示 `Trailing Boot - present (<size>, v<hv>), OEM Key: match (<source>)`。
   - 黄色告警（无尾随内核）：当前槽位无尾随内核（或槽位信息不可用）但 OEM 分区公钥已就绪，显示 `Trailing Boot - absent, OEM Key: ready (<source>)` 或 `Trailing Boot - unavailable, OEM Key: ready (<source>)`。
   - 红色告警（公钥不匹配 / 缺失 / 回退 / 异常或元数据损坏）：包括 `mismatch`（尾随内核公钥与 OEM 公钥不一致）、`no-avb`（尾随内核未携带可用 `AVB0` 公钥）、`fallback`（未从 OEM `vbmeta*` 分区解析到公钥而退回 `boot-fallback` 或 `static-fallback`）、`error`（公钥检测失败）以及 `corrupt`（`0x7FF000` 尾随元数据块损坏）。
+- `RPMB/oemowninfo Region - <rpmb>/<oemowninfo>`：单行并列对比 RPMB 区域锁（仅允许 `PRC` 或 `ROW`）与 `oemowninfo` 分区国家码，并在执行 `fastboot oem toggle-region` 后通过 `RefreshFastbootRegionInfo()` 原地无闪烁刷新（Fastboot 同时保留发布 `getvar rpmb-region` 与 `getvar oemowninfo-region`，且在 `FastbootEnvSetup()` 检测到 RPMB 区域锁返回 `EFI_NOT_FOUND` 时保留 `"No region lock info detected in RPMB, this is abnormal!\n"` 错误日志）：
+  - 白色（一致）：`PRC/CNXX`，或 `ROW/<非 CNXX>`（例如 `ROW/USXX`）。
+  - 红色告警（地区不一致）：`PRC/<非 CNXX>`（包含 `unset`/`unavailable`）或 `ROW/CNXX` / `ROW/<未填写>`，显示 `RPMB/oemowninfo Region - <rpmb>/<oemowninfo> (mismatch)`。
+  - 红色告警（异常或非法值）：RPMB 区域锁处于 `unset`（`EFI_NOT_FOUND`）、`corrupt`（`EFI_COMPROMISED_DATA`）或 `oemowninfo` 字段损坏时，显示 `RPMB/oemowninfo Region - <rpmb>/<oemowninfo> (abnormal)`；RPMB 区域锁为非 `PRC`/`ROW` 的其他 3 字节字符串时，显示 `RPMB/oemowninfo Region - <rpmb>/<oemowninfo> (invalid)`。
+  - 黄色提示（RPMB 不可用）：当因原厂里程碑熔丝等原因导致 `devinfo-source != rpmb`（`unavailable`）时，显示 `RPMB/oemowninfo Region - unavailable/<oemowninfo>`。
 
-地区码、回滚索引与屏幕末尾电压展示规则如下（命令详见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)）：
-
-- 地区码变量与诊断聚合：Fastboot 仍保留发布 `getvar rpmb-region`（由 `FastbootEnvSetup()` 调用 `ReadOemRegionString()`，若返回 `EFI_NOT_FOUND` 会记录 `"No region lock info detected in RPMB, this is abnormal!\n"` 错误日志）与 `getvar oemowninfo-region`（由 `BoardReadLenovoCountryCode()` 读取）；完整 RPMB 区域锁与 `oemowninfo` 国家码对照以及 AVB 回滚索引查询统一汇总至 `fastboot oem rpmb-info [all]`。
+地区码变量、`oem rpmb-info` 与其余命令详见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)；屏幕末尾的电压与深夜提示规则如下：
 - `Battery Voltage - <value>`：通过 `gChargerExProtocolGuid` 读取当前电池电压与刷机安全阈值（支持在 Fastboot 主循环空载阶段每 30 秒自动检测并在数值或颜色变化时原地无闪烁刷新，避免驱动调试日志刷屏，且与底部 1/3 日志窗口之间保留清晰间距）：
   - 若支持 `EFI_CHARGER_EX_PROTOCOL.IsPowerOk`：显示 `Battery Voltage - <curr> mV (Critical: <req> mV, OK)`（绿色）或 `Battery Voltage - <curr> mV (Critical: <req> mV, LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately)`（红色）。
   - 若回退至 `GetBatteryVoltage`：显示 `Battery Voltage - <curr> mV`（白色）。

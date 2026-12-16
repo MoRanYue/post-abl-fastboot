@@ -108,7 +108,7 @@ fastboot getvar rollback-index:0       # 按需单点查询（不出现在 getva
 
 ## `fastboot oem toggle-region <PRC|ROW>`（切换联想区域锁）
 
-重写 `DeviceInfo` 尾部 `+0x0CC8` 的 76 字节 `OemRegionInfo`：写入 `Magic1 = "deadbeef"`、`Version = 1`、`Region = <PRC|ROW>`、`Magic2 = "beefdead"`，其余保留字节清零，然后整结构回写 RPMB。写入前要求 `allow-rpmb-operations 1` 且数据源为 `rpmb`；参数字母大小写均可，长度必须为 3。
+重写 `DeviceInfo` 尾部 `+0x0CC8` 的 76 字节 `OemRegionInfo`：写入 `Magic1 = "deadbeef"`、`Version = 1`、`Region = <PRC|ROW>`、`Magic2 = "beefdead"`，其余保留字节清零，然后整结构回写 RPMB；写入成功后同步刷新 `getvar rpmb-region` 与屏幕菜单中的 `RPMB/oemowninfo Region -` 状态行及颜色。写入前要求 `allow-rpmb-operations 1` 且数据源为 `rpmb`；参数字母大小写均可，长度必须为 3。
 
 ```powershell
 fastboot oem allow-rpmb-operations 1

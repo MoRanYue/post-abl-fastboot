@@ -4298,6 +4298,7 @@ STATIC VOID
 RefreshPublishedRpmbVars (VOID)
 {
   ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
+  RefreshFastbootRegionInfo ();
 }
 
 /* `fastboot oem clearindex`: zero every rollback index slot in RPMB. */

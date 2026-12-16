@@ -92,7 +92,8 @@
 #define FASTBOOT_CURRENT_SLOT_INDEX 9
 #define FASTBOOT_PRIMARY_BOOT_INDEX 10
 #define FASTBOOT_TRAILING_BOOT_INDEX 11
-#define FASTBOOT_BATTERY_INFO_INDEX 12
+#define FASTBOOT_REGION_INFO_INDEX 12
+#define FASTBOOT_BATTERY_INFO_INDEX 13
 #define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 
 STATIC OPTION_MENU_INFO gMenuInfo;
@@ -101,6 +102,9 @@ STATIC CHAR8 mLastPrimaryBootRawMsg[MAX_MSG_SIZE];
 STATIC CHAR8 mLastTrailingBootRawMsg[MAX_MSG_SIZE];
 STATIC UINT32 mLastTrailingBootFgColor = BGR_WHITE;
 STATIC BOOLEAN mTrailingBootRefreshInitialized;
+STATIC CHAR8 mLastRegionRawMsg[MAX_MSG_SIZE];
+STATIC UINT32 mLastRegionFgColor = BGR_WHITE;
+STATIC BOOLEAN mRegionRefreshInitialized;
 STATIC CHAR8 mLastBatteryRawMsg[MAX_MSG_SIZE];
 STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 STATIC UINT64 mLastBatteryRefreshMs;
@@ -278,6 +282,13 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      0,
      NOACTION},
     {{"Trailing Boot - "},
+     COMMON_FACTOR,
+     BGR_WHITE,
+     BGR_BLACK,
+     ALIGN_LEFT,
+     0,
+     NOACTION},
+    {{"RPMB/oemowninfo Region - "},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -550,6 +561,79 @@ FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
   }
 }
 
+STATIC VOID
+FormatFastbootRegionInfo (OUT CHAR8 *Msg,
+                          IN UINTN MsgSize,
+                          OUT UINT32 *FgColor)
+{
+  EFI_STATUS RpmbStatus;
+  EFI_STATUS CountryStatus;
+  CHAR8 RpmbStr[MAX_RSP_SIZE];
+  CHAR8 CountryStr[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
+  BOOLEAN IsRpmbPrc = FALSE;
+  BOOLEAN IsRpmbRow = FALSE;
+  BOOLEAN HasCountry = FALSE;
+  BOOLEAN IsCountryCnxx = FALSE;
+
+  ZeroMem (RpmbStr, sizeof (RpmbStr));
+  RpmbStatus = ReadOemRegionString (RpmbStr, sizeof (RpmbStr));
+  if (RpmbStatus == EFI_NOT_FOUND) {
+    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unset");
+  } else if (RpmbStatus == EFI_COMPROMISED_DATA) {
+    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "corrupt");
+  } else if (EFI_ERROR (RpmbStatus) || (RpmbStr[0] == '\0')) {
+    AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unavailable");
+  } else {
+    IsRpmbPrc = (AsciiStriCmp (RpmbStr, "PRC") == 0);
+    IsRpmbRow = (AsciiStriCmp (RpmbStr, "ROW") == 0);
+  }
+
+  ZeroMem (CountryStr, sizeof (CountryStr));
+  CountryStatus = BoardReadLenovoCountryCode (CountryStr, sizeof (CountryStr));
+  if (!EFI_ERROR (CountryStatus) && (CountryStr[0] != '\0')) {
+    HasCountry = TRUE;
+    IsCountryCnxx = (AsciiStriCmp (CountryStr, "CNXX") == 0);
+  } else if (CountryStatus == EFI_NOT_FOUND) {
+    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unset");
+  } else if (CountryStatus == EFI_COMPROMISED_DATA) {
+    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "corrupt");
+  } else {
+    AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unavailable");
+  }
+
+  if ((RpmbStatus == EFI_NOT_FOUND) ||
+      (RpmbStatus == EFI_COMPROMISED_DATA) ||
+      (CountryStatus == EFI_COMPROMISED_DATA)) {
+    AsciiSPrint (Msg, MsgSize,
+                 "RPMB/oemowninfo Region - %a/%a (abnormal)",
+                 RpmbStr, CountryStr);
+    *FgColor = BGR_RED;
+  } else if ((RpmbStatus == EFI_SUCCESS) && !IsRpmbPrc && !IsRpmbRow) {
+    AsciiSPrint (Msg, MsgSize,
+                 "RPMB/oemowninfo Region - %a/%a (invalid)",
+                 RpmbStr, CountryStr);
+    *FgColor = BGR_RED;
+  } else if ((IsRpmbPrc && IsCountryCnxx) ||
+             (IsRpmbRow && HasCountry && !IsCountryCnxx)) {
+    AsciiSPrint (Msg, MsgSize,
+                 "RPMB/oemowninfo Region - %a/%a",
+                 RpmbStr, CountryStr);
+    *FgColor = BGR_WHITE;
+  } else if ((IsRpmbPrc && !IsCountryCnxx) ||
+             (IsRpmbRow && IsCountryCnxx) ||
+             (IsRpmbRow && !HasCountry)) {
+    AsciiSPrint (Msg, MsgSize,
+                 "RPMB/oemowninfo Region - %a/%a (mismatch)",
+                 RpmbStr, CountryStr);
+    *FgColor = BGR_RED;
+  } else {
+    AsciiSPrint (Msg, MsgSize,
+                 "RPMB/oemowninfo Region - %a/%a",
+                 RpmbStr, CountryStr);
+    *FgColor = BGR_YELLOW;
+  }
+}
+
 EFI_STATUS
 UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
 {
@@ -606,6 +690,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   CHAR8 StrTemp[MAX_RSP_SIZE] = "";
   CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
   CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
+  CHAR8 RegionMsg[MAX_MSG_SIZE] = "";
   CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
   CHAR8 LateNightMsg[MAX_MSG_SIZE] = "";
   CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
@@ -721,6 +806,15 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                     TrailingBootMsg);
       mLastTrailingBootFgColor = mFastbootCommonMsgInfo[i].FgColor;
       mTrailingBootRefreshInitialized = TRUE;
+      break;
+    case FASTBOOT_REGION_INFO_INDEX:
+      FormatFastbootRegionInfo (RegionMsg, sizeof (RegionMsg),
+                                &mFastbootCommonMsgInfo[i].FgColor);
+      AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
+                    sizeof (mFastbootCommonMsgInfo[i].Msg), RegionMsg);
+      AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RegionMsg);
+      mLastRegionFgColor = mFastbootCommonMsgInfo[i].FgColor;
+      mRegionRefreshInitialized = TRUE;
       break;
     case FASTBOOT_BATTERY_INFO_INDEX:
       FormatFastbootBatteryInfo (BatteryMsg, sizeof (BatteryMsg),
@@ -889,6 +983,36 @@ VOID RefreshFastbootTrailingBootInfo (VOID)
                       RawMsg);
         mLastTrailingBootFgColor = FgColor;
       }
+    }
+  }
+}
+
+VOID RefreshFastbootRegionInfo (VOID)
+{
+  EFI_STATUS Status;
+  UINT32 Height = 0;
+  UINT32 FgColor = BGR_WHITE;
+  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
+
+  if (!IsEnableDisplayMenuFlagSupported () ||
+      !mRegionRefreshInitialized ||
+      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
+      (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Location == 0)) {
+    return;
+  }
+
+  FormatFastbootRegionInfo (RawMsg, sizeof (RawMsg), &FgColor);
+  if ((AsciiStrCmp (RawMsg, mLastRegionRawMsg) != 0) ||
+      (FgColor != mLastRegionFgColor)) {
+    AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Msg,
+                  sizeof (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Msg),
+                  RawMsg);
+    mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].FgColor = FgColor;
+    Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX],
+                       &Height);
+    if (!EFI_ERROR (Status)) {
+      AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RawMsg);
+      mLastRegionFgColor = FgColor;
     }
   }
 }
