@@ -164,6 +164,99 @@ int main(void)
                   orig + PABL_RTC_MISC_OFFSET + sizeof(pabl_rtc_anchor_t),
                   sizeof(orig) - (PABL_RTC_MISC_OFFSET + sizeof(pabl_rtc_anchor_t))) == 0);
 
+    /* 13. misc+0x1000 sentinel ("PABL_SENTINEL_1000") -> CORRUPT (unknown version),
+     * fails closed on arm, and zeroed block -> EMPTY. */
+    pabl_misc_cfg_t cfg_out;
+    int cfg_state = -99;
+    assert(pabl_read_misc_cfg_fd(fd, &cfg_out, &cfg_state, err, sizeof(err)) == 0);
+    assert(cfg_state == PABL_CFG_STATE_CORRUPT);
+    assert(pabl_arm_oneshot_pabl_fd(fd, &cfg_out, err, sizeof(err)) != 0);
+
+    uint8_t zero_cfg[sizeof(pabl_misc_cfg_t)];
+    memset(zero_cfg, 0, sizeof(zero_cfg));
+    assert(pwrite(fd, zero_cfg, sizeof(zero_cfg), PABL_CFG_MISC_OFFSET) == (ssize_t)sizeof(zero_cfg));
+    fsync(fd);
+    assert(pabl_read_misc_cfg_fd(fd, &cfg_out, &cfg_state, err, sizeof(err)) == 0);
+    assert(cfg_state == PABL_CFG_STATE_EMPTY);
+
+    /* 14. Arm one-shot on empty misc+0x1000 -> writes defaults with one_shot_action=1 */
+    assert(pabl_arm_oneshot_pabl_fd(fd, &cfg_out, err, sizeof(err)) == 0);
+    assert(cfg_out.magic == PABL_CFG_MISC_MAGIC);
+    assert(cfg_out.version == PABL_CFG_MISC_VERSION);
+    assert(cfg_out.primary_boot_esp == PABL_PRIMARY_BOOT_FASTBOOT);
+    assert(cfg_out.one_shot_action == PABL_ONESHOT_FASTBOOT_MENU);
+    assert(cfg_out.disable_screen_log == 0U);
+    assert(cfg_out.record_early_klog == 0U);
+    assert(pabl_read_misc_cfg_fd(fd, &cfg_out, &cfg_state, err, sizeof(err)) == 0);
+    assert(cfg_state == PABL_CFG_STATE_VALID);
+    assert(cfg_out.one_shot_action == PABL_ONESHOT_FASTBOOT_MENU);
+
+    /* 15. Preserve existing primary_boot_esp, screen/klog flags, and reserved bytes */
+    assert(pabl_write_update_hint_fd(fd, &in, err, sizeof(err)) == 0);
+    assert(pabl_write_rtc_anchor_fd(fd, &rtc_in, err, sizeof(err)) == 0);
+
+    pabl_misc_cfg_t cfg_custom;
+    memset(&cfg_custom, 0, sizeof(cfg_custom));
+    cfg_custom.magic = PABL_CFG_MISC_MAGIC;
+    cfg_custom.version = PABL_CFG_MISC_VERSION;
+    cfg_custom.primary_boot_esp = PABL_PRIMARY_BOOT_ANDROID;
+    cfg_custom.one_shot_action = PABL_ONESHOT_NONE;
+    cfg_custom.disable_screen_log = 1U;
+    cfg_custom.record_early_klog = 1U;
+    for (size_t i = 0; i < sizeof(cfg_custom.reserved); i++) {
+        cfg_custom.reserved[i] = (uint8_t)(0xA0U + i);
+    }
+    cfg_custom.crc32 = pabl_crc32_update(0U, &cfg_custom, offsetof(pabl_misc_cfg_t, crc32));
+    assert(pwrite(fd, &cfg_custom, sizeof(cfg_custom), PABL_CFG_MISC_OFFSET) == (ssize_t)sizeof(cfg_custom));
+    fsync(fd);
+
+    assert(pabl_arm_oneshot_pabl_fd(fd, &cfg_out, err, sizeof(err)) == 0);
+    assert(cfg_out.primary_boot_esp == PABL_PRIMARY_BOOT_ANDROID);
+    assert(cfg_out.one_shot_action == PABL_ONESHOT_FASTBOOT_MENU);
+    assert(cfg_out.disable_screen_log == 1U);
+    assert(cfg_out.record_early_klog == 1U);
+    assert(memcmp(cfg_out.reserved, cfg_custom.reserved, sizeof(cfg_custom.reserved)) == 0);
+    assert(strcmp(pabl_primary_boot_name(cfg_out.primary_boot_esp), "Android (Trailing Boot)") == 0);
+    assert(strcmp(pabl_primary_boot_name(PABL_PRIMARY_BOOT_ESP), "UEFI ESP") == 0);
+
+    /* 16. Corrupt byte inside misc+0x1000 -> CORRUPT, then arming recovers to defaults */
+    assert(pread(fd, cur, sizeof(cur), 0) == (ssize_t)sizeof(cur));
+    uint8_t cfg_flip = cur[PABL_CFG_MISC_OFFSET + 8] ^ 0x01U;
+    assert(pwrite(fd, &cfg_flip, 1, PABL_CFG_MISC_OFFSET + 8) == 1);
+    assert(pabl_read_misc_cfg_fd(fd, &cfg_out, &cfg_state, err, sizeof(err)) == 0);
+    assert(cfg_state == PABL_CFG_STATE_CORRUPT);
+    assert(pabl_arm_oneshot_pabl_fd(fd, &cfg_out, err, sizeof(err)) == 0);
+    assert(cfg_out.primary_boot_esp == PABL_PRIMARY_BOOT_FASTBOOT);
+    assert(cfg_out.one_shot_action == PABL_ONESHOT_FASTBOOT_MENU);
+    assert(cfg_out.disable_screen_log == 0U);
+    assert(cfg_out.record_early_klog == 0U);
+
+    /* 17. Unsupported version -> fail closed without modifying misc */
+    pabl_misc_cfg_t cfg_v2 = cfg_custom;
+    cfg_v2.version = 2U;
+    assert(pwrite(fd, &cfg_v2, sizeof(cfg_v2), PABL_CFG_MISC_OFFSET) == (ssize_t)sizeof(cfg_v2));
+    fsync(fd);
+    assert(pabl_read_misc_cfg_fd(fd, &cfg_out, &cfg_state, err, sizeof(err)) == 0);
+    assert(cfg_state == PABL_CFG_STATE_CORRUPT);
+    assert(pabl_arm_oneshot_pabl_fd(fd, &cfg_out, err, sizeof(err)) != 0);
+    assert(pread(fd, cur, sizeof(cur), 0) == (ssize_t)sizeof(cur));
+    assert(memcmp(cur + PABL_CFG_MISC_OFFSET, &cfg_v2, sizeof(cfg_v2)) == 0);
+
+    /* 18. Verify bytes outside [0x1000..0x101F] and [0x2000..0x213F] remain untouched */
+    assert(pabl_clear_update_hint_fd(fd, err, sizeof(err)) == 0);
+    assert(pabl_clear_rtc_anchor_fd(fd, err, sizeof(err)) == 0);
+    assert(pread(fd, cur, sizeof(cur), 0) == (ssize_t)sizeof(cur));
+    assert(memcmp(cur, orig, PABL_CFG_MISC_OFFSET) == 0);
+    assert(memcmp(cur + PABL_CFG_MISC_OFFSET + sizeof(pabl_misc_cfg_t),
+                  orig + PABL_CFG_MISC_OFFSET + sizeof(pabl_misc_cfg_t),
+                  PABL_UPD_MISC_OFFSET - (PABL_CFG_MISC_OFFSET + sizeof(pabl_misc_cfg_t))) == 0);
+    assert(memcmp(cur + PABL_UPD_MISC_OFFSET + sizeof(pabl_update_hint_t),
+                  orig + PABL_UPD_MISC_OFFSET + sizeof(pabl_update_hint_t),
+                  PABL_RTC_MISC_OFFSET - (PABL_UPD_MISC_OFFSET + sizeof(pabl_update_hint_t))) == 0);
+    assert(memcmp(cur + PABL_RTC_MISC_OFFSET + sizeof(pabl_rtc_anchor_t),
+                  orig + PABL_RTC_MISC_OFFSET + sizeof(pabl_rtc_anchor_t),
+                  sizeof(orig) - (PABL_RTC_MISC_OFFSET + sizeof(pabl_rtc_anchor_t))) == 0);
+
     close(fd);
     unlink(tmp_path);
     printf("test_misc_hint: ALL PASSED\n");

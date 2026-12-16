@@ -3312,6 +3312,65 @@ static int clear_misc_update_hint_path(const char *misc_override, char *err, siz
     return rc;
 }
 
+static int read_misc_cfg_path(const char *misc_override, pabl_misc_cfg_t *out_cfg,
+                              int *out_state, char *err, size_t err_sz)
+{
+    char path[PATH_MAX];
+    if (resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "open %s failed: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (get_fd_byte_size(fd, &sz) != 0 || sz < PABL_CFG_MISC_OFFSET + PABL_CFG_MISC_BLOCK_SIZE) {
+        close(fd);
+        if (err && err_sz) snprintf(err, err_sz, "%s too small for misc+0x1000", path);
+        return -1;
+    }
+    int rc = pabl_read_misc_cfg_fd(fd, out_cfg, out_state, err, err_sz);
+    close(fd);
+    return rc;
+}
+
+static int arm_misc_oneshot_pabl_path(const char *misc_override, pabl_misc_cfg_t *out_cfg,
+                                      char *err, size_t err_sz)
+{
+    char path[PATH_MAX];
+    if (resolve_misc_target(misc_override, path, sizeof(path)) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve misc partition");
+        return -1;
+    }
+    struct stat st;
+    int is_blk = (stat(path, &st) == 0 && S_ISBLK(st.st_mode));
+    int had_fro = 0, old_fro = 0, old_blkro = 0;
+    if (is_blk) {
+        prepare_block_rw(path, &had_fro, &old_fro, &old_blkro);
+    }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        if (is_blk) restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "open %s R/W failed: %s", path, strerror(errno));
+        return -1;
+    }
+    uint64_t sz = 0;
+    if (get_fd_byte_size(fd, &sz) != 0 || sz < PABL_CFG_MISC_OFFSET + PABL_CFG_MISC_BLOCK_SIZE) {
+        close(fd);
+        if (is_blk) restore_block_ro(path, had_fro, old_fro, old_blkro);
+        if (err && err_sz) snprintf(err, err_sz, "%s too small for misc+0x1000", path);
+        return -1;
+    }
+    int rc = pabl_arm_oneshot_pabl_fd(fd, out_cfg, err, err_sz);
+    close(fd);
+    if (is_blk) {
+        restore_block_ro(path, had_fro, old_fro, old_blkro);
+    }
+    return rc;
+}
+
 static int read_hw_rtc_raw_sec(uint32_t *out_sec)
 {
     if (!out_sec) return -1;
@@ -4052,6 +4111,24 @@ static int cmd_update_hint_get(int argc, char **argv)
     char pinned_pabl_hex[65];
     (void)read_pinned_pabl_hex(pinned_pabl_hex);
 
+    pabl_misc_cfg_t misc_cfg;
+    memset(&misc_cfg, 0, sizeof(misc_cfg));
+    int cfg_state = PABL_CFG_STATE_EMPTY;
+    char cfg_err[256] = {0};
+    int cfg_io_rc = read_misc_cfg_path(misc_override, &misc_cfg, &cfg_state, cfg_err, sizeof(cfg_err));
+    const char *primary_os_str = "unavailable";
+    uint32_t oneshot_action = 0U;
+    if (cfg_io_rc == 0) {
+        if (cfg_state == PABL_CFG_STATE_EMPTY) {
+            primary_os_str = "Post-ABL Fastboot (default)";
+        } else if (cfg_state == PABL_CFG_STATE_CORRUPT) {
+            primary_os_str = "corrupt";
+        } else {
+            primary_os_str = pabl_primary_boot_name(misc_cfg.primary_boot_esp);
+            oneshot_action = misc_cfg.one_shot_action;
+        }
+    }
+
     if (json_out) {
         printf("{");
         printf("\"io_ok\":%s,", (io_rc == 0) ? "true" : "false");
@@ -4064,6 +4141,9 @@ static int cmd_update_hint_get(int argc, char **argv)
         printf("\"boot_a_has_pabl\":%s,", boot_a_pabl ? "true" : "false");
         printf("\"boot_b_has_pabl\":%s,", boot_b_pabl ? "true" : "false");
         printf("\"pinned_pabl_sha256\":"); print_json_escaped(pinned_pabl_hex); printf(",");
+        printf("\"misc_cfg_state\":%d,", (cfg_io_rc == 0) ? cfg_state : PABL_CFG_STATE_CORRUPT);
+        printf("\"primary_boot_os\":"); print_json_escaped(primary_os_str); printf(",");
+        printf("\"oneshot_action\":%u,", oneshot_action);
         printf("\"running_pabl_code\":%u,", run_pabl_code);
         printf("\"running_pabl_name\":"); print_json_escaped(run_pabl_name); printf(",");
         printf("\"module_version\":"); print_json_escaped(mod_ver); printf(",");
@@ -4082,6 +4162,8 @@ static int cmd_update_hint_get(int argc, char **argv)
 
     printf("Module Version    : %s (#%u)\n", mod_ver, mod_code);
     printf("Running PABL-FB   : %s (#%u)\n", run_pabl_name, run_pabl_code);
+    printf("Primary Boot OS   : %s%s\n", primary_os_str,
+           (oneshot_action == PABL_ONESHOT_FASTBOOT_MENU) ? " [one-shot PABL-FB armed]" : "");
     printf("Manifest URL      : %s\n", g_cfg.update_manifest_url);
     if (io_rc != 0) {
         fprintf(stderr, "misc+0x2000 Error : %s\n", err);
@@ -4291,6 +4373,161 @@ static int cmd_sync_rtc_anchor(int argc, char **argv)
     return 0;
 }
 
+static int trigger_android_reboot(char *err, size_t err_sz)
+{
+#ifdef __ANDROID__
+    sync();
+
+    pid_t p1 = fork();
+    if (p1 < 0) {
+        log_msg("WARN", "fork() for reboot helper failed (%s), falling back to sys.powerctl=reboot",
+                strerror(errno));
+        if (__system_property_set("sys.powerctl", "reboot") != 0) {
+            if (err && err_sz) {
+                snprintf(err, err_sz, "fork failed and sys.powerctl reboot failed");
+            }
+            return -1;
+        }
+        return 0;
+    }
+
+    if (p1 == 0) {
+        (void)setsid();
+        pid_t p2 = fork();
+        if (p2 < 0) {
+            _exit(1);
+        }
+        if (p2 > 0) {
+            _exit(0);
+        }
+
+        int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) {
+                close(devnull);
+            }
+        }
+
+        /* Allow caller stdout to flush back to ksu.exec() before shutdown begins. */
+        usleep(200000);
+
+        pid_t svc_pid = fork();
+        if (svc_pid == 0) {
+            execl("/system/bin/svc", "svc", "power", "reboot", (char *)NULL);
+            _exit(127);
+        }
+
+        if (svc_pid > 0) {
+            for (int i = 0; i < 40; i++) {
+                if (is_shutdown_active()) {
+                    _exit(0);
+                }
+                int st = 0;
+                pid_t w = waitpid(svc_pid, &st, WNOHANG);
+                if (w == svc_pid) {
+                    if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+                        for (int j = 0; j < 15; j++) {
+                            if (is_shutdown_active()) {
+                                _exit(0);
+                            }
+                            usleep(100000);
+                        }
+                    }
+                    break;
+                }
+                usleep(100000);
+            }
+        }
+
+        log_kmsg_only("pabl_otad: svc power reboot did not trigger shutdown, falling back to sys.powerctl=reboot\n");
+        if (__system_property_set("sys.powerctl", "reboot") != 0) {
+            execl("/system/bin/reboot", "reboot", (char *)NULL);
+        }
+        _exit(0);
+    }
+
+    int st1 = 0;
+    while (waitpid(p1, &st1, 0) < 0 && errno == EINTR) {
+    }
+    return 0;
+#else
+    if (err && err_sz) {
+        snprintf(err, err_sz, "reboot unsupported on non-Android host (use --no-reboot)");
+    }
+    return -1;
+#endif
+}
+
+static int cmd_reboot_pabl(int argc, char **argv)
+{
+    int no_reboot = 0;
+    int force = 0;
+    const char *misc_override = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--no-reboot") == 0) {
+            no_reboot = 1;
+        } else if (strcmp(argv[i], "--force") == 0) {
+            force = 1;
+        } else if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
+            misc_override = argv[++i];
+            no_reboot = 1;
+        } else {
+            fprintf(stderr, "Usage: %s reboot-pabl [--no-reboot] [--force] [--misc-file <path>]\n", argv[0]);
+            return 1;
+        }
+    }
+
+    if (!force && !misc_override) {
+        int slot = detect_active_slot();
+        int has_pabl = 0;
+        if (slot >= 0) {
+            has_pabl = probe_slot_has_pabl(NULL, slot_suffix(slot), NULL, NULL);
+        } else {
+            has_pabl = probe_slot_has_pabl(NULL, "_a", NULL, NULL) ||
+                       probe_slot_has_pabl(NULL, "_b", NULL, NULL);
+        }
+        if (!has_pabl) {
+            fprintf(stderr,
+                    "reboot-pabl: active slot (%s) does not host PABL-FB (pass --force to override)\n",
+                    (slot >= 0) ? slot_suffix(slot) : "unknown");
+            return 1;
+        }
+    }
+
+    pabl_misc_cfg_t cfg;
+    char err[256] = {0};
+    if (arm_misc_oneshot_pabl_path(misc_override, &cfg, err, sizeof(err)) != 0) {
+        fprintf(stderr, "reboot-pabl: failed to arm misc+0x1000 flag: %s\n", err);
+        return 1;
+    }
+
+    const char *primary_name = pabl_primary_boot_name(cfg.primary_boot_esp);
+    if (!misc_override) {
+        log_msg("INFO", "Armed misc+0x1000 one-shot PABL-FB flag (primary_boot_os=%s, no_reboot=%d)",
+                primary_name, no_reboot);
+    }
+
+    if (no_reboot) {
+        printf("OK: armed misc+0x1000 one-shot PABL-FB flag (primary_boot_os=%s, reboot skipped)\n",
+               primary_name);
+        return 0;
+    }
+
+    printf("OK: armed misc+0x1000 one-shot PABL-FB flag (primary_boot_os=%s); rebooting...\n",
+           primary_name);
+    fflush(stdout);
+
+    if (trigger_android_reboot(err, sizeof(err)) != 0) {
+        fprintf(stderr, "reboot-pabl: armed flag, but reboot failed: %s\n", err);
+        return 1;
+    }
+    return 0;
+}
+
 static int cmd_config_set_url(const char *url)
 {
     if (!url || (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)) {
@@ -4439,6 +4676,25 @@ static int cmd_status(void)
         }
     }
 
+    {
+        pabl_misc_cfg_t misc_cfg;
+        int cfg_state = PABL_CFG_STATE_EMPTY;
+        char cfg_err[128] = {0};
+        if (read_misc_cfg_path(NULL, &misc_cfg, &cfg_state, cfg_err, sizeof(cfg_err)) != 0) {
+            printf("Primary Boot OS   : UNAVAILABLE (%s)\n", cfg_err);
+        } else if (cfg_state == PABL_CFG_STATE_EMPTY) {
+            printf("Primary Boot OS   : Post-ABL Fastboot (default)\n");
+        } else if (cfg_state == PABL_CFG_STATE_CORRUPT) {
+            printf("Primary Boot OS   : CORRUPT (%s)\n", cfg_err);
+        } else {
+            printf("Primary Boot OS   : %s%s\n",
+                   pabl_primary_boot_name(misc_cfg.primary_boot_esp),
+                   (misc_cfg.one_shot_action == PABL_ONESHOT_FASTBOOT_MENU)
+                       ? " [one-shot PABL-FB armed]"
+                       : "");
+        }
+    }
+
     pabl_update_hint_t hint;
     int hint_state = PABL_HINT_STATE_EMPTY;
     char hint_err[128] = {0};
@@ -4549,7 +4805,7 @@ int main(int argc, char **argv)
                 "Usage: %s <daemon|status|capture-pinned [--force]|update-prop|clear-error|"
                 "verify-boot <path>|init-baseline ...|update-hint-get|update-hint-set|"
                 "update-hint-dismiss|update-hint-clear|sync-rtc-anchor [--force]|"
-                "config-set-url <url>|stage-b64 ...|flash-pabl <img_path>>\n",
+                "reboot-pabl [--no-reboot] [--force]|config-set-url <url>|stage-b64 ...|flash-pabl <img_path>>\n",
                 argv[0]);
         return 1;
     }
@@ -4577,6 +4833,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "update-hint-dismiss") == 0) return cmd_update_hint_dismiss(argc, argv);
     if (strcmp(argv[1], "update-hint-clear") == 0) return cmd_update_hint_clear(argc, argv);
     if (strcmp(argv[1], "sync-rtc-anchor") == 0) return cmd_sync_rtc_anchor(argc, argv);
+    if (strcmp(argv[1], "reboot-pabl") == 0) return cmd_reboot_pabl(argc, argv);
     if (strcmp(argv[1], "config-set-url") == 0 && argc >= 3) return cmd_config_set_url(argv[2]);
     if (strcmp(argv[1], "stage-b64") == 0) return cmd_stage_b64(argc, argv);
     if (strcmp(argv[1], "flash-pabl") == 0) return cmd_flash_pabl(argc, argv);

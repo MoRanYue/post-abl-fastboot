@@ -28,7 +28,7 @@
 
 | 当前 \ 目标 | Android | FastbootD | Recovery | Bootloader | PABL-FB | UEFI ESP | EDL | Power Off |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Android | 系统重启 / `adb reboot` | `adb reboot fastboot` | `adb reboot recovery` | `adb reboot bootloader` | 重启后保持按住 `Vol Down` | 重启按住 `Vol Down` 进 `PABL-FB`，再选 `Boot to ESP` | `adb reboot edl`（若不可用则经 `PABL-FB`） | 系统关机 / `adb shell reboot -p` |
+| Android | 系统重启 / `adb reboot` | `adb reboot fastboot` | `adb reboot recovery` | `adb reboot bootloader` | 重启后保持按住 `Vol Down` / WebUI `Reboot to PABL-FB` / `pabl_otad reboot-pabl` | 重启按住 `Vol Down`（或用 WebUI / `pabl_otad reboot-pabl`）进 `PABL-FB`，再选 `Boot to ESP` | `adb reboot edl`（若不可用则经 `PABL-FB`） | 系统关机 / `adb shell reboot -p` |
 | FastbootD | `fastboot reboot` / 菜单 `Reboot system now` | `fastboot reboot fastboot` | `fastboot reboot recovery` / 菜单 `Enter recovery` | `fastboot reboot bootloader` / 菜单 `Reboot to bootloader` | 重启后保持按住 `Vol Down` | 重启按住 `Vol Down` 进 `PABL-FB`，再选 `Boot to ESP` | 经 `PABL-FB` | 菜单 `Power off` |
 | Recovery | 菜单 `Reboot system now` / `adb reboot` | 菜单 `Enter fastboot` / `adb reboot fastboot` | `adb reboot recovery` / 重启按 `Power + Vol Up + Vol Down` | 菜单 `Reboot to bootloader` / `adb reboot bootloader` | 重启后保持按住 `Vol Down` | 重启按住 `Vol Down` 进 `PABL-FB`，再选 `Boot to ESP` | 经 `PABL-FB`（或 Recovery 内 `adb reboot edl`） | 菜单 `Power off` |
 | Bootloader | 菜单 `START` / `fastboot reboot` / `fastboot continue` | `fastboot reboot fastboot` | `fastboot reboot recovery` / 菜单 `Recovery mode` | `fastboot reboot bootloader` / 菜单 `Restart bootloader` | `START` / `fastboot reboot` 后保持按住 `Vol Down` | 重启按住 `Vol Down` 进 `PABL-FB`，再选 `Boot to ESP` | 经 `PABL-FB` | 菜单 `Power off` |
@@ -41,7 +41,7 @@
 
 | 当前 \ 目标 | Android | FastbootD | Recovery | Bootloader | PABL-FB | UEFI ESP | EDL | Power Off |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Android | 重启按住 `Vol Down` 进 `PABL-FB`，再选 `Boot to Android` | `adb reboot fastboot` | `adb reboot recovery` | `adb reboot bootloader` | 重启后保持按住 `Vol Down` | 系统重启 / `adb reboot` | `adb reboot edl`（若不可用则经 `PABL-FB`） | 系统关机 / `adb shell reboot -p` |
+| Android | 重启按住 `Vol Down`（或用 WebUI / `pabl_otad reboot-pabl`）进 `PABL-FB`，再选 `Boot to Android` | `adb reboot fastboot` | `adb reboot recovery` | `adb reboot bootloader` | 重启后保持按住 `Vol Down` / WebUI `Reboot to PABL-FB` / `pabl_otad reboot-pabl` | 系统重启 / `adb reboot` | `adb reboot edl`（若不可用则经 `PABL-FB`） | 系统关机 / `adb shell reboot -p` |
 | FastbootD | 重启按住 `Vol Down` 进 `PABL-FB`，再选 `Boot to Android` | `fastboot reboot fastboot` | `fastboot reboot recovery` / 菜单 `Enter recovery` | `fastboot reboot bootloader` / 菜单 `Reboot to bootloader` | 重启后保持按住 `Vol Down` | `fastboot reboot` / 菜单 `Reboot system now` | 经 `PABL-FB` | 菜单 `Power off` |
 | Recovery | 重启按住 `Vol Down` 进 `PABL-FB`，再选 `Boot to Android` | 菜单 `Enter fastboot` / `adb reboot fastboot` | `adb reboot recovery` / 重启按 `Power + Vol Up + Vol Down` | 菜单 `Reboot to bootloader` / `adb reboot bootloader` | 重启后保持按住 `Vol Down` | 菜单 `Reboot system now` / `adb reboot` | 经 `PABL-FB`（或 Recovery 内 `adb reboot edl`） | 菜单 `Power off` |
 | Bootloader | 重启按住 `Vol Down` 进 `PABL-FB`，再选 `Boot to Android` | `fastboot reboot fastboot` | `fastboot reboot recovery` / 菜单 `Recovery mode` | `fastboot reboot bootloader` / 菜单 `Restart bootloader` | `START` / `fastboot reboot` 后保持按住 `Vol Down` | 菜单 `START` / `fastboot reboot` / `fastboot continue` | 经 `PABL-FB` | 菜单 `Power off` |

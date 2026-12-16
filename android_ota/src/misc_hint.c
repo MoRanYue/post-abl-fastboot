@@ -426,3 +426,139 @@ int pabl_clear_rtc_anchor_fd(int fd, char *err, size_t err_sz)
     }
     return 0;
 }
+
+const char *pabl_primary_boot_name(uint8_t target)
+{
+    switch (target) {
+    case PABL_PRIMARY_BOOT_ESP:
+        return "UEFI ESP";
+    case PABL_PRIMARY_BOOT_ANDROID:
+        return "Android (Trailing Boot)";
+    case PABL_PRIMARY_BOOT_FASTBOOT:
+    default:
+        return "Post-ABL Fastboot";
+    }
+}
+
+int pabl_read_misc_cfg_fd(int fd, pabl_misc_cfg_t *out_cfg, int *out_state,
+                          char *err, size_t err_sz)
+{
+    if (out_state) *out_state = PABL_CFG_STATE_EMPTY;
+    if (out_cfg) memset(out_cfg, 0, sizeof(*out_cfg));
+    if (fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "invalid fd");
+        return -1;
+    }
+
+    uint8_t blk[PABL_CFG_MISC_BLOCK_SIZE];
+    if (pread_full(fd, blk, sizeof(blk), PABL_CFG_MISC_OFFSET) != 0) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "pread misc+0x%llx failed: %s",
+                     (unsigned long long)PABL_CFG_MISC_OFFSET, strerror(errno));
+        }
+        return -1;
+    }
+
+    pabl_misc_cfg_t cfg;
+    memcpy(&cfg, blk, sizeof(cfg));
+
+    if (cfg.magic != PABL_CFG_MISC_MAGIC) {
+        if (out_state) *out_state = PABL_CFG_STATE_EMPTY;
+        return 0;
+    }
+
+    if (cfg.version != PABL_CFG_MISC_VERSION) {
+        if (out_state) *out_state = PABL_CFG_STATE_CORRUPT;
+        if (err && err_sz) {
+            snprintf(err, err_sz, "unsupported misc+0x1000 config version %u", cfg.version);
+        }
+        return 0;
+    }
+
+    uint32_t calc_crc = pabl_crc32_update(0U, &cfg, offsetof(pabl_misc_cfg_t, crc32));
+    if (calc_crc != cfg.crc32) {
+        if (out_state) *out_state = PABL_CFG_STATE_CORRUPT;
+        if (err && err_sz) {
+            snprintf(err, err_sz, "misc+0x1000 CRC mismatch (got 0x%08x, expected 0x%08x)",
+                     calc_crc, cfg.crc32);
+        }
+        return 0;
+    }
+
+    if (out_cfg) *out_cfg = cfg;
+    if (out_state) *out_state = PABL_CFG_STATE_VALID;
+    return 0;
+}
+
+int pabl_arm_oneshot_pabl_fd(int fd, pabl_misc_cfg_t *out_cfg,
+                             char *err, size_t err_sz)
+{
+    if (fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "invalid fd");
+        return -1;
+    }
+
+    uint8_t blk[PABL_CFG_MISC_BLOCK_SIZE];
+    if (pread_full(fd, blk, sizeof(blk), PABL_CFG_MISC_OFFSET) != 0) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "pread misc+0x%llx failed: %s",
+                     (unsigned long long)PABL_CFG_MISC_OFFSET, strerror(errno));
+        }
+        return -1;
+    }
+
+    pabl_misc_cfg_t prev;
+    memcpy(&prev, blk, sizeof(prev));
+    if (prev.magic == PABL_CFG_MISC_MAGIC && prev.version != PABL_CFG_MISC_VERSION) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "unsupported misc+0x1000 config version %u", prev.version);
+        }
+        return -1;
+    }
+
+    pabl_misc_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    if (prev.magic == PABL_CFG_MISC_MAGIC && prev.version == PABL_CFG_MISC_VERSION) {
+        uint32_t prev_crc = pabl_crc32_update(0U, &prev, offsetof(pabl_misc_cfg_t, crc32));
+        if (prev_crc == prev.crc32) {
+            cfg = prev;
+            if (cfg.primary_boot_esp > PABL_PRIMARY_BOOT_ANDROID) {
+                cfg.primary_boot_esp = PABL_PRIMARY_BOOT_FASTBOOT;
+            }
+        }
+    }
+
+    cfg.magic = PABL_CFG_MISC_MAGIC;
+    cfg.version = PABL_CFG_MISC_VERSION;
+    cfg.one_shot_action = PABL_ONESHOT_FASTBOOT_MENU;
+    cfg.crc32 = pabl_crc32_update(0U, &cfg, offsetof(pabl_misc_cfg_t, crc32));
+
+    memcpy(blk, &cfg, sizeof(cfg));
+    if (pwrite_full(fd, blk, sizeof(blk), PABL_CFG_MISC_OFFSET) != 0) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "pwrite misc+0x%llx failed: %s",
+                     (unsigned long long)PABL_CFG_MISC_OFFSET, strerror(errno));
+        }
+        return -1;
+    }
+    if (fsync(fd) != 0) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "fsync misc failed: %s", strerror(errno));
+        }
+        return -1;
+    }
+
+    pabl_misc_cfg_t verify;
+    int state = PABL_CFG_STATE_EMPTY;
+    if (pabl_read_misc_cfg_fd(fd, &verify, &state, err, err_sz) != 0 ||
+        state != PABL_CFG_STATE_VALID ||
+        memcmp(&verify, &cfg, sizeof(cfg)) != 0) {
+        if (err && err_sz && err[0] == '\0') {
+            snprintf(err, err_sz, "misc+0x1000 read-back verification mismatch");
+        }
+        return -1;
+    }
+
+    if (out_cfg) *out_cfg = cfg;
+    return 0;
+}

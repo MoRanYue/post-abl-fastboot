@@ -49,13 +49,18 @@
     <tr><th>Active Slot</th><td id="v_slot">-</td></tr>
     <tr><th>PABL-FB Slots</th><td id="v_slots_pabl">-</td></tr>
     <tr><th>Pinned PABL-FB</th><td id="v_pinned">-</td></tr>
+    <tr><th>Primary Boot OS</th><td id="v_primary_os">-</td></tr>
     <tr><th>misc+0x2000 State</th><td id="h_state">-</td></tr>
     <tr><th>Hint Latest PABL-FB</th><td id="h_pabl">-</td></tr>
     <tr><th>Hint Dismissed Code</th><td id="h_dismiss">-</td></tr>
     <tr><th>Hint Latest Module</th><td id="h_mod">-</td></tr>
     <tr><th>Checked Timestamp</th><td id="h_time">-</td></tr>
   </table>
-  <button onclick="loadState()">Reload Info</button>
+  <div class="row">
+    <button onclick="loadState()">Reload Info</button>
+    <button id="btn_reboot_pabl" onclick="rebootToPablFb()" disabled>Reboot to PABL-FB</button>
+    <span id="reboot_pabl_hint"></span>
+  </div>
 </div>
 
 <div class="box">
@@ -126,6 +131,7 @@ var STAGE_IMG = "/data/adb/pabl_ota/work/pabl_stage.img";
 var gState = null;
 var gRemotePabl = null;
 var gFlashing = false;
+var gRebooting = false;
 
 function shQuote(s) {
   return "'" + String(s).replace(/'/g, "'\\''") + "'";
@@ -146,9 +152,50 @@ function appendFlashLog(line) {
 
 function setFlashBusy(busy) {
   gFlashing = busy;
-  document.getElementById("btn_flash_file").disabled = busy;
-  document.getElementById("btn_flash_path").disabled = busy;
+  var lock = busy || gRebooting;
+  document.getElementById("btn_flash_file").disabled = lock;
+  document.getElementById("btn_flash_path").disabled = lock;
   updateOnlineFlashButton();
+  updateRebootButton();
+}
+
+function activeSlotHasPabl(st) {
+  if (!st) return false;
+  if (st.active_slot === "_a") return !!st.boot_a_has_pabl;
+  if (st.active_slot === "_b") return !!st.boot_b_has_pabl;
+  return !!(st.boot_a_has_pabl || st.boot_b_has_pabl);
+}
+
+function updateRebootButton() {
+  var btn = document.getElementById("btn_reboot_pabl");
+  var hint = document.getElementById("reboot_pabl_hint");
+  if (!btn || !hint) return;
+  if (gRebooting) {
+    btn.disabled = true;
+    hint.className = "warn";
+    hint.textContent = "Rebooting...";
+    return;
+  }
+  if (!gState) {
+    btn.disabled = true;
+    hint.className = "";
+    hint.textContent = "";
+    return;
+  }
+  if (!activeSlotHasPabl(gState)) {
+    btn.disabled = true;
+    hint.className = "err";
+    hint.textContent = "Active slot does not host PABL-FB";
+    return;
+  }
+  btn.disabled = gFlashing;
+  if (gState.oneshot_action === 1) {
+    hint.className = "ok";
+    hint.textContent = "One-shot PABL-FB flag armed";
+  } else {
+    hint.className = "";
+    hint.textContent = "";
+  }
 }
 
 function updateOnlineFlashButton() {
@@ -166,7 +213,7 @@ function updateOnlineFlashButton() {
     hint.textContent = "Remote update.json lacks valid 64-hex pabl_fb.sha256 (online flash blocked)";
     return;
   }
-  btn.disabled = gFlashing;
+  btn.disabled = gFlashing || gRebooting;
   hint.className = "ok";
   hint.textContent = "Ready: " + gRemotePabl.version + " (#" + gRemotePabl.versionCode + ")";
 }
@@ -224,7 +271,13 @@ async function loadState() {
     document.getElementById("v_slots_pabl").textContent =
       "boot_a=" + (st.boot_a_has_pabl ? "YES" : "NO") + " | boot_b=" + (st.boot_b_has_pabl ? "YES" : "NO");
     document.getElementById("v_pinned").textContent = st.pinned_pabl_sha256 ? st.pinned_pabl_sha256 : "(not set)";
+    var primaryText = st.primary_boot_os || "unknown";
+    if (st.oneshot_action === 1) {
+      primaryText += " [One-Shot PABL-FB Armed]";
+    }
+    document.getElementById("v_primary_os").textContent = primaryText;
     document.getElementById("f_targets").textContent = targetSlotDesc(st);
+    updateRebootButton();
 
     var hText = st.valid ? ("VALID (active=" + (st.update_active ? "YES" : "NO") + ", flags=0x" + st.flags.toString(16) + ")")
                          : (st.state === 0 ? "EMPTY" : "CORRUPT (" + st.error + ")");
@@ -508,6 +561,32 @@ async function refreshStatus() {
     pre.textContent = await runOtad("status");
   } catch (e) {
     pre.textContent = "ERROR: " + e.message;
+  }
+}
+
+async function rebootToPablFb() {
+  if (gFlashing || gRebooting) return;
+  if (!activeSlotHasPabl(gState)) {
+    setMsg("Active slot does not host PABL-FB.", "err");
+    return;
+  }
+  var slotDesc = (gState && gState.active_slot) ? gState.active_slot : "active";
+  var primaryDesc = (gState && gState.primary_boot_os) ? gState.primary_boot_os : "unknown";
+  if (!confirm("Arm one-shot misc+0x1000 flag and reboot into PABL-FB now?\n" +
+               "Active slot: " + slotDesc + "\n" +
+               "Persistent Primary Boot OS (" + primaryDesc + ") will be preserved.")) {
+    return;
+  }
+  gRebooting = true;
+  setFlashBusy(gFlashing);
+  setMsg("Arming misc+0x1000 one-shot flag and rebooting to PABL-FB...", "warn");
+  try {
+    var out = await runOtad("reboot-pabl");
+    setMsg(out.trim() || "Rebooting to PABL-FB...", "ok");
+  } catch (e) {
+    gRebooting = false;
+    setFlashBusy(gFlashing);
+    setMsg("Reboot to PABL-FB failed: " + e.message, "err");
   }
 }
 

@@ -54,6 +54,19 @@ extern "C" {
 #define PABL_LAST_ERR_FILE          "/data/adb/pabl_ota/last_error.txt"
 #define PABL_DEFAULT_MODULE_PROP    "/data/adb/modules/pabl_ota_bridge/module.prop"
 
+#define PABL_CFG_MISC_OFFSET        0x1000ULL
+#define PABL_CFG_MISC_BLOCK_SIZE    4096ULL
+#define PABL_CFG_MISC_MAGIC         0x4C424150U /* 'PABL' */
+#define PABL_CFG_MISC_VERSION       1U
+#define PABL_PRIMARY_BOOT_FASTBOOT  0U
+#define PABL_PRIMARY_BOOT_ESP       1U
+#define PABL_PRIMARY_BOOT_ANDROID   2U
+#define PABL_ONESHOT_NONE           0U
+#define PABL_ONESHOT_FASTBOOT_MENU  1U
+#define PABL_CFG_STATE_CORRUPT      -1
+#define PABL_CFG_STATE_EMPTY        0
+#define PABL_CFG_STATE_VALID        1
+
 #define PABL_UPD_MISC_OFFSET        0x2000ULL
 #define PABL_UPD_MISC_BLOCK_SIZE    4096ULL
 #define PABL_UPD_MISC_MAGIC         0x55424150U /* 'PABU' */
@@ -106,6 +119,22 @@ typedef struct __attribute__((packed)) {
 
 #ifndef __cplusplus
 _Static_assert(sizeof(pabl_trailing_boot_meta_t) == 64, "pabl_trailing_boot_meta_t must be 64 bytes");
+#endif
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t  primary_boot_esp;
+    uint8_t  one_shot_action;
+    uint8_t  disable_screen_log;
+    uint8_t  record_early_klog;
+    uint8_t  reserved[18];
+    uint32_t crc32;
+} pabl_misc_cfg_t;
+
+#ifndef __cplusplus
+_Static_assert(sizeof(pabl_misc_cfg_t) == 32, "pabl_misc_cfg_t must be 32 bytes");
+_Static_assert(offsetof(pabl_misc_cfg_t, crc32) == 28, "pabl_misc_cfg_t crc32 offset must be 28");
 #endif
 
 typedef struct __attribute__((packed)) {
@@ -211,6 +240,12 @@ int pabl_flash_front_pabl_fd(int fd, const uint8_t *img_buf, size_t img_size, ui
                              char *err, size_t err_sz);
 
 /* misc_hint.c */
+const char *pabl_primary_boot_name(uint8_t target);
+int pabl_read_misc_cfg_fd(int fd, pabl_misc_cfg_t *out_cfg, int *out_state,
+                          char *err, size_t err_sz);
+int pabl_arm_oneshot_pabl_fd(int fd, pabl_misc_cfg_t *out_cfg,
+                             char *err, size_t err_sz);
+
 int pabl_validate_ver_name(const char *s, int allow_empty);
 void pabl_sanitize_ver_name(char *s, size_t sz);
 int pabl_read_update_hint_fd(int fd, pabl_update_hint_t *out_hint, int *out_state,
