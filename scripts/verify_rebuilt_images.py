@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-Verify rebuilt PakalaPkg Android boot images and SM8750 UEFI FD payloads
-against unpacked reference structure and TB522 hardware requirements.
+Verify rebuilt PABL-FB Android boot images and UEFI FD payloads
+against declarative per-device profiles under config/devices/<soc>/<device>.json.
 """
+
+from __future__ import annotations
 
 import argparse
 import gzip
@@ -20,13 +22,11 @@ OUT = ROOT / "output"
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+
+import device_config  # noqa: E402
 import gpt_tool  # noqa: E402
+
 UNPACKED = ROOT / "unpacked_uefi_app"
-EXT_TB522 = ROOT / "extracted_tb522"
-EXT_RM10 = ROOT / "extracted_rm10"
-TB522_OVERLAY_DIR = ROOT / "src_overlay" / "Platforms" / "PakalaPkg" / "Device" / "lenovo-tb522"
-TB522_DEV_DIR = EXT_TB522 if EXT_TB522.exists() else TB522_OVERLAY_DIR
-RM10_DEV_DIR = EXT_RM10 if EXT_RM10.exists() else (ROOT / "src_overlay" / "Platforms" / "PakalaPkg" / "Device" / "nubia-rm10")
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -64,72 +64,30 @@ def parse_bootimg(path: Path) -> dict:
     }
 
 
-def check_bootshim(bootshim: bytes) -> dict:
+def check_bootshim(bootshim: bytes, expected_base: int, expected_size: int) -> dict:
     assert len(bootshim) == 0x70, f"Expected 0x70 bytes BootShim, got {len(bootshim)}"
     assert bootshim[0x38:0x3C] == b"ARM\x64", f"Missing ARM64 magic in BootShim: {bootshim[0x38:0x3C]!r}"
-    # Check trailing/embedded literal constants UEFI_BASE (0xFF300000) & UEFI_SIZE (0x00400000)
     u32s = struct.unpack("<" + "I" * (len(bootshim) // 4), bootshim)
     u64s = [struct.unpack_from("<Q", bootshim, i)[0] for i in range(0, len(bootshim) - 7, 4)]
-    has_base = (0xFF300000 in u32s) or (0xFF300000 in u64s)
-    has_size = (0x00400000 in u32s) or (0x00400000 in u64s)
-    assert has_base and has_size, f"BootShim missing 0xFF300000 / 0x00400000 constants"
+    has_base = (expected_base in u32s) or (expected_base in u64s)
+    has_size = (expected_size in u32s) or (expected_size in u64s)
+    assert has_base and has_size, (
+        f"BootShim missing 0x{expected_base:08x} / 0x{expected_size:08x} constants"
+    )
 
     ref_bs = UNPACKED / "BootShim.bin"
-    ref_sha = sha256_bytes(ref_bs.read_bytes()) if ref_bs.exists() else None
+    check_ref = (
+        ref_bs.exists()
+        and expected_base == 0xFF300000
+        and expected_size == 0x00400000
+    )
+    ref_sha = sha256_bytes(ref_bs.read_bytes()) if check_ref else None
     cur_sha = sha256_bytes(bootshim)
     return {
         "size": len(bootshim),
         "sha256": cur_sha,
         "matches_ref_bootshim": (cur_sha == ref_sha) if ref_sha else None,
         "ref_sha256": ref_sha,
-    }
-
-
-def parse_fv(fv_bytes: bytes) -> dict:
-    sig = fv_bytes[0x28:0x2C]
-    assert sig == b"_FVH", f"Invalid FV signature {sig!r}"
-    fv_len = struct.unpack_from("<Q", fv_bytes, 0x20)[0]
-    hdr_len = struct.unpack_from("<H", fv_bytes, 0x30)[0]
-    assert fv_len <= len(fv_bytes), f"FV length {fv_len} > buffer {len(fv_bytes)}"
-
-    # Walk FFS files
-    off = align_up(hdr_len, 8)
-    files = []
-    while off + 24 <= fv_len:
-        # Check empty padding (0xFF or 0x00)
-        hdr = fv_bytes[off : off + 24]
-        if hdr == b"\xff" * 24 or hdr == b"\x00" * 24:
-            break
-        f_guid = str(uuid.UUID(bytes_le=hdr[:16]))
-        f_type = hdr[18]
-        f_attr = hdr[19]
-        f_size = int.from_bytes(hdr[20:23], "little")
-        f_state = hdr[23]
-        hdr_sz = 24
-        if f_attr & 0x01:  # FFS_ATTRIB_LARGE_FILE
-            if off + 32 > fv_len:
-                break
-            f_size = struct.unpack_from("<Q", fv_bytes, off + 24)[0]
-            hdr_sz = 32
-        if f_size < hdr_sz or off + f_size > fv_len:
-            break
-
-        body = fv_bytes[off + hdr_sz : off + f_size]
-        sections = parse_sections(body)
-        ui = next((s["data"].decode("utf-16le", "ignore").rstrip("\x00") for s in sections if s["type"] == 0x15), "")
-        files.append({
-            "guid": f_guid,
-            "type": f_type,
-            "size": f_size,
-            "ui": ui,
-            "sections": sections,
-        })
-        off = align_up(off + f_size, 8)
-
-    return {
-        "fv_length": fv_len,
-        "file_count": len(files),
-        "files": files,
     }
 
 
@@ -152,6 +110,54 @@ def parse_sections(body: bytes) -> list:
     return res
 
 
+def parse_fv(fv_bytes: bytes) -> dict:
+    sig = fv_bytes[0x28:0x2C]
+    assert sig == b"_FVH", f"Invalid FV signature {sig!r}"
+    fv_len = struct.unpack_from("<Q", fv_bytes, 0x20)[0]
+    hdr_len = struct.unpack_from("<H", fv_bytes, 0x30)[0]
+    assert fv_len <= len(fv_bytes), f"FV length {fv_len} > buffer {len(fv_bytes)}"
+
+    off = align_up(hdr_len, 8)
+    files = []
+    while off + 24 <= fv_len:
+        hdr = fv_bytes[off : off + 24]
+        if hdr == b"\xff" * 24 or hdr == b"\x00" * 24:
+            break
+        f_guid = str(uuid.UUID(bytes_le=hdr[:16]))
+        f_type = hdr[18]
+        f_attr = hdr[19]
+        f_size = int.from_bytes(hdr[20:23], "little")
+        hdr_sz = 24
+        if f_attr & 0x01:
+            if off + 32 > fv_len:
+                break
+            f_size = struct.unpack_from("<Q", fv_bytes, off + 24)[0]
+            hdr_sz = 32
+        if f_size < hdr_sz or off + f_size > fv_len:
+            break
+
+        body = fv_bytes[off + hdr_sz : off + f_size]
+        sections = parse_sections(body)
+        ui = next(
+            (s["data"].decode("utf-16le", "ignore").rstrip("\x00") for s in sections if s["type"] == 0x15),
+            "",
+        )
+        files.append({
+            "guid": f_guid,
+            "type": f_type,
+            "size": f_size,
+            "ui": ui,
+            "sections": sections,
+        })
+        off = align_up(off + f_size, 8)
+
+    return {
+        "fv_length": fv_len,
+        "file_count": len(files),
+        "files": files,
+    }
+
+
 def extract_inner_fv(fd_bytes: bytes) -> tuple[dict, dict, bytes]:
     outer = parse_fv(fd_bytes)
     comp_guid = "9e21fd93-9c72-4c15-8c4b-e77f1db2d792"
@@ -159,13 +165,10 @@ def extract_inner_fv(fd_bytes: bytes) -> tuple[dict, dict, bytes]:
     assert comp_file is not None, "Missing compressed FvMain container FFS in outer FV"
     guid_sec = next((s for s in comp_file["sections"] if s["type"] == 0x02), None)
     assert guid_sec is not None, "Missing EFI_SECTION_GUID_DEFINED in outer FV"
-    # EFI_GUID_DEFINED_SECTION body (after 4-byte common section header): GUID(16) + DataOffset(2) + Attr(2)
     sec_guid = str(uuid.UUID(bytes_le=guid_sec["data"][:16]))
     data_offset, _attrs = struct.unpack_from("<HH", guid_sec["data"], 16)
-    # DataOffset in EFI_GUID_DEFINED_SECTION is relative to start of section header (4 bytes earlier)
     lzma_blob = guid_sec["data"][data_offset - 4 :]
     inner_stream = lzma.decompress(lzma_blob)
-    # Inside decompressed inner stream is an EFI_SECTION_FIRMWARE_VOLUME_IMAGE (type 0x17)
     inner_secs = parse_sections(inner_stream)
     fv_sec = next((s for s in inner_secs if s["type"] == 0x17), None)
     assert fv_sec is not None, f"Missing FV_IMAGE section inside LZMA stream (guid={sec_guid})"
@@ -174,13 +177,16 @@ def extract_inner_fv(fd_bytes: bytes) -> tuple[dict, dict, bytes]:
 
 
 def has_arm64_movz_imm16(pe: bytes, imm16: int) -> bool:
-    # MOVZ Wd, #imm16 -> opcode 0x52800000 | (imm16 << 5) | Rd (bits 0..4)
     target = 0x52800000 | ((imm16 & 0xFFFF) << 5)
     for off in range(0, len(pe) - 3, 4):
         insn = struct.unpack_from("<I", pe, off)[0]
         if (insn & 0xFFFFFFE0) == target:
             return True
     return False
+
+
+def has_le_u32(pe: bytes, val: int) -> bool:
+    return struct.pack("<I", val) in pe
 
 
 def has_arm64_lt_30000(pe: bytes) -> bool:
@@ -190,8 +196,6 @@ def has_arm64_lt_30000(pe: bytes) -> bool:
         or has_le_u32(pe, 30000)
     ):
         return True
-    # MOVZ Xd, #30000 (64-bit) or Clang strength-reduction:
-    # `lsr xN, xM, #4` (0xD344FC00) followed by `cmp xN, #1875` (0xF11D4C1F, 1875*16 == 30000)
     movz64_target = 0xD2800000 | ((30000 & 0xFFFF) << 5)
     cmp_1875 = 0xF100001F | (1875 << 10)
     for off in range(0, len(pe) - 7, 4):
@@ -206,10 +210,6 @@ def has_arm64_lt_30000(pe: bytes) -> bool:
                     if (insn2 & 0xFFFFFC1F) == cmp_1875 and ((insn2 >> 5) & 0x1F) == rd1:
                         return True
     return False
-
-
-def has_le_u32(pe: bytes, val: int) -> bool:
-    return struct.pack("<I", val) in pe
 
 
 def check_mem_pair(pe: bytes, addr: int, length: int) -> bool:
@@ -273,7 +273,6 @@ def find_adrp_add_refs(pe: bytes, target_rva: int) -> list[int]:
 
 
 def has_arm64_dc_cvac(pe: bytes) -> bool:
-    # ARM64 `dc cvac, <Xt>` instruction encoding: 0xD50B7A20 | Rt (Rt = 0..30)
     for off in range(0, len(pe) - 3, 4):
         insn = struct.unpack_from("<I", pe, off)[0]
         if (insn & 0xFFFFFFE0) == 0xD50B7A20:
@@ -309,9 +308,12 @@ def verify_bds_linuxloader_only(bds_pe: bytes) -> dict:
     }
 
 
-def collect_inf_guids(ext_dir: Path) -> set[str]:
+def collect_inf_guids(dev_dir: Path) -> set[str]:
     guids = set()
-    for inf in (ext_dir / "Binaries").rglob("*.inf"):
+    bin_dir = dev_dir / "Binaries"
+    if not bin_dir.is_dir():
+        return guids
+    for inf in bin_dir.rglob("*.inf"):
         txt = inf.read_text(encoding="utf-8", errors="ignore")
         m = re.search(r"FILE_GUID\s*=\s*([0-9A-Fa-f-]+)", txt)
         if m:
@@ -319,16 +321,536 @@ def collect_inf_guids(ext_dir: Path) -> set[str]:
     return guids
 
 
-def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
+def resolve_device_dirs(cfg: dict) -> tuple[Path, Path]:
+    overlay_dir = ROOT / "src_overlay" / "Platforms" / cfg["package"] / "Device" / cfg["device"]
+    ext_name = (cfg.get("verify") or {}).get("local_extracted_dir") or ""
+    if ext_name:
+        ext_dir = ROOT / ext_name
+        if ext_dir.exists():
+            return overlay_dir, ext_dir
+    return overlay_dir, overlay_dir
+
+
+def verify_universal_core(
+    img_path: Path,
+    cfg: dict,
+    pei_pe: bytes,
+    fb_pe: bytes,
+    ram_pe: bytes,
+    smbios_pe: bytes,
+    ll_pe: bytes,
+    cpudxe_pe: bytes,
+    dxe_pe: bytes,
+) -> None:
+    vcfg = cfg["verify"]
+    sec_tok = (vcfg.get("sec_finder_token") or "PakalaSecFinder").encode("ascii")
+
+    assert sec_tok in pei_pe, f"{img_path.name}: PeiUniCore missing {sec_tok!r}"
+    assert b"Scheduler Protocol Address not found (variant 1)" not in pei_pe, (
+        f"{img_path.name}: PeiUniCore still contains upstream broken SecProtocolFinderLib"
+    )
+    assert b"Display Reserved" in pei_pe and b"Project Mu on Surface Duo" in pei_pe, (
+        f"{img_path.name}: PeiUniCore missing FrameBufferSerialPortLib (USE_SCREEN_FOR_SERIAL_OUTPUT=1)"
+    )
+    assert b"UEFI RESV" in pei_pe, (
+        f"{img_path.name}: PeiUniCore missing UEFI RESV ring-buffer logger"
+    )
+    assert b"PrePi: ABL FDT handoff" in pei_pe, (
+        f"{img_path.name}: PeiUniCore missing ABL FDT handoff log string"
+    )
+    abl_hob_guid_bytes = uuid.UUID("6f8e2c41-9b3a-4d7e-a51c-824f913b70e4").bytes_le
+    assert abl_hob_guid_bytes in pei_pe, (
+        f"{img_path.name}: PeiUniCore missing gPablAblFdtHobGuid"
+    )
+    assert has_le_u32(pei_pe, 0x444C534D) or has_arm64_movz_imm16(pei_pe, 0x534D), (
+        f"{img_path.name}: PeiUniCore missing LIVE_RING seal magic 'MSLD'"
+    )
+
+    assert b"Skipping low RAM entry" in ram_pe, (
+        f"{img_path.name}: RamPartitionDxe missing underflow fix"
+    )
+    assert has_arm64_dc_cvac(fb_pe), (
+        f"{img_path.name}: SimpleFbDxe missing dc cvac (WriteBackDataCacheRange)"
+    )
+
+    exp_res = vcfg.get("expected_resolution") or []
+    if len(exp_res) == 2:
+        w, h = int(exp_res[0]), int(exp_res[1])
+        w_ok = has_arm64_movz_imm16(fb_pe, w) or has_le_u32(fb_pe, w)
+        h_ok = has_arm64_movz_imm16(fb_pe, h) or has_le_u32(fb_pe, h)
+        assert w_ok and h_ok, f"{img_path.name}: SimpleFbDxe does not encode {w}x{h}"
+
+    for tok in vcfg.get("smbios_tokens") or []:
+        assert tok.encode("ascii") in smbios_pe, (
+            f"{img_path.name}: SmBiosTableDxe missing token {tok!r}"
+        )
+
+    for s in [
+        b"[EXC] Recursive exception suppressed",
+        b"[EXC] Holding 5s before warm reset",
+    ]:
+        assert s in cpudxe_pe, (
+            f"{img_path.name}: ArmCpuDxe missing hardened exception handler symbol {s!r}"
+        )
+        assert s in dxe_pe, (
+            f"{img_path.name}: DxeCore missing hardened exception handler symbol {s!r}"
+        )
+    assert b"Recursive exception occurred while dumping the CPU state" not in cpudxe_pe, (
+        f"{img_path.name}: ArmCpuDxe still contains legacy MemoryProtectionExceptionHandler string"
+    )
+
+    assert b"UEFI RESV" in ll_pe, (
+        f"{img_path.name}: LinuxLoader missing BaseDebugLibSerialPort / UEFI RESV logger"
+    )
+    assert b"[M3/5]" not in ll_pe and b"[M4/5]" not in ll_pe and b"[M5b/5]" not in ll_pe, (
+        f"{img_path.name}: LinuxLoader still contains debug milestone wait banners"
+    )
+    assert b"\v[Fastboot] Log output confined to bottom 1/3" in ll_pe, (
+        f"{img_path.name}: LinuxLoader missing bottom 1/3 Fastboot log window banner"
+    )
+
+    expected_vidpid = struct.pack("<HH", 0x18D1, 0xD00D)
+    old_vidpid = struct.pack("<HH", 0x045E, 0x0C2F)
+    assert ll_pe.count(expected_vidpid) >= 2, (
+        f"{img_path.name}: LinuxLoader missing expected Fastboot USB VID/PID 18D1:D00D (HS+SS)"
+    )
+    assert old_vidpid not in ll_pe, (
+        f"{img_path.name}: LinuxLoader still contains old Surface Duo USB VID/PID 045E:0C2F"
+    )
+
+    assert (
+        (has_arm64_movz_imm16(ll_pe, 0x96E3) or has_le_u32(ll_pe, 0x004796E3))
+        and (has_arm64_movz_imm16(ll_pe, 0x77C7) or has_le_u32(ll_pe, 0x009177C7))
+        and (has_arm64_movz_imm16(ll_pe, 0x6BFE) or has_le_u32(ll_pe, 0x004D6BFE))
+    ), (
+        f"{img_path.name}: LinuxLoader missing Gemini (#4796E3 -> #9177C7) or DeepSeek (#4D6BFE) RGB span colors"
+    )
+    assert has_arm64_lt_30000(ll_pe), (
+        f"{img_path.name}: LinuxLoader missing 30000ms Fastboot battery refresh interval"
+    )
+
+    banner_model = vcfg.get("banner_model") or ""
+    abl_product = vcfg.get("abl_product") or ""
+    core_ll_strings = [
+        b"Boot to ESP",
+        b"Boot to Android",
+        b"Android (Trailing Boot)",
+        b"Toggle Primary Boot OS",
+        b"Reboot to Post-ABL Fastboot",
+        b"Reboot to ABL",
+        b"Reboot to EDL\x00",
+        b"Boot to Alternate Slot",
+        b"oem reboot-post-abl",
+        b"oem reboot-edl\x00",
+        b"oem boot-android\x00",
+        b"Rebooting the device into EDL mode",
+        b"PM_PON_SOFT_SPARE(0x7148)",
+        b"Post-ABL misc cfg CRC mismatch",
+        b"LinuxLoader: Post-ABL Fastboot one-shot flag detected",
+        "EDL".encode("utf-16le") + b"\x00\x00",
+        "\\EFI\\BOOT\\BOOTAA64.EFI".encode("utf-16le"),
+        b"Error Reading the secure state",
+        b"VBRwDevice failed with",
+        "devinfo".encode("utf-16le"),
+        b"devinfo-source\x00",
+        b"Battery Voltage - %u mV (Critical: %u mV, %a)\x00",
+        b"LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately\x00",
+        b"Battery Voltage - unavailable\x00",
+        b"Warning: unable to read charger flash status (%r), bypassing check\n",
+        b"Trailing Boot - present (%a), OEM Key: match (%a)\x00",
+        b"Trailing Boot - present (%a), OEM Key: mismatch (%a)\x00",
+        b"Trailing Boot - present (%a), OEM Key: no-avb (%a)\x00",
+        b"Trailing Boot - absent, OEM Key: ready (%a)\x00",
+        b"Trailing Boot - corrupt, OEM Key: ready (%a)\x00",
+        b"PABL-FB Version - %a\x00",
+        b"Post-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)",
+        b"\nVolume up/down to browse menu, Power to select\n\n",
+        b"Gemini\x00",
+        b"DeepSeek\x00",
+        b"is-userspace\x00",
+        b"MarkCurrentSlotSuccessful: Slot %s attr 0x%lx -> 0x%lx",
+        b"Error writing primary GPT header",
+        b"Failed to load/authenticate boot image: %r",
+        b"fetch:\x00",
+        b"max-fetch-size\x00",
+        b"Flashing is not allowed for Critical Partitions\n\x00",
+        b"Erase is not allowed for Critical Partitions\n\x00",
+        b"misc cleared; Post-ABL persistent config reset and reloaded\x00",
+        b"misc flashed; Post-ABL persistent config reloaded\x00",
+        "shrm".encode("utf-16le") + b"\x00\x00",
+        "cpucp".encode("utf-16le") + b"\x00\x00",
+        "storsec".encode("utf-16le") + b"\x00\x00",
+        "pvmfw".encode("utf-16le") + b"\x00\x00",
+        "persist".encode("utf-16le") + b"\x00\x00",
+        "modemst".encode("utf-16le") + b"\x00\x00",
+        "fsg".encode("utf-16le") + b"\x00\x00",
+        "mibib".encode("utf-16le") + b"\x00\x00",
+        b"oem allow-rpmb-operations\x00",
+        b"allow-rpmb-operations\x00",
+        b"allow-rpmb-operations: 1 (volatile)\x00",
+        b"oem rpmb-info\x00",
+        b"Usage: fastboot oem rpmb-info [all]\x00",
+        b"devinfo_source: %a\x00",
+        b"rollback_index[4..31]: all 0\x00",
+        b"rollback_index: unavailable (source!=rpmb)\x00",
+        b"rollback-index:\x00",
+        b"oem clearindex\x00",
+        b"RPMB operations disabled, enable allow-rpmb-operations first\x00",
+        b"Cleared rollback indices: 0..31\x00",
+        b"oem toggle-log-display\x00",
+        b"log-display\x00",
+        b"Usage: fastboot oem toggle-log-display <0|1>\x00",
+        b"log-display: 1 (persistent)\x00",
+        b"log-display: 0 (persistent)\x00",
+        b"Failed to persist log-display setting to misc\x00",
+        b"oem record-early-klog\x00",
+        b"record-early-klog\x00",
+        b"Usage: fastboot oem record-early-klog <0|1>\x00",
+        b"record-early-klog: 1 (persistent)\x00",
+        b"record-early-klog: 0 (persistent)\x00",
+        b"Failed to persist record-early-klog setting to misc\x00",
+        b"/soc/qcom_ramoops\x00",
+        b"Flash %s success\x00",
+        "_ab".encode("utf-16le"),
+        b"oem verify-oem-rot\x00",
+        b"oem-rot-status\x00",
+        b"oem-rot-source\x00",
+        b"oem-rot-pk-len\x00",
+        b"oem-rot-pk-sha256\x00",
+        b"oem-rot-digest-sha256\x00",
+        b"oem-rot-os-ver\x00",
+        b"oem-rot-spl\x00",
+        b"oem-rot-frs\x00",
+        b"frs_devinfo: %a",
+        b"OEM RoT PASS\x00",
+        b"NoAVB KeyMint: PkSha256=%a\n\x00",
+        b"NoAVB KeyMint: RotSha256=%a\n\x00",
+        b"NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n",
+        b"NoAVB KeyMint: VBSendMilestone -> %r\n",
+        b"KeyMasterGetFRSAndUDS: Get FRSAndUDS err",
+        "vbmeta_system_a".encode("utf-16le"),
+        b"ErasePartition: zeroed head=0x%lx tail=0x%lx (part=0x%lx)\n\x00",
+        b"ErasePartition: head zero-wipe failed: %r\n\x00",
+        b"0x%llx\x00",
+        b"oem super-partition-state\x00",
+        b"Usage: fastboot oem super-partition-state [all]\x00",
+        b"Super partition unhealthy\x00",
+        b"super partition healthy\x00",
+        b"WARNING: logical %a unhealthy (%a, fs=%a, m0=0x%x, m400=0x%x)\x00",
+        b"WARNING: logical %a unhealthy (%a, fs=%a)\x00",
+        b"WARNING: super state unhealthy (%a)\x00",
+        b"Super Partition - UNHEALTHY (%a)\x00",
+        b"Super Partition - healthy (%a, %u parts)\x00",
+        b"system_dlkm\x00",
+        b"vendor_dlkm\x00",
+        b"system_ext\x00",
+        "logfs".encode("utf-16le"),
+        "FASTBOOT".encode("utf-16le"),
+        "INDEX.TXT".encode("utf-16le"),
+        "FBLOG%u.TXT".encode("utf-16le"),
+        b"=== PABL-FB MU_RING_LOG",
+        b"init_boot\x00",
+        "init_boot".encode("utf-16le"),
+        b"Failed to load Bootconfig",
+        b"DTBO size is too big: 0x%x\n",
+        b"ramoops.mem_address=0x%llx",
+        b"pabl_ramoops@%llx",
+        "KERNEL".encode("utf-16le"),
+        "KLOG%u.TXT".encode("utf-16le"),
+        "KPANIC.TXT".encode("utf-16le"),
+        "PREVLOG.TXT".encode("utf-16le"),
+        b"cmd-boot-start",
+        b"exit-bs",
+        b"GPT entry not found on Lun:%d for partition %s, skipping\n",
+        b"Error in GPT header, GUID is not match for %s!\n",
+        b"update partition table (erase LUN data)\n",
+        b"update partition GPT (don't erase LUN data)\n",
+        b"Skipping LUN erase before GPT update\n",
+        "partition-erase".encode("utf-16le"),
+        b"PatchGpt: backup=0x%lx entries=0x%lx last=0x%lx trail=%u extend=%u\n",
+        b"PatchGpt: entry %u [%lu..%lu] overlaps entry %u [%lu..%lu]\n",
+        b"GPT: Primary and backup header geometry mismatch\n",
+        b"Single-sided GPT requires unlock_critical",
+        b"PABL-FB: primary-only GPT; synthesizing backup GPT",
+        b"PABL-FB: backup-only GPT; synthesizing primary GPT",
+        b"GPT primary entry array CRC mismatch",
+        b"GPT backup entry array CRC mismatch",
+        b"GPT primary/backup entries mismatch",
+        b"WriteGpt: Phase 1 backup GPT flushed",
+        b"QueryKernelMemoryRegion: using PlatformMemoryMap Kernel",
+        b"StockABL: FDT=",
+        b"BootLinux: using StockABL cmdline",
+        b"BootLinux: using StockABL bootconfig",
+        b"GetSocDtb: selected DtbIdx=",
+        b"GetBoardDtb: selected DtboIdx=",
+        b"androidboot.verifiedbootstate=green",
+        b"androidboot.vbmeta.device_state=locked",
+        b"androidboot.vbmeta.digest=",
+        b"pabl.erofs\x00",
+        b"init.pabl\x00",
+        b"/data/s2\x00",
+        b"pabl-init: bound /vendor/etc/fstab.qcom",
+        b"ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)",
+        b"trailing-boot\x00",
+        b"primary-boot-os\x00",
+        b"has-slot:kernel_boot\x00",
+        b"partition-type:kernel_boot_a\x00",
+        b"has-slot:pabl_fb\x00",
+        b"partition-type:pabl_fb_a\x00",
+        b"has-slot:raw_boot\x00",
+        b"partition-type:raw_boot_a\x00",
+        b"Trailing non-zero data at 0x%lx after payload (0x%lx)\x00",
+        b"TrailingBoot meta CRC mismatch",
+        b"Flashed %s @ 0x%lx (%lu B)",
+        b"Kept compact AVB meta (%lu B) for KeyMint",
+        b"Flashed PABL-FB to %s (%lu B)",
+        b"Trailing kernel preserved (%lu B)",
+        b"UEFI/PABL-FB image detected; use 'flash pabl_fb'",
+        b"Redirected %s -> trailing kernel (PABL-FB kept)",
+        b"Redirected erase %s -> trailing (PABL-FB kept)",
+        b"Erased trailing kernel on %s",
+        b"Refusing to erase pabl_fb; use 'erase raw_boot'",
+        b"Flashed raw %s (%lu B)",
+        b"Erased raw %s",
+        b"%s lacks PABL-FB; flash pabl_fb or raw_boot",
+        b"oem boot-recovery",
+        b"detected Recovery boot from StockABL handoff",
+        b"boot-linux-exit",
+        b"fastboot-init",
+        b"pending OTA verification (Successful=0",
+        b"androidboot.pabl_fb.ver_code=",
+        b"androidboot.pabl_fb.ver_name=",
+        b"pabl-fb-version",
+        b"pabl-fb-version-code",
+        b"PABL-FB update available:",
+        b"BootUpdateHint:",
+        b"Avoid flashing between 00:00 and 06:00!",
+    ]
+    if banner_model:
+        core_ll_strings.append(banner_model.encode("ascii") + b"\x00")
+    if abl_product:
+        core_ll_strings.append(b"\x00" + abl_product.encode("ascii") + b"\x00")
+
+    for s in core_ll_strings:
+        assert s in ll_pe, f"{img_path.name}: LinuxLoader missing Core string {s!r}"
+
+    for u16_s in ["kernel_boot", "pabl_fb", "raw_boot", "_ab", "vbmeta_a"]:
+        assert u16_s.encode("utf-16le") in ll_pe, (
+            f"{img_path.name}: LinuxLoader missing UTF-16LE trailing target {u16_s!r}"
+        )
+
+    for legacy_s in [
+        b"Press Volume Up or Down button to change selection",
+        b"Press Power button to select",
+        b"Baseband Version - %a\x00",
+        b"Serial Number - %a\x00",
+        b"rollback-index:%u\x00",
+        b"RPMB Region Info - %a\x00",
+        b"Oemowninfo Region Info - %a\x00",
+        b"\x00gsn\x00",
+        b"\x00Andromeda\x00",
+        b" 0x%llx\x00",
+        b"Error in GPT header, GUID is not match!\n",
+        b"oem allow-dangerous-commands\x00",
+        b"allow-dangerous-commands\x00",
+        b"Fetch is not allowed in Lock State\x00",
+        b"Fastboot boot command is not available in locked device",
+        b"ramoops.mem_address=0xf3000000",
+        b"pakala_ramoops@f3000000",
+        b"tb522fastboot",
+        b"androidboot.verifiedbootstate=orange",
+        b"boot-trailing-auth",
+        b"boot-linux-addr",
+        b"boot-linux-dt",
+        b"boot-linux-pre-ebs",
+    ]:
+        assert legacy_s not in ll_pe, (
+            f"{img_path.name}: LinuxLoader still contains legacy/hardcoded string {legacy_s!r}"
+        )
+
+    assert (b"metadata\x00" + b"\x00" * 27 + b"partition-size:") not in ll_pe, (
+        f"{img_path.name}: LinuxLoader part_info[] still hardcodes metadata (should report raw)"
+    )
+    for p_entry in [
+        b"system\x00" + b"\x00" * 29 + b"partition-size:",
+        b"userdata\x00" + b"\x00" * 27 + b"partition-size:",
+        b"cache\x00" + b"\x00" * 30 + b"partition-size:",
+    ]:
+        assert p_entry in ll_pe, (
+            f"{img_path.name}: LinuxLoader part_info[] missing {p_entry[:8]!r}"
+        )
+    userdata_part_prefix = (
+        b"userdata" + b"\x00" * 28
+        + b"partition-size:" + b"\x00" * 49
+        + b"partition-type:" + b"\x00" * 49
+    )
+    ud_off = ll_pe.find(userdata_part_prefix)
+    assert ud_off >= 0, f"{img_path.name}: LinuxLoader missing part_info[userdata] struct"
+    assert ll_pe[ud_off + 228 : ud_off + 233] == b"f2fs\x00", (
+        f"{img_path.name}: LinuxLoader part_info[userdata] type_response is not f2fs"
+    )
+
+    assert uuid.UUID("fa5f306b-f47d-4ac4-a47d-882f8204ec30").bytes_le in ll_pe, (
+        f"{img_path.name}: LinuxLoader missing gQcomSpmiProtocolGuid"
+    )
+    assert uuid.UUID("BC0330EB-3410-4951-A617-03898DBE3372").bytes_le in ll_pe, (
+        f"{img_path.name}: LinuxLoader missing gEfiLogFSPartitionGuid"
+    )
+    assert uuid.UUID("1b596d0d-481f-cb9b-a305-34826d76c153").bytes_le in ll_pe, (
+        f"{img_path.name}: LinuxLoader missing gQcomPmicRtcProtocolGuid"
+    )
+
+    assert struct.pack("<I", 0x4C424150) in ll_pe or has_arm64_movz_imm16(ll_pe, 0x4150), (
+        f"{img_path.name}: LinuxLoader missing misc control magic 'PABL'"
+    )
+    assert has_le_u32(ll_pe, 0x55424150) or has_arm64_movz_imm16(ll_pe, 0x4150), (
+        f"{img_path.name}: LinuxLoader missing update hint magic 'PABU'"
+    )
+    assert has_le_u32(ll_pe, 0x52424150) or has_arm64_movz_imm16(ll_pe, 0x4150), (
+        f"{img_path.name}: LinuxLoader missing RTC anchor magic 'PABR'"
+    )
+    assert has_le_u32(ll_pe, 0x444C534D) or has_arm64_movz_imm16(ll_pe, 0x534D), (
+        f"{img_path.name}: LinuxLoader missing LIVE_RING seal magic 'MSLD'"
+    )
+    assert struct.pack("<I", 0x54424150) in ll_pe or has_arm64_movz_imm16(ll_pe, 0x4150), (
+        f"{img_path.name}: LinuxLoader missing trailing boot magic 'PABT'"
+    )
+
+
+def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
+    oem = cfg["oem_profile"]
+    has_owninfo = bool(oem.get("has_oemowninfo", False))
+    has_rpmb_region = bool(oem.get("has_rpmb_region", False))
+    has_boardid = bool(oem.get("has_boardid_dxe", False))
+    has_unlock_sn = bool(oem.get("has_bl_unlock_sn", False))
+    wifi_only_no_imei = bool(oem.get("wifi_only_no_imei", False))
+
+    if has_owninfo:
+        for s in [
+            "oemowninfo".encode("utf-16le"),
+            b"gserialno\x00",
+            b"pserialno\x00",
+            b"build.display.id\x00",
+            b"modelname\x00",
+            b"oemowninfo-region\x00",
+            b"oem oemowninfo-get\x00",
+            b"No arg input,please check\x00",
+            b"channelid\x00",
+            b" androidboot.lenovo.psn=\x00",
+            b" androidboot.lenovo.gsn=\x00",
+            b" androidboot.lenovo.wifiaddr=\x00",
+            b" androidboot.lenovo.btaddr=\x00",
+            b" androidboot.countrycode=\x00",
+            b"Build Display ID - %a\x00",
+            b"GSerialno - %a\x00",
+            b"PSerialno - %a\x00",
+            b"oemowninfo_region: %a\x00",
+        ]:
+            assert s in ll_pe, f"{img_path.name}: LinuxLoader missing oemowninfo symbol {s!r}"
+    else:
+        assert b"Serialno - %a\x00" in ll_pe, (
+            f"{img_path.name}: LinuxLoader missing non-oemowninfo 'Serialno - %a' label"
+        )
+        for leak in [
+            "oemowninfo".encode("utf-16le"),
+            b"gserialno\x00",
+            b"pserialno\x00",
+            b"build.display.id\x00",
+            b"oemowninfo-region\x00",
+            b"oem oemowninfo-get\x00",
+            b"androidboot.lenovo.gsn=",
+            b"GSerialno - %a\x00",
+            b"PSerialno - %a\x00",
+        ]:
+            assert leak not in ll_pe, (
+                f"{img_path.name}: LinuxLoader unexpectedly leaked oemowninfo symbol {leak!r}"
+            )
+
+    if has_rpmb_region:
+        for s in [
+            b"deadbeef",
+            b"beefdead",
+            b"rpmb-region\x00",
+            b"oem toggle-region\x00",
+            b"RPMB region set to %a\x00",
+            b"rpmb_region: %a (ver=%u)\x00",
+            b"No region lock info detected in RPMB, this is abnormal!\n",
+        ]:
+            assert s in ll_pe, f"{img_path.name}: LinuxLoader missing RPMB region symbol {s!r}"
+        if has_owninfo:
+            for s in [
+                b"RPMB/oemowninfo Region - %a/%a\x00",
+                b"RPMB/oemowninfo Region - %a/%a (mismatch)\x00",
+                b"RPMB/oemowninfo Region - %a/%a (invalid)\x00",
+                b"RPMB/oemowninfo Region - %a/%a (abnormal)\x00",
+            ]:
+                assert s in ll_pe, f"{img_path.name}: LinuxLoader missing combined region symbol {s!r}"
+        else:
+            for s in [
+                b"RPMB Region - %a\x00",
+                b"RPMB Region - %a (invalid)\x00",
+                b"RPMB Region - %a (abnormal)\x00",
+            ]:
+                assert s in ll_pe, f"{img_path.name}: LinuxLoader missing RPMB-only region symbol {s!r}"
+    else:
+        for leak in [
+            b"deadbeef",
+            b"beefdead",
+            b"oem toggle-region\x00",
+            b"RPMB/oemowninfo Region",
+        ]:
+            assert leak not in ll_pe, (
+                f"{img_path.name}: LinuxLoader unexpectedly leaked RPMB region symbol {leak!r}"
+            )
+
+    if has_boardid:
+        assert b"hwboardid\x00" in ll_pe, f"{img_path.name}: LinuxLoader missing hwboardid"
+    else:
+        assert b"hwboardid\x00" not in ll_pe, f"{img_path.name}: LinuxLoader leaked hwboardid"
+
+    if has_unlock_sn:
+        assert b"BL_UNLOCK_SN1\x00" in ll_pe and b"BL_UNLOCK_SN2\x00" in ll_pe, (
+            f"{img_path.name}: LinuxLoader missing BL_UNLOCK_SN1/2"
+        )
+    else:
+        assert b"BL_UNLOCK_SN1\x00" not in ll_pe and b"BL_UNLOCK_SN2\x00" not in ll_pe, (
+            f"{img_path.name}: LinuxLoader leaked BL_UNLOCK_SN1/2"
+        )
+
+    if wifi_only_no_imei:
+        for s in [b"imei1\x00", b"imei2\x00", b"meid\x00", b"NotSupport!\x00"]:
+            assert s in ll_pe, f"{img_path.name}: LinuxLoader missing Wi-Fi IMEI token {s!r}"
+    else:
+        assert b"NotSupport!\x00" not in ll_pe, (
+            f"{img_path.name}: LinuxLoader leaked 'NotSupport!' IMEI placeholder"
+        )
+
+
+def inspect_target_image(img_path: Path, cfg: dict) -> dict:
     boot = parse_bootimg(img_path)
-    assert boot["header_version"] == expected_hv, f"{img_path.name}: expected v{expected_hv}, got v{boot['header_version']}"
-    assert boot["decompressed_size"] == 0x400070, f"{img_path.name}: unexpected payload size {boot['decompressed_size']}"
+    expected_hv = device_config.parse_int(cfg["bootimg"]["header_version"])
+    assert boot["header_version"] == expected_hv, (
+        f"{img_path.name}: expected v{expected_hv}, got v{boot['header_version']}"
+    )
+
+    bs_cfg = cfg["bootshim"]
+    uefi_base = device_config.parse_int(bs_cfg["uefi_base"])
+    uefi_size = device_config.parse_int(bs_cfg["uefi_size"])
+    expected_min_payload = 0x70 + uefi_size
+    if cfg["bootimg"].get("payload_mode") == "gzip_shim_fd_plus_dtb":
+        assert boot["decompressed_size"] >= expected_min_payload, (
+            f"{img_path.name}: payload too small {boot['decompressed_size']} < {expected_min_payload}"
+        )
+    else:
+        assert boot["decompressed_size"] == expected_min_payload, (
+            f"{img_path.name}: unexpected payload size {boot['decompressed_size']} != {expected_min_payload}"
+        )
 
     bootshim = boot["payload"][:0x70]
-    fd_bytes = boot["payload"][0x70:]
-    assert len(fd_bytes) == 0x400000, f"Unexpected FD size {len(fd_bytes)}"
+    fd_bytes = boot["payload"][0x70 : 0x70 + uefi_size]
+    assert len(fd_bytes) == uefi_size, f"Unexpected FD size {len(fd_bytes)}"
 
-    bs_info = check_bootshim(bootshim)
+    bs_info = check_bootshim(bootshim, uefi_base, uefi_size)
     outer, inner, _ = extract_inner_fv(fd_bytes)
 
     outer_uis = {f["ui"] for f in outer["files"] if f["ui"]}
@@ -380,85 +902,34 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
     smbios_pe = get_pe("SmBiosTableDxe")
     ll_pe = get_pe("LinuxLoader")
     pei_pe = get_pei_pe()
+    cpudxe_pe = get_pe_by_guid("b8d9777e-d72a-451f-9bdb-bafb52a68415")
+    dxe_pe = get_pe("DxeCore")
 
-    assert b"PakalaSecFinder" in pei_pe, f"{img_path.name}: PeiUniCore missing PakalaSecFinder"
-    assert b"Scheduler Protocol Address not found (variant 1)" not in pei_pe, (
-        f"{img_path.name}: PeiUniCore still contains upstream broken SecProtocolFinderLib"
+    verify_universal_core(
+        img_path, cfg, pei_pe, fb_pe, ram_pe, smbios_pe, ll_pe, cpudxe_pe, dxe_pe
     )
-    assert b"Display Reserved" in pei_pe and b"Project Mu on Surface Duo" in pei_pe, (
-        f"{img_path.name}: PeiUniCore missing FrameBufferSerialPortLib (USE_SCREEN_FOR_SERIAL_OUTPUT=1)"
-    )
-    assert b"UEFI RESV" in pei_pe, (
-        f"{img_path.name}: PeiUniCore missing UEFI RESV ring-buffer logger"
-    )
-    assert b"Skipping low RAM entry" in ram_pe, (
-        f"{img_path.name}: RamPartitionDxe missing underflow fix"
-    )
+    verify_oem_capabilities(img_path, cfg, ll_pe)
 
-    bds_boot_order = None
+    vcfg = cfg["verify"]
+    overlay_dir, dxe_ref_dir = resolve_device_dirs(cfg)
+    expected_qcom = collect_inf_guids(dxe_ref_dir)
+    omitted = {g.lower() for g in (vcfg.get("omitted_dxe_guids") or [])}
+    expected_qcom -= omitted
+    missing_qcom = sorted(expected_qcom - inner_guids)
+    assert not missing_qcom, f"{img_path.name}: missing {cfg['device']} Qcom DXEs: {missing_qcom}"
+    for om_guid in omitted:
+        assert om_guid not in inner_guids, f"{img_path.name}: DXE ({om_guid}) should be omitted"
 
-    if mode == "tb522":
-        glink_guid = "7942a7eb-b7d5-4e2e-b908-831e4de55b58"
-        expected_qcom = collect_inf_guids(TB522_DEV_DIR)
-        expected_qcom.discard(glink_guid)
-        missing_qcom = sorted(expected_qcom - inner_guids)
-        assert not missing_qcom, f"{img_path.name}: missing TB522 Qcom DXEs: {missing_qcom}"
-        assert glink_guid not in inner_guids, f"{img_path.name}: GlinkDxe ({glink_guid}) should be omitted"
-
-        bds_pe = get_pe("BdsDxe")
-        bds_boot_order = verify_bds_linuxloader_only(bds_pe)
-        assert has_arm64_dc_cvac(fb_pe), (
-            f"{img_path.name}: SimpleFbDxe missing dc cvac (WriteBackDataCacheRange)"
-        )
-        assert b"UEFI RESV" in ll_pe, (
-            f"{img_path.name}: LinuxLoader missing BaseDebugLibSerialPort / UEFI RESV logger"
-        )
-        assert b"[M1/5]" not in bds_pe and b"[M2b/5]" not in bds_pe, (
-            f"{img_path.name}: BdsDxe still contains debug milestone wait banners"
-        )
-        assert b"[M3/5]" not in ll_pe and b"[M4/5]" not in ll_pe and b"[M5b/5]" not in ll_pe, (
-            f"{img_path.name}: LinuxLoader still contains debug milestone wait banners"
-        )
-        assert b"\v[Fastboot] Log output confined to bottom 1/3" in ll_pe, (
-            f"{img_path.name}: LinuxLoader missing bottom 1/3 Fastboot log window banner"
+    for drv_name, drv_guid in (vcfg.get("required_dxe_guids") or {}).items():
+        assert drv_guid.lower() in inner_guids, (
+            f"{img_path.name}: missing required {drv_name} ({drv_guid})"
         )
 
-        tb522_expected_patches = {
-            "SPMIDxe": [
-                (0x0157C, "00008052c0035fd6"),
-                (0x02E98, "00008052c0035fd6"),
-            ],
-            "PmicDxe": [
-                (0x13570, "00008052c0035fd6"),
-                (0x1D77C, "00008052c0035fd6"),
-                (
-                    0x14388,
-                    "600200b4fd7bbea9f30b00f9fd030091f30300aa080100f008216a3948000035"
-                    "5d210094e80000f008f141f9880000b4e00313aa732100940200001420008052"
-                    "f30b40f9fd7bc2a8c0035fd640008052c0035fd6",
-                ),
-                (0x1C9F8, "1f2003d5"),
-            ],
-            "QcomChargerDxeLA": [
-                (0x0C5AC, "e0031faa"),
-                (0x0C5B4, "22038052"),
-            ],
-            "QcomWDogDxe": [
-                (0x0234C, "00008052c0035fd6"),
-            ],
-            "UFSDxe": [
-                (0x0AB80, "210080d2cd050094"),
-                (0x116AC, "e00313aa0100805281fcff9703000014"),
-                (0x1B35C, "00008052c0035fd6"),
-            ],
-            "UsbConfigDxe": [
-                (0x04678, "6a000014"),
-                (0x055B8, "09000014"),
-            ],
-            "ClockDxe": [
-                (0x0427C, "13000014"),
-            ],
-        }
+    for raw_name in vcfg.get("required_raw_files") or []:
+        assert raw_name in inner_uis, f"{img_path.name}: missing {raw_name}"
+
+    apriori_order = vcfg.get("apriori_order") or []
+    if apriori_order:
         apriori_file = inner_by_guid.get("fc510ee7-ffdc-11d4-bd41-0080c73c8881")
         assert apriori_file is not None, f"{img_path.name}: missing DXE APRIORI file"
         apriori_raw = next(
@@ -472,576 +943,62 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             str(uuid.UUID(bytes_le=apriori_raw[i : i + 16])).lower()
             for i in range(0, len(apriori_raw), 16)
         ]
-        for dep_guid_name, dep_guid in [
-            ("UsbPwrCtrlDxe", "11faed4c-b21f-4d88-8e48-c4c28a1e50df"),
-            ("QcomChargerDxeLA", "4bce7f36-428e-4393-99e3-7e0844404dba"),
-            ("ChargerExDxe", "2e3042f3-2bb9-463f-8866-56d75b7c4ab0"),
-            ("UsbfnDwc3Dxe", "94f8a6a7-dc34-4101-88c1-99179cceae83"),
-        ]:
+        prev_idx = -1
+        for dep_name, dep_guid_raw in apriori_order:
+            dep_guid = dep_guid_raw.lower()
             assert dep_guid in inner_by_guid, (
-                f"{img_path.name}: missing {dep_guid_name} ({dep_guid}) in FV"
+                f"{img_path.name}: missing {dep_name} ({dep_guid}) in FV"
             )
             assert dep_guid in apriori_guids, (
-                f"{img_path.name}: missing {dep_guid_name} ({dep_guid}) in APRIORI"
+                f"{img_path.name}: missing {dep_name} ({dep_guid}) in APRIORI"
             )
-        idx_usbpwr = apriori_guids.index("11faed4c-b21f-4d88-8e48-c4c28a1e50df")
-        idx_qchg = apriori_guids.index("4bce7f36-428e-4393-99e3-7e0844404dba")
-        idx_cex = apriori_guids.index("2e3042f3-2bb9-463f-8866-56d75b7c4ab0")
-        idx_usbfn = apriori_guids.index("94f8a6a7-dc34-4101-88c1-99179cceae83")
-        assert idx_usbpwr < idx_qchg < idx_cex < idx_usbfn, (
-            f"{img_path.name}: unexpected charger APRIORI order "
-            f"({idx_usbpwr}, {idx_qchg}, {idx_cex}, {idx_usbfn})"
-        )
-
-        for drv_name, patches in tb522_expected_patches.items():
-            drv_inf = TB522_OVERLAY_DIR / "Binaries" / "QcomPkg" / "Drivers" / drv_name / f"{drv_name}.inf"
-            if not drv_inf.exists():
-                drv_inf = TB522_DEV_DIR / "Binaries" / "QcomPkg" / "Drivers" / drv_name / f"{drv_name}.inf"
-            inf_txt = drv_inf.read_text(encoding="utf-8")
-            m_guid = re.search(r"FILE_GUID\s*=\s*([0-9A-Fa-f-]+)", inf_txt)
-            assert m_guid is not None, f"Cannot find {drv_name} FILE_GUID"
-            drv_pe = get_pe_by_guid(str(uuid.UUID(m_guid.group(1))))
-            for off, patch_hex in patches:
-                exp = bytes.fromhex(patch_hex)
-                got = drv_pe[off : off + len(exp)]
-                assert got == exp, (
-                    f"{img_path.name}: {drv_name}.efi patch mismatch @ 0x{off:x}: "
-                    f"got {got.hex()}, expected {patch_hex}"
-                )
-
-        for panel_xml in [
-            "Panel_mojito_boe_nt36536e_dsc_38_video.xml",
-            "Panel_mojito_boe_nt36536e_dsc_38_video_dvt12.xml",
-            "Panel_mojito_boe_nt36536e_38_dvt2.xml",
-        ]:
-            assert panel_xml in inner_uis, f"{img_path.name}: missing {panel_xml}"
-
-        w_ok = has_arm64_movz_imm16(fb_pe, 3840) or has_le_u32(fb_pe, 3840)
-        h_ok = has_arm64_movz_imm16(fb_pe, 2560) or has_le_u32(fb_pe, 2560)
-        assert w_ok and h_ok, f"{img_path.name}: SimpleFbDxe does not encode 3840x2560"
-
-        assert b"Lenovo" in smbios_pe and b"TB522FU" in smbios_pe, f"{img_path.name}: SmBiosTableDxe missing Lenovo/TB522FU"
-
-        for s in [
-            b"Boot to ESP",
-            b"Boot to Android",
-            b"Android (Trailing Boot)",
-            b"Toggle Primary Boot OS",
-            b"Reboot to Post-ABL Fastboot",
-            b"Reboot to ABL",
-            b"Reboot to EDL\x00",
-            b"Boot to Alternate Slot",
-            b"oem reboot-post-abl",
-            b"oem reboot-edl\x00",
-            b"oem boot-android\x00",
-            b"Rebooting the device into EDL mode",
-            b"PM_PON_SOFT_SPARE(0x7148)",
-            b"Post-ABL misc cfg CRC mismatch",
-            b"LinuxLoader: Post-ABL Fastboot one-shot flag detected",
-        ]:
-            assert s in ll_pe, f"{img_path.name}: LinuxLoader missing menu/reboot string {s!r}"
-        edl_u16 = "EDL".encode("utf-16le") + b"\x00\x00"
-        assert edl_u16 in ll_pe, (
-            f"{img_path.name}: LinuxLoader missing UTF-16LE STR_RESET_PLAT_SPECIFIC_EDL ('EDL')"
-        )
-        assert b"DloadCookieAddr" in pei_pe and struct.pack("<I", 0x01FD9000) in pei_pe, (
-            f"{img_path.name}: PeiUniCore missing DloadCookieAddr=0x01FD9000 in PlatformConfigurationMap"
-        )
-        assert (
-            struct.pack("<I", 0x4C424150) in ll_pe
-            or has_arm64_movz_imm16(ll_pe, 0x4150)
-        ), (
-            f"{img_path.name}: LinuxLoader missing misc control magic 'PABL' (0x4C424150)"
-        )
-        spmi_guid_bytes = uuid.UUID("fa5f306b-f47d-4ac4-a47d-882f8204ec30").bytes_le
-        assert spmi_guid_bytes in ll_pe, (
-            f"{img_path.name}: LinuxLoader missing gQcomSpmiProtocolGuid"
-        )
-        esp_u16 = "\\EFI\\BOOT\\BOOTAA64.EFI".encode("utf-16le")
-        assert esp_u16 in ll_pe, f"{img_path.name}: LinuxLoader missing UTF-16LE BOOTAA64.EFI path"
-        for s in [b"Error Reading the secure state", b"VBRwDevice failed with", "devinfo".encode("utf-16le")]:
-            assert s in ll_pe, f"{img_path.name}: LinuxLoader missing VB/devinfo check string {s!r}"
-
-        expected_vidpid = struct.pack("<HH", 0x18D1, 0xD00D)
-        old_vidpid = struct.pack("<HH", 0x045E, 0x0C2F)
-        assert ll_pe.count(expected_vidpid) >= 2, (
-            f"{img_path.name}: LinuxLoader missing expected Fastboot USB VID/PID 18D1:D00D (HS+SS)"
-        )
-        assert old_vidpid not in ll_pe, (
-            f"{img_path.name}: LinuxLoader still contains old Surface Duo USB VID/PID 045E:0C2F"
-        )
-        boardid_guid = "8d157458-2e4a-4f80-9042-9f53b09b73de"
-        assert boardid_guid in inner_guids, f"{img_path.name}: missing BoardIdDxe ({boardid_guid})"
-
-        for s in [
-            "oemowninfo".encode("utf-16le"),
-            b"gserialno\x00",
-            b"pserialno\x00",
-            b"BL_UNLOCK_SN1\x00",
-            b"BL_UNLOCK_SN2\x00",
-            b"build.display.id\x00",
-            b"hwboardid\x00",
-            b"modelname\x00",
-            b"devinfo-source\x00",
-            b"rpmb-region\x00",
-            b"oemowninfo-region\x00",
-            b"oem oemowninfo-get\x00",
-            b"No arg input,please check\x00",
-            b"channelid\x00",
-            b" androidboot.lenovo.psn=\x00",
-            b" androidboot.lenovo.gsn=\x00",
-            b" androidboot.lenovo.wifiaddr=\x00",
-            b" androidboot.lenovo.btaddr=\x00",
-            b" androidboot.countrycode=\x00",
-            b"deadbeef",
-            b"beefdead",
-            b"Battery Voltage - %u mV (Critical: %u mV, %a)\x00",
-            b"LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately\x00",
-            b"Battery Voltage - unavailable\x00",
-            b"Warning: unable to read charger flash status (%r), bypassing check\n",
-            b"Build Display ID - %a\x00",
-            b"GSerialno - %a\x00",
-            b"PSerialno - %a\x00",
-            b"Trailing Boot - present (%a), OEM Key: match (%a)\x00",
-            b"Trailing Boot - present (%a), OEM Key: mismatch (%a)\x00",
-            b"Trailing Boot - present (%a), OEM Key: no-avb (%a)\x00",
-            b"Trailing Boot - absent, OEM Key: ready (%a)\x00",
-            b"Trailing Boot - corrupt, OEM Key: ready (%a)\x00",
-            b"RPMB/oemowninfo Region - %a/%a\x00",
-            b"RPMB/oemowninfo Region - %a/%a (mismatch)\x00",
-            b"RPMB/oemowninfo Region - %a/%a (invalid)\x00",
-            b"RPMB/oemowninfo Region - %a/%a (abnormal)\x00",
-            b"PABL-FB Version - %a\x00",
-            b"Post-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\x00",
-            b"\nVolume up/down to browse menu, Power to select\n\n\x00",
-            b"TB522FU\x00",
-            b"Gemini\x00",
-            b"DeepSeek\x00",
-            b"No region lock info detected in RPMB, this is abnormal!\n",
-            b"imei1\x00",
-            b"imei2\x00",
-            b"meid\x00",
-            b"NotSupport!\x00",
-            b"is-userspace\x00",
-            b"\x00mojito\x00",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing Lenovo Fastboot string {s!r}"
+            cur_idx = apriori_guids.index(dep_guid)
+            assert cur_idx > prev_idx, (
+                f"{img_path.name}: unexpected APRIORI order for {dep_name} (idx={cur_idx} <= {prev_idx})"
             )
-        assert (
-            (has_arm64_movz_imm16(ll_pe, 0x96E3) or has_le_u32(ll_pe, 0x004796E3))
-            and (has_arm64_movz_imm16(ll_pe, 0x77C7) or has_le_u32(ll_pe, 0x009177C7))
-            and (has_arm64_movz_imm16(ll_pe, 0x6BFE) or has_le_u32(ll_pe, 0x004D6BFE))
-        ), (
-            f"{img_path.name}: LinuxLoader missing Gemini (#4796E3 -> #9177C7) or DeepSeek (#4D6BFE) RGB span colors"
-        )
-        for old_prompt in [
-            b"Press Volume Up or Down button to change selection",
-            b"Press Power button to select",
-            b"Baseband Version - %a\x00",
-            b"Serial Number - %a\x00",
-            b"rollback-index:%u\x00",
-            b"RPMB Region Info - %a\x00",
-            b"Oemowninfo Region Info - %a\x00",
-        ]:
-            assert old_prompt not in ll_pe, (
-                f"{img_path.name}: LinuxLoader still contains legacy prompt string {old_prompt!r}"
-            )
-        assert has_arm64_lt_30000(ll_pe), (
-            f"{img_path.name}: LinuxLoader missing 30000ms Fastboot battery refresh interval"
-        )
-        # "psn" is legitimately present as a stock `oem oemowninfo-get` field name;
-        # Fastboot getvar uses pserialno/gserialno (asserted above).
-        for old_s in [b"\x00gsn\x00", b"\x00Andromeda\x00"]:
-            assert old_s not in ll_pe, (
-                f"{img_path.name}: LinuxLoader still contains legacy variable {old_s!r}"
-            )
-        assert (b"metadata\x00" + b"\x00" * 27 + b"partition-size:") not in ll_pe, (
-            f"{img_path.name}: LinuxLoader part_info[] still hardcodes metadata (should report raw)"
-        )
-        for p_entry in [
-            b"system\x00" + b"\x00" * 29 + b"partition-size:",
-            b"userdata\x00" + b"\x00" * 27 + b"partition-size:",
-            b"cache\x00" + b"\x00" * 30 + b"partition-size:",
-        ]:
-            assert p_entry in ll_pe, (
-                f"{img_path.name}: LinuxLoader part_info[] missing {p_entry[:8]!r}"
-            )
-        for s in [
-            b"MarkCurrentSlotSuccessful: Slot %s attr 0x%lx -> 0x%lx",
-            b"Error writing primary GPT header",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing A/B slot GPT persistence string {s!r}"
+            prev_idx = cur_idx
+
+    for drv_name, patches in (vcfg.get("dxe_binary_patches") or {}).items():
+        drv_inf = overlay_dir / "Binaries" / "QcomPkg" / "Drivers" / drv_name / f"{drv_name}.inf"
+        if not drv_inf.exists():
+            drv_inf = dxe_ref_dir / "Binaries" / "QcomPkg" / "Drivers" / drv_name / f"{drv_name}.inf"
+        inf_txt = drv_inf.read_text(encoding="utf-8")
+        m_guid = re.search(r"FILE_GUID\s*=\s*([0-9A-Fa-f-]+)", inf_txt)
+        assert m_guid is not None, f"Cannot find {drv_name} FILE_GUID"
+        drv_pe = get_pe_by_guid(str(uuid.UUID(m_guid.group(1))))
+        for off_val, patch_hex in patches:
+            off = device_config.parse_int(off_val)
+            exp = bytes.fromhex(patch_hex)
+            got = drv_pe[off : off + len(exp)]
+            assert got == exp, (
+                f"{img_path.name}: {drv_name}.efi patch mismatch @ 0x{off:x}: "
+                f"got {got.hex()}, expected {patch_hex}"
             )
 
-        assert b"Failed to load/authenticate boot image: %r" in ll_pe, (
-            f"{img_path.name}: LinuxLoader missing CmdBoot handler string"
-        )
-        for s in [
-            b"oem allow-dangerous-commands\x00",
-            b"allow-dangerous-commands\x00",
-            b"Fetch is not allowed in Lock State\x00",
-            b"Fastboot boot command is not available in locked device",
-        ]:
-            assert s not in ll_pe, (
-                f"{img_path.name}: LinuxLoader unexpectedly retains obsolete dangerous-cmd string {s!r}"
-            )
-        for s in [
-            b"fetch:\x00",
-            b"max-fetch-size\x00",
-            b"Flashing is not allowed for Critical Partitions\n\x00",
-            b"Erase is not allowed for Critical Partitions\n\x00",
-            b"misc cleared; Post-ABL persistent config reset and reloaded\x00",
-            b"misc flashed; Post-ABL persistent config reloaded\x00",
-            "shrm".encode("utf-16le") + b"\x00\x00",
-            "cpucp".encode("utf-16le") + b"\x00\x00",
-            "storsec".encode("utf-16le") + b"\x00\x00",
-            "pvmfw".encode("utf-16le") + b"\x00\x00",
-            "persist".encode("utf-16le") + b"\x00\x00",
-            "oemowninfo".encode("utf-16le") + b"\x00\x00",
-            "modemst".encode("utf-16le") + b"\x00\x00",
-            "fsg".encode("utf-16le") + b"\x00\x00",
-            "mibib".encode("utf-16le") + b"\x00\x00",
-            b"oem allow-rpmb-operations\x00",
-            b"allow-rpmb-operations\x00",
-            b"allow-rpmb-operations: 1 (volatile)\x00",
-            b"oem rpmb-info\x00",
-            b"Usage: fastboot oem rpmb-info [all]\x00",
-            b"devinfo_source: %a\x00",
-            b"rpmb_region: %a (ver=%u)\x00",
-            b"oemowninfo_region: %a\x00",
-            b"rollback_index[4..31]: all 0\x00",
-            b"rollback_index: unavailable (source!=rpmb)\x00",
-            b"rollback-index:\x00",
-            b"oem clearindex\x00",
-            b"oem toggle-region\x00",
-            b"RPMB operations disabled, enable allow-rpmb-operations first\x00",
-            b"RPMB region set to %a\x00",
-            b"Cleared rollback indices: 0..31\x00",
-            b"oem toggle-log-display\x00",
-            b"log-display\x00",
-            b"Usage: fastboot oem toggle-log-display <0|1>\x00",
-            b"log-display: 1 (persistent)\x00",
-            b"log-display: 0 (persistent)\x00",
-            b"Failed to persist log-display setting to misc\x00",
-            b"oem record-early-klog\x00",
-            b"record-early-klog\x00",
-            b"Usage: fastboot oem record-early-klog <0|1>\x00",
-            b"record-early-klog: 1 (persistent)\x00",
-            b"record-early-klog: 0 (persistent)\x00",
-            b"Failed to persist record-early-klog setting to misc\x00",
-            b"/soc/qcom_ramoops\x00",
-            b"Flash %s success\x00",
-            "_ab".encode("utf-16le"),
-            b"oem verify-oem-rot\x00",
-            b"oem-rot-status\x00",
-            b"oem-rot-source\x00",
-            b"oem-rot-pk-len\x00",
-            b"oem-rot-pk-sha256\x00",
-            b"oem-rot-digest-sha256\x00",
-            b"oem-rot-os-ver\x00",
-            b"oem-rot-spl\x00",
-            b"oem-rot-frs\x00",
-            b"frs_devinfo: %a",
-            b"OEM RoT PASS\x00",
-            b"NoAVB KeyMint: PkSha256=%a\n\x00",
-            b"NoAVB KeyMint: RotSha256=%a\n\x00",
-            b"NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n",
-            b"NoAVB KeyMint: VBSendMilestone -> %r\n",
-            b"KeyMasterGetFRSAndUDS: Get FRSAndUDS err",
-            "vbmeta_system_a".encode("utf-16le"),
-            b"ErasePartition: zeroed head=0x%lx tail=0x%lx (part=0x%lx)\n\x00",
-            b"ErasePartition: head zero-wipe failed: %r\n\x00",
-            b"0x%llx\x00",
-            b"oem super-partition-state\x00",
-            b"Usage: fastboot oem super-partition-state [all]\x00",
-            b"Super partition unhealthy\x00",
-            b"super partition healthy\x00",
-            b"WARNING: logical %a unhealthy (%a, fs=%a, m0=0x%x, m400=0x%x)\x00",
-            b"WARNING: logical %a unhealthy (%a, fs=%a)\x00",
-            b"WARNING: super state unhealthy (%a)\x00",
-            b"Super Partition - UNHEALTHY (%a)\x00",
-            b"Super Partition - healthy (%a, %u parts)\x00",
-            b"system_dlkm\x00",
-            b"vendor_dlkm\x00",
-            b"system_ext\x00",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing fetch/dangerous-cmd string {s!r}"
-            )
-        assert b" 0x%llx\x00" not in ll_pe, (
-            f"{img_path.name}: LinuxLoader still contains leading-space partition-size format b' 0x%llx'"
-        )
-        userdata_part_prefix = (
-            b"userdata" + b"\x00" * 28
-            + b"partition-size:" + b"\x00" * 49
-            + b"partition-type:" + b"\x00" * 49
-        )
-        ud_off = ll_pe.find(userdata_part_prefix)
-        assert ud_off >= 0, f"{img_path.name}: LinuxLoader missing part_info[userdata] struct"
-        assert ll_pe[ud_off + 228 : ud_off + 233] == b"f2fs\x00", (
-            f"{img_path.name}: LinuxLoader part_info[userdata] type_response is not f2fs"
+    bds_boot_order = None
+    if vcfg.get("check_bds_linuxloader_only", False):
+        bds_pe = get_pe("BdsDxe")
+        bds_boot_order = verify_bds_linuxloader_only(bds_pe)
+        assert b"[M1/5]" not in bds_pe and b"[M2b/5]" not in bds_pe, (
+            f"{img_path.name}: BdsDxe still contains debug milestone wait banners"
         )
 
-        logfs_guid_bytes = uuid.UUID("BC0330EB-3410-4951-A617-03898DBE3372").bytes_le
-        assert logfs_guid_bytes in ll_pe, (
-            f"{img_path.name}: LinuxLoader missing gEfiLogFSPartitionGuid"
-        )
-        for s in [
-            "logfs".encode("utf-16le"),
-            "FASTBOOT".encode("utf-16le"),
-            "INDEX.TXT".encode("utf-16le"),
-            "FBLOG%u.TXT".encode("utf-16le"),
-            b"=== PABL-FB MU_RING_LOG",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing MU_RING_LOG logfs persistence symbol {s!r}"
-            )
-
-        for s in [
-            b"init_boot\x00",
-            "init_boot".encode("utf-16le"),
-            b"Failed to load Bootconfig",
-            b"DTBO size is too big: 0x%x\n",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing CLO v4/init_boot/bootconfig/DTBO baseline symbol {s!r}"
-            )
-
-        for s in [
-            b"ramoops.mem_address=0x%llx",
-            b"pabl_ramoops@%llx",
-            "KERNEL".encode("utf-16le"),
-            "KLOG%u.TXT".encode("utf-16le"),
-            "KPANIC.TXT".encode("utf-16le"),
-            "PREVLOG.TXT".encode("utf-16le"),
-            b"cmd-boot-start",
-            b"exit-bs",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing kernel/crash logfs symbol {s!r}"
-            )
-        for legacy_s in [
-            b"ramoops.mem_address=0xf3000000",
-            b"pakala_ramoops@f3000000",
-            b"tb522fastboot",
-            b"\nPost-ABL Fastboot (PABL-FB) for %a",
-        ]:
-            assert legacy_s not in ll_pe, (
-                f"{img_path.name}: LinuxLoader still contains hardcoded Core string {legacy_s!r}"
-            )
-
-        for s in [
-            b"GPT entry not found on Lun:%d for partition %s, skipping\n",
-            b"Error in GPT header, GUID is not match for %s!\n",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing GPT entry matching symbol {s!r}"
-            )
-        assert b"Error in GPT header, GUID is not match!\n" not in ll_pe, (
-            f"{img_path.name}: LinuxLoader still contains legacy unparametrized GPT GUID mismatch error"
+    dload_cookie = vcfg.get("dload_cookie_addr")
+    if dload_cookie:
+        cookie_val = device_config.parse_int(dload_cookie)
+        assert b"DloadCookieAddr" in pei_pe and struct.pack("<I", cookie_val) in pei_pe, (
+            f"{img_path.name}: PeiUniCore missing DloadCookieAddr=0x{cookie_val:08X} in PlatformConfigurationMap"
         )
 
-        for s in [
-            b"update partition table (erase LUN data)\n",
-            b"update partition GPT (don't erase LUN data)\n",
-            b"Skipping LUN erase before GPT update\n",
-            "partition-erase".encode("utf-16le"),
-            b"PatchGpt: backup=0x%lx entries=0x%lx last=0x%lx trail=%u extend=%u\n",
-            b"PatchGpt: entry %u [%lu..%lu] overlaps entry %u [%lu..%lu]\n",
-            b"GPT: Primary and backup header geometry mismatch\n",
-            b"Single-sided GPT requires unlock_critical",
-            b"PABL-FB: primary-only GPT; synthesizing backup GPT",
-            b"PABL-FB: backup-only GPT; synthesizing primary GPT",
-            b"GPT primary entry array CRC mismatch",
-            b"GPT backup entry array CRC mismatch",
-            b"GPT primary/backup entries mismatch",
-            b"WriteGpt: Phase 1 backup GPT flushed",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing safe GPT flash symbol {s!r}"
-            )
-
-        abl_hob_guid_bytes = uuid.UUID("6f8e2c41-9b3a-4d7e-a51c-824f913b70e4").bytes_le
-        assert b"PrePi: ABL FDT handoff" in pei_pe, (
-            f"{img_path.name}: PeiUniCore missing ABL FDT handoff log string"
-        )
-        assert abl_hob_guid_bytes in pei_pe, (
-            f"{img_path.name}: PeiUniCore missing gPablAblFdtHobGuid"
-        )
-        for s in [
-            b"QueryKernelMemoryRegion: using PlatformMemoryMap Kernel",
-            b"StockABL: FDT=",
-            b"BootLinux: using StockABL cmdline",
-            b"BootLinux: using StockABL bootconfig",
-            b"GetSocDtb: selected DtbIdx=",
-            b"GetBoardDtb: selected DtboIdx=",
-            b"androidboot.verifiedbootstate=green",
-            b"androidboot.vbmeta.device_state=locked",
-            b"androidboot.vbmeta.digest=",
-            b"pabl.erofs\x00",
-            b"init.pabl\x00",
-            b"/data/s2\x00",
-            b"pabl-init: bound /vendor/etc/fstab.qcom",
-            b"ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing Kernel/StockABL/NO_AVB symbol {s!r}"
-            )
-        assert b"androidboot.verifiedbootstate=orange" not in ll_pe, (
-            f"{img_path.name}: LinuxLoader still contains legacy verifiedbootstate=orange"
-        )
-        for s in [
-            b"trailing-boot\x00",
-            b"primary-boot-os\x00",
-            b"has-slot:kernel_boot\x00",
-            b"partition-type:kernel_boot_a\x00",
-            b"has-slot:pabl_fb\x00",
-            b"partition-type:pabl_fb_a\x00",
-            b"has-slot:raw_boot\x00",
-            b"partition-type:raw_boot_a\x00",
-            b"Trailing non-zero data at 0x%lx after payload (0x%lx)\x00",
-            b"TrailingBoot meta CRC mismatch",
-            b"Flashed %s @ 0x%lx (%lu B)",
-            b"Kept compact AVB meta (%lu B) for KeyMint",
-            b"Flashed PABL-FB to %s (%lu B)",
-            b"Trailing kernel preserved (%lu B)",
-            b"UEFI/PABL-FB image detected; use 'flash pabl_fb'",
-            b"Redirected %s -> trailing kernel (PABL-FB kept)",
-            b"Redirected erase %s -> trailing (PABL-FB kept)",
-            b"Erased trailing kernel on %s",
-            b"Refusing to erase pabl_fb; use 'erase raw_boot'",
-            b"Flashed raw %s (%lu B)",
-            b"Erased raw %s",
-            b"%s lacks PABL-FB; flash pabl_fb or raw_boot",
-            b"oem boot-recovery",
-            b"detected Recovery boot from StockABL handoff",
-            b"boot-linux-exit",
-            b"fastboot-init",
-            b"pending OTA verification (Successful=0",
-            b"androidboot.pabl_fb.ver_code=",
-            b"androidboot.pabl_fb.ver_name=",
-            b"pabl-fb-version",
-            b"pabl-fb-version-code",
-            b"PABL-FB update available:",
-            b"BootUpdateHint:",
-            b"Avoid flashing between 00:00 and 06:00!",
-        ]:
-            assert s in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing trailing boot symbol {s!r}"
-            )
-        assert uuid.UUID("1b596d0d-481f-cb9b-a305-34826d76c153").bytes_le in ll_pe, (
-            f"{img_path.name}: LinuxLoader missing gQcomPmicRtcProtocolGuid"
-        )
-        assert (
-            has_le_u32(ll_pe, 0x55424150)
-            or has_arm64_movz_imm16(ll_pe, 0x4150)
-        ), (
-            f"{img_path.name}: LinuxLoader missing update hint magic 'PABU' (0x55424150)"
-        )
-        assert (
-            has_le_u32(ll_pe, 0x52424150)
-            or has_arm64_movz_imm16(ll_pe, 0x4150)
-        ), (
-            f"{img_path.name}: LinuxLoader missing RTC anchor magic 'PABR' (0x52424150)"
-        )
-        assert has_le_u32(ll_pe, 0x444C534D) or has_arm64_movz_imm16(ll_pe, 0x534D), (
-            f"{img_path.name}: LinuxLoader missing LIVE_RING seal magic 'MSLD'"
-        )
-        assert has_le_u32(pei_pe, 0x444C534D) or has_arm64_movz_imm16(pei_pe, 0x534D), (
-            f"{img_path.name}: PeiUniCore missing LIVE_RING seal magic 'MSLD'"
-        )
-        for s in [
-            b"boot-trailing-auth",
-            b"boot-linux-addr",
-            b"boot-linux-dt",
-            b"boot-linux-pre-ebs",
-        ]:
-            assert s not in ll_pe, (
-                f"{img_path.name}: LinuxLoader unexpectedly contains deduplicated flush tag {s!r}"
-            )
-        for u16_s in ["kernel_boot", "pabl_fb", "raw_boot", "_ab", "vbmeta_a"]:
-            assert u16_s.encode("utf-16le") in ll_pe, (
-                f"{img_path.name}: LinuxLoader missing UTF-16LE trailing target {u16_s!r}"
-            )
-        assert (
-            struct.pack("<I", 0x54424150) in ll_pe
-            or has_arm64_movz_imm16(ll_pe, 0x4150)
-        ), (
-            f"{img_path.name}: LinuxLoader missing trailing boot magic 'PABT' (0x54424150)"
-        )
-        cpudxe_pe = get_pe_by_guid("b8d9777e-d72a-451f-9bdb-bafb52a68415")
-        dxe_pe = get_pe("DxeCore")
-        for s in [
-            b"[EXC] Recursive exception suppressed",
-            b"[EXC] Holding 5s before warm reset",
-        ]:
-            assert s in cpudxe_pe, (
-                f"{img_path.name}: ArmCpuDxe missing hardened exception handler symbol {s!r}"
-            )
-            assert s in dxe_pe, (
-                f"{img_path.name}: DxeCore missing hardened exception handler symbol {s!r}"
-            )
-        assert b"Recursive exception occurred while dumping the CPU state" not in cpudxe_pe, (
-            f"{img_path.name}: ArmCpuDxe still contains legacy MemoryProtectionExceptionHandler string"
-        )
-
-        mem_checks = {
-            "Global SYNC": check_mem_pair(pei_pe, 0x82600000, 0x00100000) and b"Global SYNC" in pei_pe,
-            "FD Reserved I": check_mem_pair(pei_pe, 0xA7000000, 0x00400000) and b"FD Reserved I" in pei_pe,
-            "DBI Dump": check_mem_pair(pei_pe, 0xB81C0000, 0x05770000) and b"DBI Dump" in pei_pe,
-            "DXE Heap Low": check_mem_pair(pei_pe, 0xBD930000, 0x046D0000) and b"DXE Heap Low" in pei_pe,
-            "Qcom Ramoops": check_mem_pair(pei_pe, 0xC2000000, 0x000C0000) and b"Qcom Ramoops" in pei_pe,
-            "DXE Heap": check_mem_pair(pei_pe, 0xC20C0000, 0x15F40000) and b"DXE Heap" in pei_pe,
-            "Kernel Log": check_mem_pair(pei_pe, 0xF3000000, 0x00200000) and b"Kernel Log" in pei_pe,
-            "Display Reserved": check_mem_pair(pei_pe, 0xFC800000, 0x02B00000) and b"Display Reserved" in pei_pe,
-            "UEFI FD": check_mem_pair(pei_pe, 0xFF300000, 0x00400000) and b"UEFI FD" in pei_pe,
-        }
-        assert all(mem_checks.values()), f"{img_path.name}: TB522 memory map mismatch {mem_checks}"
-    else:
-        expected_qcom = collect_inf_guids(RM10_DEV_DIR)
-        missing_qcom = sorted(expected_qcom - inner_guids)
-        assert not missing_qcom, f"{img_path.name}: missing RM10 Qcom DXEs: {missing_qcom}"
-
-        w_ok = has_arm64_movz_imm16(fb_pe, 1216) or has_le_u32(fb_pe, 1216)
-        h_ok = has_arm64_movz_imm16(fb_pe, 2688) or has_le_u32(fb_pe, 2688)
-        assert w_ok and h_ok, f"{img_path.name}: RM10 SimpleFbDxe does not encode 1216x2688"
-        assert b"Nubia" in smbios_pe and b"NX789S" in smbios_pe, f"{img_path.name}: RM10 SmBiosTableDxe missing Nubia/NX789S"
-        mem_checks = {
-            "DXE Heap (RM10)": check_mem_pair(pei_pe, 0xB81C0000, 0x1E400000) and b"DXE Heap" in pei_pe,
-            "UEFI FD": check_mem_pair(pei_pe, 0xFF300000, 0x00400000) and b"UEFI FD" in pei_pe,
-        }
-        assert all(mem_checks.values()), f"{img_path.name}: RM10 memory map mismatch {mem_checks}"
-
-        for s in [
-            b"Serialno - %a\x00",
-            b"=== PABL-FB MU_RING_LOG",
-            b"ramoops.mem_address=0x%llx",
-        ]:
-            assert s in ll_pe, f"{img_path.name}: RM10 LinuxLoader missing Core symbol {s!r}"
-
-        for oem_leak in [
-            "oemowninfo".encode("utf-16le"),
-            b"deadbeef",
-            b"beefdead",
-            b"BL_UNLOCK_SN1\x00",
-            b"BL_UNLOCK_SN2\x00",
-            b"gserialno\x00",
-            b"pserialno\x00",
-            b"hwboardid\x00",
-            b"oem toggle-region\x00",
-            b"oem oemowninfo-get\x00",
-            b"androidboot.lenovo.gsn=",
-            b"RPMB/oemowninfo Region",
-            b"GSerialno - %a\x00",
-            b"PSerialno - %a\x00",
-            b"NotSupport!\x00",
-            b"tb522fastboot",
-        ]:
-            assert oem_leak not in ll_pe, (
-                f"{img_path.name}: RM10 LinuxLoader unexpectedly leaked Lenovo/OEM symbol {oem_leak!r}"
-            )
+    mem_checks = {}
+    for region in vcfg.get("memory_map_checks") or []:
+        r_name = region["name"]
+        r_addr = device_config.parse_int(region["addr"])
+        r_len = device_config.parse_int(region["length"])
+        mem_checks[r_name] = check_mem_pair(pei_pe, r_addr, r_len) and (r_name.encode("ascii") in pei_pe)
+    assert all(mem_checks.values()), (
+        f"{img_path.name}: {cfg['device']} memory map mismatch {mem_checks}"
+    )
 
     return {
         "file": str(img_path),
@@ -1218,47 +1175,119 @@ def verify_gpt4_templates() -> dict:
     return results
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Verify rebuilt PakalaPkg images and intermediates.")
-    parser.add_argument("--soc", default="sm8750", help="Target SoC directory under output/target/product/")
-    parser.add_argument("--device", default="lenovo-tb522", help="Target device directory")
-    parser.add_argument("--variant", default="nosb_debug", help="Target build variant directory")
-    parser.add_argument("--output-root", default=str(OUT), help="Root output directory")
-    args = parser.parse_args()
+def verify_single_device(cfg: dict, out_root: Path, variant: str) -> dict:
+    soc = cfg["soc"]
+    device = cfg["device"]
+    product_out = out_root / "target" / "product" / soc / device / variant
+    img_name = cfg["bootimg"]["output_image_name"]
+    fd_name = cfg["bootimg"]["intermediate_fd_name"]
+    hv = device_config.parse_int(cfg["bootimg"]["header_version"])
+    img_path = product_out / "images" / img_name
+    assert img_path.is_file(), f"Missing built boot image: {img_path}"
 
-    out_root = Path(args.output_root)
-    product_out = out_root / "target" / "product" / args.soc / args.device / args.variant
-    v4_path = product_out / "images" / "uefi_tb522_nosb_v4.img"
+    img_res = inspect_target_image(img_path, cfg)
+
+    fd_path = product_out / "intermediates" / fd_name
+    assert fd_path.is_file(), f"Missing intermediate FD: {fd_path}"
+    fd_sha = sha256_bytes(fd_path.read_bytes())
+    assert fd_sha == img_res["fd_sha256"], f"{fd_name} does not match {img_name} FD payload"
+
+    vcfg = cfg["verify"]
     report = {
         "target": {
-            "soc": args.soc,
-            "device": args.device,
-            "variant": args.variant,
+            "soc": soc,
+            "device": device,
+            "variant": variant,
         },
-        "tb522_sec_finder_unit": verify_tb522_sec_protocol_finder(),
-        "tb522_v4": inspect_target_image(v4_path, 4, "tb522"),
+        f"v{hv}_image": img_res,
+        "intermediate_fd": {
+            "file": str(fd_path),
+            "size": fd_path.stat().st_size,
+            "sha256": fd_sha,
+        },
     }
-
-    gpt4_res = verify_gpt4_templates()
-    if gpt4_res:
-        report["gpt4_templates"] = gpt4_res
-
-    rm10_v3_path = out_root / "target" / "product" / args.soc / "nubia-rm10" / args.variant / "images" / "uefi_rm10_repro_v3.img"
-    if rm10_v3_path.exists() and rm10_v3_path.stat().st_mtime >= v4_path.stat().st_mtime - 120:
-        report["rm10_v3"] = inspect_target_image(rm10_v3_path, 3, "rm10")
-
-    fd_tb522 = product_out / "intermediates" / "SM8750_EFI_TB522_NOSB.fd"
-    fd_sha = sha256_bytes(fd_tb522.read_bytes())
-    assert fd_sha == report["tb522_v4"]["fd_sha256"], "SM8750_EFI_TB522_NOSB.fd does not match v4 img FD payload"
-    report["tb522_fd"] = {
-        "file": str(fd_tb522),
-        "size": fd_tb522.stat().st_size,
-        "sha256": fd_sha,
-    }
+    if vcfg.get("check_sec_finder_unit", False):
+        report["sec_finder_unit"] = verify_tb522_sec_protocol_finder()
+    if vcfg.get("check_gpt4_templates", False):
+        gpt4_res = verify_gpt4_templates()
+        if gpt4_res:
+            report["gpt4_templates"] = gpt4_res
 
     rep_path = product_out / "intermediates" / "verification_report.json"
     rep_path.parent.mkdir(parents=True, exist_ok=True)
     rep_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Verify rebuilt PABL-FB images and intermediates.")
+    parser.add_argument("--device-spec", default="", help="Device profile '<soc>/<device>' (overrides --soc/--device)")
+    parser.add_argument("--soc", default="sm8750", help="Target SoC directory under output/target/product/")
+    parser.add_argument("--device", default="lenovo-tb522", help="Target device directory")
+    parser.add_argument("--variant", default="nosb_debug", help="Target build variant directory")
+    parser.add_argument("--output-root", default=str(OUT), help="Root output directory")
+    parser.add_argument("--all-built", action="store_true", help="Verify every configured device with a built image")
+    args = parser.parse_args()
+
+    out_root = Path(args.output_root)
+
+    if args.all_built:
+        results = {}
+        for spec in device_config.list_device_specs():
+            cfg = device_config.load_device_spec(spec)
+            img_path = (
+                out_root
+                / "target"
+                / "product"
+                / cfg["soc"]
+                / cfg["device"]
+                / args.variant
+                / "images"
+                / cfg["bootimg"]["output_image_name"]
+            )
+            if img_path.is_file():
+                results[spec] = verify_single_device(cfg, out_root, args.variant)
+        assert results, f"No built device images found under {out_root}"
+        print(json.dumps(results, indent=2))
+        print("ALL VERIFICATION CHECKS PASSED.")
+        return
+
+    if args.device_spec.strip():
+        cfg = device_config.load_device_spec(args.device_spec.strip())
+    else:
+        cfg = device_config.load_device_config(args.soc, args.device)
+
+    report = verify_single_device(cfg, out_root, args.variant)
+
+    # Preserve legacy default behavior: when verifying default sm8750/lenovo-tb522,
+    # also verify freshly built sm8750/nubia-rm10 if present alongside it.
+    if not args.device_spec.strip() and cfg["soc"] == "sm8750" and cfg["device"] == "lenovo-tb522":
+        rm10_cfg = device_config.load_device_config("sm8750", "nubia-rm10")
+        tb_img = Path(report["v4_image"]["file"])
+        rm10_img = (
+            out_root
+            / "target"
+            / "product"
+            / "sm8750"
+            / "nubia-rm10"
+            / args.variant
+            / "images"
+            / rm10_cfg["bootimg"]["output_image_name"]
+        )
+        if rm10_img.is_file() and rm10_img.stat().st_mtime >= tb_img.stat().st_mtime - 120:
+            report["rm10_v3"] = verify_single_device(rm10_cfg, out_root, args.variant)
+            rep_path = (
+                out_root
+                / "target"
+                / "product"
+                / cfg["soc"]
+                / cfg["device"]
+                / args.variant
+                / "intermediates"
+                / "verification_report.json"
+            )
+            rep_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
     print(json.dumps(report, indent=2))
     print("ALL VERIFICATION CHECKS PASSED.")
 

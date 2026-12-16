@@ -15,6 +15,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+import device_config  # noqa: E402
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 
@@ -61,10 +64,12 @@ def compute_sha256sums(dist_dir: Path, exclude_names: set[str]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Package product build outputs for release distribution.")
+    parser.add_argument("--device-spec", default="", help="Device profile '<soc>/<device>' (overrides --soc/--device)")
     parser.add_argument("--soc", default="sm8750", help="Target SoC directory under output/target/product/")
     parser.add_argument("--device", default="lenovo-tb522", help="Target device directory")
     parser.add_argument("--variant", default="nosb_debug", help="Target build variant directory")
-    parser.add_argument("--product-tag", default="TB522", help="Product tag used in release asset names")
+    parser.add_argument("--product-tag", default="", help="Product tag used in release asset names (default from device profile or TB522)")
+    parser.add_argument("--image-name", default="", help="Built image filename under images/ (default from device profile)")
     parser.add_argument(
         "--build-date",
         default=datetime.now(timezone.utc).strftime("%Y%m%d"),
@@ -78,8 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--include-gpt-tool",
         action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Copy scripts/gpt_tool.py into dist-dir (default: true)",
+        default=None,
+        help="Copy scripts/gpt_tool.py into dist-dir (default from device profile)",
     )
     parser.add_argument("--llvm-version", default="", help="LLVM version metadata string")
     parser.add_argument("--gcc-version", default="", help="AArch64 GCC version metadata string")
@@ -92,13 +97,33 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--meta-out", default="", help="Optional path to write shell-sourceable BUILD_META.env")
     args = parser.parse_args(argv)
 
+    if args.device_spec.strip():
+        parts = [p for p in args.device_spec.strip().split("/") if p]
+        if len(parts) != 2:
+            raise SystemExit(f"ERROR: Invalid --device-spec {args.device_spec!r}; expected <soc>/<device>")
+        args.soc, args.device = parts
+
+    cfg = None
+    try:
+        cfg = device_config.load_device_config(args.soc, args.device)
+    except FileNotFoundError:
+        cfg = None
+
+    product_tag = args.product_tag.strip() or (cfg["product_tag"] if cfg else "TB522")
+    img_filename = args.image_name.strip() or (cfg["bootimg"]["output_image_name"] if cfg else "uefi_tb522_nosb_v4.img")
+    include_gpt_tool = (
+        args.include_gpt_tool
+        if args.include_gpt_tool is not None
+        else (bool(cfg["release"].get("include_gpt_tool", True)) if cfg else True)
+    )
+
     out_root = Path(args.output_root)
     product_out = out_root / "target" / "product" / args.soc / args.device / args.variant
     images_dir = product_out / "images"
     interm_dir = product_out / "intermediates"
     dist_dir = Path(args.dist_dir) if args.dist_dir else (out_root / "dist" / args.soc / args.device)
 
-    v4_img = images_dir / "uefi_tb522_nosb_v4.img"
+    v4_img = images_dir / img_filename
     if not v4_img.is_file():
         raise SystemExit(f"ERROR: Missing built boot image: {v4_img}")
 
@@ -106,8 +131,8 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(dist_dir)
     dist_dir.mkdir(parents=True, exist_ok=True)
 
-    img_name = f"PABL-FB_{args.product_tag}_{args.build_date}.img"
-    interm_zip_name = f"PABL-FB_{args.product_tag}_{args.build_date}_intermediates.zip"
+    img_name = f"PABL-FB_{product_tag}_{args.build_date}.img"
+    interm_zip_name = f"PABL-FB_{product_tag}_{args.build_date}_intermediates.zip"
     short_sha = args.short_sha.strip() or git_short_sha(ROOT)
 
     shutil.copy2(v4_img, dist_dir / img_name)
@@ -117,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         "soc": args.soc,
         "device": args.device,
         "variant": args.variant,
-        "product_tag": args.product_tag,
+        "product_tag": product_tag,
         "build_date": args.build_date,
         "build_timestamp_utc": args.build_timestamp,
         "short_sha": short_sha,
@@ -150,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
         shutil.copy2(mod_zip, dist_dir / "pabl_ota_bridge.zip")
 
     # Optional GPT4 helper script
-    if args.include_gpt_tool:
+    if include_gpt_tool:
         gpt_tool_src = SCRIPTS_DIR / "gpt_tool.py"
         if not gpt_tool_src.is_file():
             raise SystemExit(f"ERROR: Missing {gpt_tool_src}")

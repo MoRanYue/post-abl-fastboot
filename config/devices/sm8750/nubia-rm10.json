@@ -1,0 +1,61 @@
+{
+  "soc": "sm8750",
+  "silicon": "Sm8750",
+  "device": "nubia-rm10",
+  "product_tag": "RM10",
+  "package": "PakalaPkg",
+  "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
+  "fd_filename": "SM8750_EFI.fd",
+  "silicon_seed_from": "Silicon/QC/Sm8850/QcomPkg",
+  "extra_submodules": [],
+  "bootshim": {
+    "mode": "default",
+    "uefi_base": "0xFF300000",
+    "uefi_size": "0x00400000",
+    "custom_src": null
+  },
+  "bootimg": {
+    "header_version": 3,
+    "pagesize": 4096,
+    "os_version": "13.0.0",
+    "os_patch_level": "2023-04-01",
+    "payload_mode": "postbuild_bootpayload",
+    "append_dtb": null,
+    "output_image_name": "uefi_rm10_repro_v3.img",
+    "intermediate_fd_name": "SM8750_EFI_RM10_NOSB.fd",
+    "intermediate_dtb": null
+  },
+  "oem_profile": {
+    "library": "null",
+    "has_oemowninfo": false,
+    "has_rpmb_region": false,
+    "has_boardid_dxe": false,
+    "has_bl_unlock_sn": false,
+    "wifi_only_no_imei": false
+  },
+  "verify": {
+    "expected_resolution": [1216, 2688],
+    "smbios_tokens": ["Nubia", "NX789S"],
+    "abl_product": "Pakala",
+    "banner_model": "NX789S",
+    "local_extracted_dir": "extracted_rm10",
+    "omitted_dxe_guids": [],
+    "required_dxe_guids": {},
+    "required_raw_files": [],
+    "apriori_order": [],
+    "dxe_binary_patches": {},
+    "memory_map_checks": [
+      {"name": "DXE Heap", "addr": "0xB81C0000", "length": "0x1E400000"},
+      {"name": "UEFI FD", "addr": "0xFF300000", "length": "0x00400000"}
+    ],
+    "sec_finder_token": "PakalaSecFinder",
+    "dload_cookie_addr": null,
+    "check_bds_linuxloader_only": false,
+    "check_sec_finder_unit": false,
+    "check_gpt4_templates": false
+  },
+  "release": {
+    "include_gpt_tool": false,
+    "generate_update_json": false
+  }
+}

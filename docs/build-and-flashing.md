@@ -10,24 +10,28 @@
 .
 ├── .github/workflows/
 │   └── build.yml         # GitHub Actions Ubuntu 24.04 + LLVM-14 自动构建与 Draft Release 工作流
+├── config/devices/
+│   └── <soc>/<device>.json       # 声明式设备构建、OEM 能力与自动化校验配置
 ├── docs/                 # 分类技术文档
-├── src_overlay/          # 覆盖至 mu_aloha_platforms 的平台配置、源码修改、补丁与 TB522 DXE
+├── src_overlay/          # 覆盖至 mu_aloha_platforms 的平台配置、源码修改、补丁与设备 DXE
 │   ├── Platforms/
 │   │   ├── AndromedaPkg/ # FB 3x 字体、SimpleFbDxe D-Cache flush、BDS 直通 LinuxLoader
-│   │   ├── PakalaPkg/    # lenovo-tb522 12GB 内存表、3840x2560 GOP、SecProtocolFinderLib 等
-│   │   └── QcomModulePkg/# LinuxLoader / Fastboot UI / Boot to ESP / Toggle Primary Boot OS
+│   │   ├── PakalaPkg/    # SM8750 平台包与 Device/<vendor>-<model>/ 设备目录
+│   │   └── QcomModulePkg/# Core（LinuxLoader / Fastboot UI / TrailingBoot）与 OemPlatformLib
 │   ├── Silicon/QC/Sm8750/
-│   ├── build_cfg/
+│   ├── build_cfg/        # 上游 PostBuild.py 使用的 SoC 打包参数
 │   └── patches/          # 自动导出的 QcomModulePkg git diff 补丁
 ├── scripts/
 │   ├── setup_wsl_env.sh          # 初始化并校验锁定上游提交、NuGet 与 Python 3.11 依赖
 │   ├── requirements.lock.txt     # 锁定的 Python 3.11 依赖版本清单
-│   ├── build_pakala.sh           # 一键同步 src_overlay、编译预初始化程序、BootShim、V4 镜像、Android 模块与 update.json
+│   ├── device_config.py          # 解析并导出 config/devices/<soc>/<device>.json 配置
+│   ├── build.sh                  # 统一多硅片/多机型构建入口（同步 src_overlay、BootShim、镜像打包、模块与 update.json）
+│   ├── build_pakala.sh           # 向后兼容包装脚本（调用 build.sh，支持 BUILD_RM10=1）
 │   ├── generate_update_json.py   # 读取 VERSION、提交计数与镜像 SHA-256 生成 update.json
-│   ├── package_release.py        # 按产品整理 dist 发布目录并将 FD/DTB/校验报告打包为 _intermediates.zip
+│   ├── package_release.py        # 按设备配置整理 dist 发布目录并打包 _intermediates.zip
 │   ├── gpt_tool.py               # LUN4 GPT4 解析、CRC32 校验修复、差异比对与统一三洞修补工具
 │   ├── no_avb_preinit.c          # 独立 AArch64 预初始化助手（用于 NO_AVB 场景二阶段 fstab 绑定）
-│   ├── verify_rebuilt_images.py  # 自动化校验 BootShim、MemoryMap、BDS、DXE 补丁与 GPT4 模板
+│   ├── verify_rebuilt_images.py  # 按设备配置驱动的多维度校验脚本（Core + OEM 能力矩阵 + 硬件补丁）
 │   ├── verify_oem_rot.py         # 在线/离线校验 OEM RoT、FRS devinfo 状态与 KMKD 密钥链
 │   ├── extract_logfs.py          # 从导出的 logfs 镜像提取启动与内核崩溃日志
 │   ├── unpack_and_extract.py     # 参考/固件解包与 DXE 提取工具
@@ -57,31 +61,38 @@ output/
     └── <soc>/<device>/                      # 执行 package_release.py 后生成的精简发布包
 ```
 
-可通过环境变量 `BUILD_SOC`（默认 `sm8750`）、`TARGET_DEVICE`（默认 `lenovo-tb522`）、`BUILD_TARGET`（默认 `DEBUG`）、`BUILD_FLAVOR`（默认 `nosb`）与 `BUILD_VARIANT`（默认 `nosb_debug`）扩展到其他硅片或机型，并可通过 `BUILD_MODULE=0` 或 `GENERATE_UPDATE_JSON=0` 关闭对应步骤：
+可通过 `scripts/build.sh --device <soc>/<device>` 指定 `config/devices/<soc>/<device>.json` 中的任意设备配置（兼容包装脚本 `scripts/build_pakala.sh` 以及 `BUILD_SOC`、`TARGET_DEVICE`、`BUILD_TARGET`、`BUILD_FLAVOR`、`BUILD_VARIANT`、`BUILD_MODULE`、`GENERATE_UPDATE_JSON`、`BUILD_RM10` 等原有环境变量）：
 
 ```bash
 # 1. 首次初始化 WSL2 构建环境（克隆 mu_aloha_platforms、安装 Python 3.11 依赖与 nuget）
 bash scripts/setup_wsl_env.sh
 
-# 2. 全量干净构建 BootShim 与 V4 引导镜像（输出到 output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img）
+# 2. 查看已配置的设备清单
+bash scripts/build.sh --list-devices
+
+# 3. 全量干净构建指定设备（默认 sm8750/lenovo-tb522）
+bash scripts/build.sh --device sm8750/lenovo-tb522 --clean
+# 或继续使用兼容包装脚本：
 bash scripts/build_pakala.sh
 
-# 日常增量开发编译可使用：
-CLEAN_BUILD=0 bash scripts/build_pakala.sh
+# 日常增量开发编译可使用（切换同包下的不同设备时会自动清理 Build/<Pkg> 缓存）：
+bash scripts/build.sh --device sm8750/lenovo-tb522 --incremental
 
-# 3. 校验生成的 V4 镜像、全部补丁与 GPT4 模板（需确认输出 ALL VERIFICATION CHECKS PASSED.）
+# 4. 校验生成的镜像、OEM 能力边界与硬件补丁（需确认输出 ALL VERIFICATION CHECKS PASSED.）
 python3 scripts/verify_rebuilt_images.py
+python3 scripts/verify_rebuilt_images.py --device-spec sm8750/nubia-rm10
+python3 scripts/verify_rebuilt_images.py --all-built
 
-# 4. 可选：将产物与打包后的 intermediates 归档整理到 output/dist/sm8750/lenovo-tb522/
-python3 scripts/package_release.py --generate-update-json
+# 5. 可选：按设备配置归档产物到 output/dist/<soc>/<device>/
+python3 scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-update-json
 ```
 
-在 Windows 侧亦可直接调用 WSL2 触发构建与校验：
+在 Windows 侧亦可直接调用 WSL2 触发构建、校验与打包：
 
 ```powershell
-wsl -d Ubuntu-22.04 -e env CLEAN_BUILD=1 bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build_pakala.sh
-python scripts/verify_rebuilt_images.py
-python scripts/package_release.py --generate-update-json
+wsl -d Ubuntu-22.04 -e bash /mnt/f/AgentTempWorkzone/self_compiled_edkii_bootloader/scripts/build.sh --device sm8750/lenovo-tb522 --clean
+python scripts/verify_rebuilt_images.py --all-built
+python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-update-json
 ```
 
 ## 3. 刷入与测试

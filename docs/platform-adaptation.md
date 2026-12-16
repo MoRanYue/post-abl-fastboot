@@ -48,3 +48,17 @@
 > 请勿随意移除 `SPMIDxe` / `PmicDxe` 的启动期写保护补丁或修改未验证的电源管理配置，**错误的电源管理或 PMIC 寄存器写入可能导致供电异常甚至永久损坏设备硬件**。
 >
 > 由于 `QcomChargerDxeLA.efi` 的 `BATT_THERM` 温度采样已被补丁替换为恒定返回 `25` °C，Post-ABL UEFI / Fastboot 运行期间软件层无法感知真实电池温度，UEFI 阶段的软件过温与低温充电保护处于失效状态。**严禁在高温、低温、散热不良或无人值守状态下长时间停留在 Post-ABL UEFI / Fastboot 界面连接电源或充电，否则可能因电池异常发热引发鼓包、热失控起火、永久损坏硬件甚至造成人身伤害事故**（引导进入操作系统内核或重启回原厂 ABL 后将恢复由各自驱动接管温控）。
+
+## 多硅片 Core 与 `OemPlatformLib` 厂商解耦
+
+为支持多个高通 SoC 与不同 OEM 机型共享核心代码，PABL-FB 将与特定硅片及厂商强耦合的能力从通用 `AndromedaPkg` / `QcomModulePkg` Core 中抽离：
+
+- Core 动态硬件发现：`ramoops` 与 `LIVE_RING` 不再硬编码固定物理地址，而是通过 `GetPablRamoopsRegion()` / `FormatPablRamoopsCmdLine()` 统一从当前设备 `PlatformMemoryMapLib` 的 `"Kernel Log"` 区域动态计算基址与长度；ABL FDT 交接 HOB 统一命名为 `gPablAblFdtHobGuid`，USB 回退序列号默认基于 `PcdABLProduct` 拼接。
+- `DeviceInfo` OEM 负载隔离：`DeviceInfo` 偏移 `3272` 起的 `76` 字节保留区在 Core 中定义为不透明的 `OemPayload`（通过只读/受门控的 `ReadDeviceInfoOemPayload()` 与 `WriteDeviceInfoOemPayload()` 访问），避免非对应厂商设备解释或改写私有 RPMB 数据结构。
+- 无环抽象接口 `OemPlatformLib`：定义于 `QcomModulePkg/Include/Library/OemPlatformLib.h`，通过 `OEM_BOOT_OPS` 与 `OEM_FASTBOOT_OPS` 回调桥接向 `BootLib`、`FastbootLib` 与 `UpdateCmdLine` 提供厂商扩展点；在 `Andromeda.dsc.inc` 中通过 `$(OEM_PLATFORM_LIB_INF)` 绑定（默认 `OemPlatformLibNull.inf`）。
+- 独立子能力 FixedPCD 开关（全部默认 `FALSE`）：
+  - `PcdOemLenovoHasOemOwnInfo`：控制 `oemowninfo` 分区读取、保护分区追加、`oem oemowninfo-get`、`gserialno`/`pserialno`/`build.display.id`/`modelname`/`oemowninfo-region` 变量，以及 `androidboot.lenovo.*` / `androidboot.countrycode=` 内核参数（无 `oemowninfo` 分区的联想机型如 `TB710FU` 保持 `FALSE`）。
+  - `PcdOemLenovoHasRpmbRegion`：控制 RPMB `OemRegion`（`PRC`/`ROW`）解析、`oem toggle-region`、`rpmb-region` 变量以及 Fastboot 菜单区域状态行。
+  - `PcdOemLenovoHasBoardIdDxe`：控制是否调用原厂 `BoardIdDxe` 协议发布 `hwboardid`。
+  - `PcdOemLenovoHasBlUnlockSn`：控制基于 `ChipInfo` 与存储卡序列号派生发布 `BL_UNLOCK_SN1/2`。
+  - `PcdOemReportWifiOnlyNoImei`：控制是否发布无基带平板的 `imei1`/`imei2`/`meid = "NotSupport!"` 占位变量。
