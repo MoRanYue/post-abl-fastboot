@@ -86,7 +86,8 @@ fi
 rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR" "$OUT_DIR"
 cp -a "$SCRIPT_DIR/module_template" "$STAGE_DIR"
-mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/system/bin" "$STAGE_DIR/system/lib64" "$STAGE_DIR/webroot"
+rm -rf "$STAGE_DIR/system"
+mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/lib64" "$STAGE_DIR/webroot"
 
 sed -i "s/^version=.*/version=${MOD_VERSION_NAME}/" "$STAGE_DIR/module.prop"
 sed -i "s/^versionCode=.*/versionCode=${MOD_VERSION_CODE}/" "$STAGE_DIR/module.prop"
@@ -98,13 +99,13 @@ COMMON_LDFLAGS=(-pie)
 echo "[1/5] Building pabl_ue_shim (AArch64)..."
 "$CC" "${COMMON_CFLAGS[@]}" "${COMMON_LDFLAGS[@]}" \
     "$SCRIPT_DIR/src/pabl_ue_shim.c" \
-    -o "$STAGE_DIR/system/bin/update_engine"
+    -o "$STAGE_DIR/bin/pabl_ue_shim"
 
 echo "[2/5] Building libpabl_ue_hook.so (AArch64)..."
 "$CXX" -O2 -Wall -Wextra -Werror -std=c++20 -fPIC -shared -mbranch-protection=standard \
     "$SCRIPT_DIR/src/pabl_ue_hook.cpp" \
     -lbinder_ndk -ldl -llog \
-    -o "$STAGE_DIR/system/lib64/libpabl_ue_hook.so"
+    -o "$STAGE_DIR/lib64/libpabl_ue_hook.so"
 
 echo "[3/5] Building pabl_otad (AArch64)..."
 "$CC" "${COMMON_CFLAGS[@]}" "${COMMON_LDFLAGS[@]}" -pthread \
@@ -138,17 +139,22 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."
 READELF_BIN="$(command -v llvm-readelf || echo "${NDK_BIN}/llvm-readelf")"
-"$READELF_BIN" -n "$STAGE_DIR/system/bin/update_engine" "$STAGE_DIR/system/lib64/libpabl_ue_hook.so" "$STAGE_DIR/bin/pabl_otad" | grep -E "File:|BTI|PAC" || true
-"$READELF_BIN" -Ws "$STAGE_DIR/system/lib64/libpabl_ue_hook.so" | grep "_ZN4aidl7android8hardware4boot13BpBootControl17setActiveBootSlotEi"
+"$READELF_BIN" -n "$STAGE_DIR/bin/pabl_ue_shim" "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/bin/pabl_otad" | grep -E "File:|BTI|PAC" || true
+"$READELF_BIN" -Ws "$STAGE_DIR/lib64/libpabl_ue_hook.so" | grep "_ZN4aidl7android8hardware4boot13BpBootControl17setActiveBootSlotEi"
 
-chmod 0755 "$STAGE_DIR/bin/pabl_otad" "$STAGE_DIR/system/bin/update_engine" "$STAGE_DIR/webroot" \
+if [[ -e "$STAGE_DIR/system" ]]; then
+    echo "ERROR: $STAGE_DIR/system must not exist (zero-metamodule layout required)." >&2
+    exit 1
+fi
+
+chmod 0755 "$STAGE_DIR/bin/pabl_otad" "$STAGE_DIR/bin/pabl_ue_shim" "$STAGE_DIR/webroot" \
     "$STAGE_DIR/post-fs-data.sh" "$STAGE_DIR/service.sh" "$STAGE_DIR/customize.sh" "$STAGE_DIR/uninstall.sh"
-chmod 0644 "$STAGE_DIR/system/lib64/libpabl_ue_hook.so" "$STAGE_DIR/module.prop" "$STAGE_DIR/sepolicy.rule" "$STAGE_DIR/webroot/index.html" "$STAGE_DIR/webroot/logo.svg"
+chmod 0644 "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/module.prop" "$STAGE_DIR/sepolicy.rule" "$STAGE_DIR/webroot/index.html" "$STAGE_DIR/webroot/logo.svg"
 
 ZIP_PATH="$OUT_DIR/pabl_ota_bridge.zip"
 rm -f "$ZIP_PATH"
 (cd "$STAGE_DIR" && python3 -c "
-import os, zipfile
+import os, sys, zipfile
 out = '$ZIP_PATH'
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     for root, dirs, files in os.walk('.'):
@@ -157,5 +163,16 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
             p = os.path.join(root, f)
             arc = os.path.relpath(p, '.')
             zf.write(p, arc)
-print('Created', out, os.path.getsize(out), 'bytes')
+with zipfile.ZipFile(out, 'r') as zf:
+    names = zf.namelist()
+    bad = [n for n in names if n.startswith('system/')]
+    if bad:
+        print('ERROR: unexpected system/ entries in zip:', bad, file=sys.stderr)
+        sys.exit(1)
+    required = {'bin/pabl_otad', 'bin/pabl_ue_shim', 'lib64/libpabl_ue_hook.so'}
+    missing = required - set(names)
+    if missing:
+        print('ERROR: missing required entries in zip:', sorted(missing), file=sys.stderr)
+        sys.exit(1)
+print('Created', out, os.path.getsize(out), 'bytes (verified zero system/ entries)')
 ")

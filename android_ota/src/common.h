@@ -31,7 +31,10 @@ extern "C" {
 
 #define PABL_RUN_DIR                "/dev/pabl_ota"
 #define PABL_SOCK_PATH              "/dev/pabl_ota/otad.sock"
-#define PABL_REAL_UE_PATH           "/dev/pabl_ota/update_engine.real"
+#define PABL_SHIM_PATH              "/dev/pabl_ota/pabl_ue_shim"
+#define PABL_LIB64_LAYER_DIR        "/dev/pabl_ota/lib64_layer"
+#define PABL_LIB64_HOOK_FILE        "/dev/pabl_ota/lib64_layer/libpabl_ue_hook.so"
+#define PABL_SYS_UE_PATH            "/system/bin/update_engine"
 #define PABL_LOOPS_STATE_PATH       "/dev/pabl_ota/loops.state"
 #define PABL_SRC_BOOT_META_PATH     "/data/adb/pabl_ota/work/src_boot.meta"
 #define PABL_HOOK_SO_PATH           "/system/lib64/libpabl_ue_hook.so"
@@ -83,6 +86,8 @@ extern "C" {
 #define SELINUX_CTX_VENDOR_AB_BLK   "u:object_r:vendor_custom_ab_block_device:s0"
 #define SELINUX_CTX_XBL_BLK         "u:object_r:vendor_xbl_block_device:s0"
 #define SELINUX_CTX_LNK             "u:object_r:block_device:s0"
+#define SELINUX_CTX_UE_EXEC         "u:object_r:update_engine_exec:s0"
+#define SELINUX_CTX_SYS_LIB         "u:object_r:system_lib_file:s0"
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

@@ -278,7 +278,7 @@ jobs:
             echo ""
             echo "### Release Assets"
             echo "- \`${IMG_NAME}\`: Flashable Android Boot Image v4 (PABL-FB)"
-            echo "- \`pabl_ota_bridge.zip\`: KernelSU MetaMount Android OTA Bridge module"
+            echo "- \`pabl_ota_bridge.zip\`: Standalone KernelSU Android OTA Bridge module (no MetaMount required)"
             echo "- \`update.json\`: OTA & WebUI update manifest"
             echo "- \`${INTERMEDIATES_ZIP}\`: Packaged intermediates (\`SM8750_EFI_TB522_NOSB.fd\`, \`tb522_sm8750_mojito.dtb\`, \`verification_report.json\`, \`build_meta.json\`, \`INTERMEDIATES_SHA256SUMS.txt\`)"
             echo "- \`gpt_tool.py\`: Standalone Python 3 tool to inspect, verify, repair CRCs, and patch stock LUN4 GPT4 into unified 3-hole layout"

@@ -61,6 +61,14 @@ static int request_prepare_ns(pid_t pid)
 int main(int argc, char **argv)
 {
     (void)argc;
+    struct stat st_self;
+    if (stat("/proc/self/exe", &st_self) != 0 &&
+        stat(PABL_SHIM_PATH, &st_self) != 0) {
+        kmsg_log("pabl_ue_shim: failed to stat self executable\n");
+        sleep(2);
+        return 1;
+    }
+
     if (unshare(CLONE_NEWNS) != 0) {
         kmsg_log("pabl_ue_shim: unshare(CLONE_NEWNS) failed\n");
         sleep(2);
@@ -73,17 +81,21 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    struct stat st_sys, st_real;
-    if (stat("/system/bin/update_engine", &st_sys) != 0 ||
-        stat(PABL_REAL_UE_PATH, &st_real) != 0 ||
-        st_sys.st_dev != st_real.st_dev ||
-        st_sys.st_ino != st_real.st_ino) {
-        kmsg_log("pabl_ue_shim: real update_engine bind-mount missing, refusing self-exec\n");
+    struct stat st_sys;
+    if (stat(PABL_SYS_UE_PATH, &st_sys) != 0 ||
+        (st_sys.st_dev == st_self.st_dev && st_sys.st_ino == st_self.st_ino)) {
+        kmsg_log("pabl_ue_shim: stock update_engine not exposed after PREPARE_NS, refusing self-exec\n");
         sleep(2);
         return 1;
     }
 
-    kmsg_log("pabl_ue_shim: private namespace & real binary bind-mount ready\n");
+    if (access(PABL_HOOK_SO_PATH, R_OK) != 0) {
+        kmsg_log("pabl_ue_shim: private overlay hook .so missing after PREPARE_NS\n");
+        sleep(2);
+        return 1;
+    }
+
+    kmsg_log("pabl_ue_shim: private namespace, stock binary & hook overlay ready\n");
 
     const char *prev_preload = getenv("LD_PRELOAD");
     if (prev_preload && prev_preload[0] != '\0') {
@@ -100,7 +112,7 @@ int main(int argc, char **argv)
         setenv("LD_PRELOAD", PABL_HOOK_SO_PATH, 1);
     }
 
-    execv("/system/bin/update_engine", argv);
+    execv(PABL_SYS_UE_PATH, argv);
 
     kmsg_log("pabl_ue_shim: execv /system/bin/update_engine failed\n");
     return 127;

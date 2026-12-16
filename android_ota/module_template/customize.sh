@@ -5,8 +5,8 @@ ui_print "- Installing PABL-FB OTA Bridge"
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/bin/pabl_otad" 0 0 0755
-set_perm "$MODPATH/system/bin/update_engine" 0 2000 0755 u:object_r:update_engine_exec:s0
-set_perm "$MODPATH/system/lib64/libpabl_ue_hook.so" 0 0 0644 u:object_r:system_lib_file:s0
+set_perm "$MODPATH/bin/pabl_ue_shim" 0 2000 0755 u:object_r:update_engine_exec:s0
+set_perm "$MODPATH/lib64/libpabl_ue_hook.so" 0 0 0644 u:object_r:system_lib_file:s0
 
 mkdir -p /data/adb/pabl_ota/pinned \
          /data/adb/pabl_ota/stock/slot_a \

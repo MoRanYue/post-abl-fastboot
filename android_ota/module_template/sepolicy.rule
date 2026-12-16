@@ -6,7 +6,12 @@ allow update_engine self capability sys_admin
 allow update_engine tmpfs dir { read open search getattr }
 allow update_engine tmpfs lnk_file { read getattr }
 allow update_engine update_engine_exec file { read open getattr execute execute_no_trans map }
+allow update_engine system_lib_file dir { read open search getattr }
 allow update_engine system_lib_file file { read open getattr execute map }
+allow update_engine tmpfs file { read open getattr execute map }
+allow init update_engine_exec file { read open getattr execute map }
+allow update_engine_exec tmpfs filesystem associate
+allow system_lib_file tmpfs filesystem associate
 allow update_engine loop_device blk_file { read write open getattr ioctl }
 allow update_engine boot_block_device blk_file { read write open getattr ioctl }
 allow update_engine vendor_custom_ab_block_device blk_file { read write open getattr ioctl }

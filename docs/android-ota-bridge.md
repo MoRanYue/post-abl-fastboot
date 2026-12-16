@@ -1,4 +1,4 @@
-# Android 层 OTA 兼容与自动迁移方案（KernelSU MetaMount Bridge）
+# Android 层 OTA 兼容与自动迁移方案（KernelSU 免 MetaMount 桥接）
 
 [返回 README](../README.md)
 
@@ -11,22 +11,22 @@
 - OTA 全程无需改写磁盘上的 LUN4 GPT 分区表，消除改表掉电变砖风险。
 - 当新槽启动失败时，XBL / ABL 可直接按原生 A/B 重试机制自动回滚至旧槽，不会因旧槽残留 `pvmfw` 导致回滚死锁。
 
-## 系统侧架构与零竞态“阻止重启”机制
+## 系统侧架构与零残留瞬态注入机制
 
-本方案以 KernelSU（搭配 `hybrid_mount` 等 MetaMount 元模块）为前提，源码位于仓库 `android_ota/` 目录，由三个原生 AArch64 组件组成：
+本方案以独立 KernelSU 模块运行（无需 `hybrid_mount` 等任何 MetaMount 元模块，模块安装包不包含 `system/` 目录），源码位于仓库 `android_ota/` 目录，由三个原生 AArch64 组件组成：
 
 - `pabl_otad`（根权限后台守护进程与 CLI 工具，监听 `/dev/pabl_ota/otad.sock`）
-- `pabl_ue_shim`（通过 MetaMount 替换 `/system/bin/update_engine` 的轻量入口包装器）
-- `libpabl_ue_hook.so`（通过 `LD_PRELOAD` 注入原厂 `/dev/pabl_ota/update_engine.real` 的 `IBootControl::setActiveBootSlot` 拦截钩子）
+- `pabl_ue_shim`（暂存于 `/dev/pabl_ota/pabl_ue_shim` 的轻量入口包装器）
+- `libpabl_ue_hook.so`（暂存于 `/dev/pabl_ota/lib64_layer/libpabl_ue_hook.so`、仅在 `update_engine` 私有命名空间内通过只读 OverlayFS 暴露并经 `LD_PRELOAD` 注入的 `IBootControl::setActiveBootSlot` 拦截钩子）
 
-### 1. 隔离挂载命名空间与非破坏性影子块设备
+### 1. 免元模块瞬态注入、私有命名空间与影子块设备
 
-1. 在 `post-fs-data.sh` 阶段（早于 MetaMount 挂载），脚本将系统原版 `/system/bin/update_engine` bind-mount 至 `/dev/pabl_ota/update_engine.real`，并将 `pabl_otad` 复制到 `tmpfs` 目录 `/dev/pabl_ota/pabl_otad` 启动，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。
+1. 在 `post-fs-data.sh` 阶段，脚本创建权限收紧为 `0700` 的纯内存运行目录 `/dev/pabl_ota`（普通应用无法探测），将 `pabl_ue_shim`、`libpabl_ue_hook.so`（放入 `/dev/pabl_ota/lib64_layer` 并设置对应 SELinux 标签）与 `pabl_otad` 复制至 `tmpfs` 后启动守护进程；此阶段不执行任何全局挂载，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。
 2. `pabl_otad` 启动后准备两类基于 `/dev/loop-control`（4096 字节块大小、匹配原厂 SELinux 标签）的本地影子设备：
    - 3 个 GPT 洞可读写 loop 设备（`vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：从 `/dev/block/sde` 对应物理 LBA 预读内容做初始种子，并记录初始 SHA-256。
    - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；`abl_<active>`、`xbl_<active>`（通过配置 `pinned_partitions=abl,xbl` 控制）来自 `/data/adb/pabl_ota/stock/slot_<active>/` 归档的原厂基线；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，亦同步挂出 `init_boot_<active>` 只读影子，避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
-3. 零冲突关机卸载：`pabl_otad` 内部通过独立线程调用 Bionic `__system_property_wait()` 持续监听 `sys.powerctl`、`sys.shutdown.requested` 与 `init.svc.vold`（由 `running` 离开至 `stopping`/`stopped`），在系统重启或关机初期（先于 `sysrq: Terminate All Tasks` 与 `init` 首次尝试卸载 `/data`）立即置位退出状态、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出。
-4. 当 `init` 拉起 `update_engine` 时，`pabl_ue_shim` 首先执行 `unshare(CLONE_NEWNS)` 与 `MS_SLAVE` 隔离，通知 `pabl_otad` 通过 `setns()` 仅在该私有命名空间内用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name`，将上述洞分区与活动槽源分区指向对应影子 loop，其余所有目标分区（含 `super`、`boot_<target>`、`abl_<target>`、`xbl_<target>` 等）全部直通真实物理分区。
+3. 零冲突关机卸载：`pabl_otad` 内部通过独立线程调用 Bionic `__system_property_wait()` 持续监听 `sys.powerctl`、`sys.shutdown.requested` 与 `init.svc.vold`（由 `running` 离开至 `stopping`/`stopped`），在系统重启或关机初期（先于 `sysrq: Terminate All Tasks` 与 `init` 首次尝试卸载 `/data`）立即置位退出状态、确保全局 `/system/bin/update_engine` 无任何残留挂载、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出。
+4. 零残留瞬态热切与私有命名空间接管：独立线程等待 `init.svc.update_engine=running` 且确认 `zygote`（含 `zygote_secondary`）已完成 `CLONE_NEWNS` 命名空间隔离后，执行一次毫秒级瞬态注入：`ctl.stop update_engine` -> 将 `/dev/pabl_ota/pabl_ue_shim` 临时 bind-mount 至 `/system/bin/update_engine` -> `ctl.start update_engine`。`pabl_ue_shim` 启动即调用 `unshare(CLONE_NEWNS)` 并发起 `PREPARE_NS <pid>`；`pabl_otad` 通过 `setns()` 进入该私有命名空间，先调用 `umount2("/system/bin/update_engine", MNT_DETACH)` 揭掉顶层 shim 以露出底层原厂二进制，再以只读多 `lowerdir` OverlayFS（`lowerdir=/dev/pabl_ota/lib64_layer:/system/lib64`）将 `libpabl_ue_hook.so` 仅暴露给该私有命名空间，并用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name` 指向影子 loop（其余目标分区全部直通真实物理分区）。`PREPARE_NS` 返回或超时后，`pabl_otad` 立即在全局命名空间无条件卸载 `/system/bin/update_engine` 临时挂载，从而做到全局 `/proc/self/mountinfo` 零残留（不依赖 `try_umount` 或 SUSFS，也不牵连 `modules.img` 与 `/data` 卸载耗时）；同时通过 `pidfd_open` 监控 `update_engine` 进程存活，运行期意外退出时自动重注。
 5. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
 
 ### 2. Fail-Closed 切槽拦截与自动迁移流水线

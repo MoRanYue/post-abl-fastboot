@@ -9,6 +9,7 @@
 #include <linux/fs.h>
 #include <linux/loop.h>
 #include <linux/rtc.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -20,6 +21,7 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
@@ -31,6 +33,10 @@
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef __NR_pidfd_open
+#define __NR_pidfd_open 434
+#endif
 
 #define MAX_PINNED_PARTS 16
 #define MAX_SHADOW_LOOPS 32
@@ -73,6 +79,13 @@ static shadow_loop_t g_loops[MAX_SHADOW_LOOPS];
 static size_t g_loop_count = 0;
 static int g_holes_ready = 0;
 static pthread_mutex_t g_mig_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_ue_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_ue_cond;
+static int g_ue_cond_init = 0;
+static pid_t g_hooked_ue_pid = -1;
+static uint64_t g_prepare_seq = 0;
+static int g_global_ue_mounted = 0;
+static int g_ue_hook_active = 0;
 static volatile sig_atomic_t g_running = 1;
 static volatile int g_listen_fd = -1;
 
@@ -147,7 +160,8 @@ static int mkdir_p(const char *path, mode_t mode)
 
 static void ensure_dirs(void)
 {
-    mkdir_p(PABL_RUN_DIR, 0755);
+    mkdir_p(PABL_RUN_DIR, 0700);
+    (void)chmod(PABL_RUN_DIR, 0700);
     mkdir_p(PABL_DATA_DIR, 0700);
     mkdir_p(PABL_PINNED_DIR, 0700);
     mkdir_p(PABL_STOCK_DIR "/slot_a", 0700);
@@ -1307,8 +1321,48 @@ static int inject_ns_mount(const char *dir_path, const symlink_ent_t *ents, size
     return 0;
 }
 
+static void ensure_global_ue_unmounted_locked(void)
+{
+    for (int i = 0; i < 4; i++) {
+        if (umount2(PABL_SYS_UE_PATH, MNT_DETACH) != 0) {
+            break;
+        }
+    }
+    g_global_ue_mounted = 0;
+}
+
+static int prepare_tmpfs_hook_assets(void)
+{
+    if (access(PABL_SHIM_PATH, X_OK) != 0) {
+        log_msg("ERROR", "missing executable shim %s: %s", PABL_SHIM_PATH, strerror(errno));
+        return -1;
+    }
+    if (access(PABL_LIB64_HOOK_FILE, R_OK) != 0) {
+        log_msg("ERROR", "missing hook .so %s: %s", PABL_LIB64_HOOK_FILE, strerror(errno));
+        return -1;
+    }
+    (void)chown(PABL_RUN_DIR, 0, 0);
+    (void)chmod(PABL_RUN_DIR, 0700);
+    (void)chown(PABL_SHIM_PATH, 0, 2000);
+    (void)chmod(PABL_SHIM_PATH, 0755);
+    (void)lsetxattr(PABL_SHIM_PATH, "security.selinux", SELINUX_CTX_UE_EXEC,
+                    strlen(SELINUX_CTX_UE_EXEC) + 1, 0);
+    (void)chown(PABL_LIB64_LAYER_DIR, 0, 0);
+    (void)chmod(PABL_LIB64_LAYER_DIR, 0755);
+    (void)lsetxattr(PABL_LIB64_LAYER_DIR, "security.selinux", SELINUX_CTX_SYS_LIB,
+                    strlen(SELINUX_CTX_SYS_LIB) + 1, 0);
+    (void)chown(PABL_LIB64_HOOK_FILE, 0, 0);
+    (void)chmod(PABL_LIB64_HOOK_FILE, 0644);
+    (void)lsetxattr(PABL_LIB64_HOOK_FILE, "security.selinux", SELINUX_CTX_SYS_LIB,
+                    strlen(SELINUX_CTX_SYS_LIB) + 1, 0);
+    return 0;
+}
+
 static int handle_prepare_ns(pid_t target_pid)
 {
+    struct stat st_shim;
+    int have_shim_stat = (stat(PABL_SHIM_PATH, &st_shim) == 0);
+
     symlink_ent_t *ents_a = calloc(MAX_SYMLINK_ENTS, sizeof(symlink_ent_t));
     symlink_ent_t *ents_b = calloc(MAX_SYMLINK_ENTS, sizeof(symlink_ent_t));
     if (!ents_a || !ents_b) {
@@ -1346,13 +1400,27 @@ static int handle_prepare_ns(pid_t target_pid)
         if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) != 0) {
             _exit(6);
         }
-        if (inject_ns_mount(PABL_BYNAME_DIR_A, ents_a, cnt_a) != 0) _exit(3);
-        if (inject_ns_mount(PABL_BYNAME_DIR_B, ents_b, cnt_b) != 0) _exit(4);
-        if (access(PABL_REAL_UE_PATH, X_OK) == 0) {
-            if (mount(PABL_REAL_UE_PATH, "/system/bin/update_engine", NULL, MS_BIND, NULL) != 0) {
+        if (umount2(PABL_SYS_UE_PATH, MNT_DETACH) != 0) {
+            int uerr = errno;
+            struct stat st_now;
+            int already_peeled = (have_shim_stat &&
+                                  stat(PABL_SYS_UE_PATH, &st_now) == 0 &&
+                                  (st_now.st_dev != st_shim.st_dev ||
+                                   st_now.st_ino != st_shim.st_ino));
+            if (!already_peeled) {
+                log_kmsg_only("pabl_otad: private umount %s failed: %s\n",
+                              PABL_SYS_UE_PATH, strerror(uerr));
                 _exit(5);
             }
         }
+        if (mount("overlay", "/system/lib64", "overlay", MS_RDONLY,
+                  "lowerdir=" PABL_LIB64_LAYER_DIR ":/system/lib64") != 0) {
+            log_kmsg_only("pabl_otad: private overlay /system/lib64 failed: %s\n",
+                          strerror(errno));
+            _exit(7);
+        }
+        if (inject_ns_mount(PABL_BYNAME_DIR_A, ents_a, cnt_a) != 0) _exit(3);
+        if (inject_ns_mount(PABL_BYNAME_DIR_B, ents_b, cnt_b) != 0) _exit(4);
         _exit(0);
     }
 
@@ -1366,7 +1434,19 @@ static int handle_prepare_ns(pid_t target_pid)
         log_msg("ERROR", "PREPARE_NS child failed status=0x%x for pid %d", status, (int)target_pid);
         return -1;
     }
-    log_msg("INFO", "PREPARE_NS succeeded for update_engine pid=%d (a=%zu b=%zu loops=%zu)",
+
+    pthread_mutex_lock(&g_ue_lock);
+    ensure_global_ue_unmounted_locked();
+    g_hooked_ue_pid = target_pid;
+    g_ue_hook_active = 1;
+    g_prepare_seq++;
+    if (g_ue_cond_init) {
+        pthread_cond_broadcast(&g_ue_cond);
+    }
+    pthread_mutex_unlock(&g_ue_lock);
+
+    log_msg("INFO",
+            "PREPARE_NS succeeded for update_engine pid=%d (global mount detached, private /system/lib64 overlay active, a=%zu b=%zu loops=%zu)",
             (int)target_pid, cnt_a, cnt_b, g_loop_count);
     return 0;
 }
@@ -2143,6 +2223,16 @@ static void *client_thread(void *arg)
             const char *msg = "OK\n";
             (void)write(cfd, msg, strlen(msg));
         }
+    } else if (strcmp(cmd, "UE_STATUS") == 0) {
+        pthread_mutex_lock(&g_ue_lock);
+        int hooked = g_ue_hook_active;
+        pid_t pid = g_hooked_ue_pid;
+        int gmnt = g_global_ue_mounted;
+        pthread_mutex_unlock(&g_ue_lock);
+        char resp[128];
+        snprintf(resp, sizeof(resp), "OK hooked=%d pid=%d global_mount=%d\n",
+                 hooked, (int)pid, gmnt);
+        (void)write(cfd, resp, strlen(resp));
     } else if (strcmp(cmd, "PING") == 0) {
         const char *msg = "OK PONG\n";
         (void)write(cfd, msg, strlen(msg));
@@ -2218,6 +2308,11 @@ static void *powerctl_watch_thread(void *arg)
             log_kmsg_only("pabl_otad: shutdown trigger (%s='%s') detected, detaching loops and exiting\n",
                           trigger_name, val);
             g_running = 0;
+            pthread_mutex_lock(&g_ue_lock);
+            if (g_ue_cond_init) {
+                pthread_cond_broadcast(&g_ue_cond);
+            }
+            pthread_mutex_unlock(&g_ue_lock);
             int fd = g_listen_fd;
             if (fd >= 0) shutdown(fd, SHUT_RDWR);
             kill(getpid(), SIGTERM);
@@ -2229,6 +2324,378 @@ static void *powerctl_watch_thread(void *arg)
         if (__system_property_wait(NULL, area_serial, &next_serial, &ts)) {
             area_serial = next_serial;
         }
+    }
+    return NULL;
+}
+
+typedef struct {
+    char  *buf;
+    size_t sz;
+} prop_read_ctx_t;
+
+static void generic_prop_read_cb(void *cookie, const char *name, const char *value, uint32_t serial)
+{
+    (void)name;
+    (void)serial;
+    prop_read_ctx_t *ctx = (prop_read_ctx_t *)cookie;
+    if (ctx && ctx->buf && ctx->sz > 0) {
+        snprintf(ctx->buf, ctx->sz, "%s", value ? value : "");
+    }
+}
+
+static int read_prop_value(const char *prop_name, char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0) return -1;
+    out[0] = '\0';
+    const prop_info *pi = __system_property_find(prop_name);
+    if (!pi) return -1;
+    prop_read_ctx_t ctx = { out, out_sz };
+    __system_property_read_callback(pi, generic_prop_read_cb, &ctx);
+    return 0;
+}
+
+static int64_t monotonic_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void get_monotonic_deadline(struct timespec *ts, int timeout_ms)
+{
+    clock_gettime(CLOCK_MONOTONIC, ts);
+    ts->tv_sec += timeout_ms / 1000;
+    ts->tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (ts->tv_nsec >= 1000000000L) {
+        ts->tv_sec += 1;
+        ts->tv_nsec -= 1000000000L;
+    }
+}
+
+static void sleep_interruptible_ms(int total_ms)
+{
+    int rem = total_ms;
+    while (g_running && rem > 0) {
+        int step = (rem > 50) ? 50 : rem;
+        usleep((useconds_t)step * 1000U);
+        rem -= step;
+    }
+}
+
+static int wait_prop_eq(const char *prop_name, const char *expected, int timeout_ms)
+{
+    int64_t deadline = monotonic_now_ms() + (int64_t)timeout_ms;
+    uint32_t area_serial = 0;
+
+    while (g_running) {
+        char val[PROP_VALUE_MAX] = {0};
+        if (read_prop_value(prop_name, val, sizeof(val)) == 0 && strcmp(val, expected) == 0) {
+            return 0;
+        }
+        int64_t rem = deadline - monotonic_now_ms();
+        if (rem <= 0) {
+            return -1;
+        }
+        int64_t wait_ms = (rem > 200) ? 200 : rem;
+        struct timespec ts;
+        ts.tv_sec = (time_t)(wait_ms / 1000);
+        ts.tv_nsec = (long)(wait_ms % 1000) * 1000000L;
+        uint32_t next_serial = area_serial;
+        if (__system_property_wait(NULL, area_serial, &next_serial, &ts)) {
+            area_serial = next_serial;
+        }
+    }
+    return -1;
+}
+
+static pid_t find_service_pid(const char *svc_name, const char *comm_fallback, int require_uid0)
+{
+    char prop_key[128];
+    char val[PROP_VALUE_MAX] = {0};
+    snprintf(prop_key, sizeof(prop_key), "init.svc_debug_pid.%s", svc_name);
+    if (read_prop_value(prop_key, val, sizeof(val)) == 0 && val[0] != '\0') {
+        long p = strtol(val, NULL, 10);
+        if (p > 1 && kill((pid_t)p, 0) == 0) {
+            return (pid_t)p;
+        }
+    }
+
+    if (!comm_fallback) return -1;
+    DIR *d = opendir("/proc");
+    if (!d) return -1;
+    pid_t found = -1;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (!isdigit((unsigned char)de->d_name[0])) continue;
+        char *endp = NULL;
+        long p = strtol(de->d_name, &endp, 10);
+        if (!endp || *endp != '\0' || p <= 1) continue;
+
+        if (require_uid0) {
+            char pdir[64];
+            struct stat st;
+            snprintf(pdir, sizeof(pdir), "/proc/%ld", p);
+            if (stat(pdir, &st) != 0 || st.st_uid != 0) continue;
+        }
+
+        char cpath[64];
+        snprintf(cpath, sizeof(cpath), "/proc/%ld/comm", p);
+        int fd = open(cpath, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        char comm[64] = {0};
+        ssize_t n = read(fd, comm, sizeof(comm) - 1);
+        close(fd);
+        if (n > 0) {
+            comm[n] = '\0';
+            char *t = trim_ws(comm);
+            if (strcmp(t, comm_fallback) == 0) {
+                found = (pid_t)p;
+                break;
+            }
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+static int is_pid_mnt_ns_isolated_from_init(pid_t pid)
+{
+    if (pid <= 1) return 0;
+    char ns1[128] = {0};
+    char ns2[128] = {0};
+    char p2[64];
+    snprintf(p2, sizeof(p2), "/proc/%d/ns/mnt", (int)pid);
+    ssize_t n1 = readlink("/proc/1/ns/mnt", ns1, sizeof(ns1) - 1);
+    ssize_t n2 = readlink(p2, ns2, sizeof(ns2) - 1);
+    if (n1 <= 0 || n2 <= 0) return 0;
+    ns1[n1] = '\0';
+    ns2[n2] = '\0';
+    return strcmp(ns1, ns2) != 0;
+}
+
+static int is_proc_loaded_hook(pid_t pid)
+{
+    if (pid <= 1) return 0;
+    char mpath[64];
+    snprintf(mpath, sizeof(mpath), "/proc/%d/maps", (int)pid);
+    FILE *fp = fopen(mpath, "r");
+    if (!fp) return 0;
+    char line[512];
+    int found = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, "libpabl_ue_hook.so") != NULL) {
+            found = 1;
+            break;
+        }
+    }
+    fclose(fp);
+    return found;
+}
+
+static int is_shutdown_active(void)
+{
+    if (!g_running) return 1;
+    char val[PROP_VALUE_MAX] = {0};
+    if (read_prop_value("sys.powerctl", val, sizeof(val)) == 0 && val[0] != '\0') return 1;
+    if (read_prop_value("sys.shutdown.requested", val, sizeof(val)) == 0 && val[0] != '\0') return 1;
+    return 0;
+}
+
+static int wait_for_zygote_and_ue_ready(void)
+{
+    while (g_running) {
+        char val[PROP_VALUE_MAX] = {0};
+        if (read_prop_value("init.svc.update_engine", val, sizeof(val)) == 0 &&
+            strcmp(val, "running") == 0) {
+            break;
+        }
+        (void)wait_prop_eq("init.svc.update_engine", "running", 1000);
+    }
+    if (!g_running) return -1;
+
+    int confirmed = 0;
+    pid_t last_zpid = -1;
+    for (int i = 0; i < 100 && g_running; i++) {
+        pid_t zpid = find_service_pid("zygote", "zygote64", 1);
+        if (zpid <= 1) {
+            zpid = find_service_pid("zygote", "zygote", 1);
+        }
+        last_zpid = zpid;
+        int z_ok = (zpid > 1 && is_pid_mnt_ns_isolated_from_init(zpid));
+
+        int z2_ok = 1;
+        char z2_svc[PROP_VALUE_MAX] = {0};
+        if (read_prop_value("init.svc.zygote_secondary", z2_svc, sizeof(z2_svc)) == 0 &&
+            strcmp(z2_svc, "running") == 0) {
+            pid_t z2pid = find_service_pid("zygote_secondary", "zygote", 1);
+            z2_ok = (z2pid > 1 && is_pid_mnt_ns_isolated_from_init(z2pid));
+        }
+
+        if (z_ok && z2_ok) {
+            confirmed = 1;
+            break;
+        }
+        sleep_interruptible_ms(100);
+    }
+
+    if (!g_running) return -1;
+    if (confirmed) {
+        log_msg("INFO", "Confirmed zygote mount namespace isolation (zygote=%d), safe for transient hook",
+                (int)last_zpid);
+    } else {
+        log_msg("WARN", "zygote mount namespace isolation check timed out (zygote=%d); proceeding with transient hook",
+                (int)last_zpid);
+    }
+    return 0;
+}
+
+static int perform_transient_ue_hook(void)
+{
+    if (!g_running) return -1;
+    if (prepare_tmpfs_hook_assets() != 0) return -1;
+
+    pid_t cur_pid = find_service_pid("update_engine", "update_engine", 1);
+    if (cur_pid > 1 && is_proc_loaded_hook(cur_pid)) {
+        pthread_mutex_lock(&g_ue_lock);
+        ensure_global_ue_unmounted_locked();
+        g_hooked_ue_pid = cur_pid;
+        g_ue_hook_active = 1;
+        pthread_mutex_unlock(&g_ue_lock);
+        log_msg("INFO", "update_engine pid=%d already carries libpabl_ue_hook.so", (int)cur_pid);
+        return 0;
+    }
+
+    int64_t t_start = monotonic_now_ms();
+    char svc_state[PROP_VALUE_MAX] = {0};
+    if (read_prop_value("init.svc.update_engine", svc_state, sizeof(svc_state)) != 0 ||
+        strcmp(svc_state, "stopped") != 0) {
+        if (__system_property_set("ctl.stop", "update_engine") != 0) {
+            log_msg("ERROR", "__system_property_set(ctl.stop, update_engine) failed");
+            return -1;
+        }
+        if (wait_prop_eq("init.svc.update_engine", "stopped", 5000) != 0) {
+            if (!g_running) return -1;
+            svc_state[0] = '\0';
+            (void)read_prop_value("init.svc.update_engine", svc_state, sizeof(svc_state));
+            log_msg("WARN", "ctl.stop update_engine timed out (state=%s)", svc_state[0] ? svc_state : "unknown");
+            return -1;
+        }
+    }
+
+    if (!g_running) return -1;
+
+    pthread_mutex_lock(&g_ue_lock);
+    uint64_t seq_before = g_prepare_seq;
+    g_ue_hook_active = 0;
+    ensure_global_ue_unmounted_locked();
+    if (mount(PABL_SHIM_PATH, PABL_SYS_UE_PATH, NULL, MS_BIND, NULL) != 0) {
+        int merr = errno;
+        pthread_mutex_unlock(&g_ue_lock);
+        log_msg("ERROR", "transient bind-mount %s -> %s failed: %s",
+                PABL_SHIM_PATH, PABL_SYS_UE_PATH, strerror(merr));
+        (void)__system_property_set("ctl.start", "update_engine");
+        return -1;
+    }
+    (void)mount(NULL, PABL_SYS_UE_PATH, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY, NULL);
+    g_global_ue_mounted = 1;
+    pthread_mutex_unlock(&g_ue_lock);
+
+    if (__system_property_set("ctl.start", "update_engine") != 0) {
+        pthread_mutex_lock(&g_ue_lock);
+        ensure_global_ue_unmounted_locked();
+        pthread_mutex_unlock(&g_ue_lock);
+        log_msg("ERROR", "__system_property_set(ctl.start, update_engine) failed");
+        return -1;
+    }
+
+    struct timespec dl;
+    get_monotonic_deadline(&dl, 5000);
+    pthread_mutex_lock(&g_ue_lock);
+    while (g_running && g_prepare_seq == seq_before) {
+        int rc = pthread_cond_timedwait(&g_ue_cond, &g_ue_lock, &dl);
+        if (rc == ETIMEDOUT) {
+            break;
+        }
+    }
+    ensure_global_ue_unmounted_locked();
+    int ok = (g_prepare_seq > seq_before);
+    pid_t hooked_pid = g_hooked_ue_pid;
+    pthread_mutex_unlock(&g_ue_lock);
+
+    int64_t elapsed = monotonic_now_ms() - t_start;
+    if (ok) {
+        log_msg("INFO", "Transient update_engine hook succeeded in %lld ms (pid=%d, global mount detached)",
+                (long long)elapsed, (int)hooked_pid);
+        return 0;
+    }
+    log_msg("ERROR", "Transient update_engine hook failed/timed out after %lld ms", (long long)elapsed);
+    return -1;
+}
+
+static void *ue_hook_manager_thread(void *arg)
+{
+    (void)arg;
+    if (wait_for_zygote_and_ue_ready() != 0) {
+        return NULL;
+    }
+
+    while (g_running) {
+        int hooked = 0;
+        for (int attempt = 1; attempt <= 5 && g_running; attempt++) {
+            if (perform_transient_ue_hook() == 0) {
+                hooked = 1;
+                break;
+            }
+            if (attempt < 5 && g_running) {
+                sleep_interruptible_ms(2000);
+            }
+        }
+
+        if (!g_running) break;
+        if (!hooked) {
+            record_last_error("update_engine transient hook failed");
+            update_module_prop_description(NULL);
+            log_msg("ERROR", "Exhausted transient update_engine hook attempts");
+            break;
+        }
+
+        pthread_mutex_lock(&g_ue_lock);
+        pid_t pid = g_hooked_ue_pid;
+        pthread_mutex_unlock(&g_ue_lock);
+
+        int pfd = (pid > 1) ? (int)syscall(__NR_pidfd_open, pid, 0) : -1;
+        if (pfd >= 0) {
+            while (g_running) {
+                struct pollfd pf;
+                pf.fd = pfd;
+                pf.events = POLLIN;
+                pf.revents = 0;
+                int pr = poll(&pf, 1, 1000);
+                if (pr > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+                    break;
+                }
+                if (pr < 0 && errno != EINTR) {
+                    break;
+                }
+            }
+            close(pfd);
+        } else {
+            while (g_running && pid > 1 && kill(pid, 0) == 0) {
+                sleep_interruptible_ms(1000);
+            }
+        }
+
+        if (is_shutdown_active()) {
+            break;
+        }
+
+        pthread_mutex_lock(&g_ue_lock);
+        g_ue_hook_active = 0;
+        pthread_mutex_unlock(&g_ue_lock);
+
+        log_msg("WARN", "update_engine pid=%d exited unexpectedly; waiting to re-inject hook", (int)pid);
+        sleep_interruptible_ms(300);
+        (void)wait_prop_eq("init.svc.update_engine", "running", 5000);
     }
     return NULL;
 }
@@ -2251,13 +2718,23 @@ static int run_daemon(void)
 
     g_holes_ready = 0;
     if (setup_shadow_devices() != 0) {
-        log_msg("ERROR", "setup_shadow_devices failed; continuing socket listener for update_engine bind-mount (MIGRATE fail-closed)");
+        log_msg("ERROR", "setup_shadow_devices failed; continuing socket listener for update_engine hook (MIGRATE fail-closed)");
         record_last_error("shadow loop setup failed");
         update_module_prop_description(NULL);
     } else {
         g_holes_ready = 1;
         clear_last_error();
         update_module_prop_description(NULL);
+    }
+
+    {
+        pthread_condattr_t cattr;
+        pthread_condattr_init(&cattr);
+        pthread_condattr_setclock(&cattr, CLOCK_MONOTONIC);
+        if (pthread_cond_init(&g_ue_cond, &cattr) == 0) {
+            g_ue_cond_init = 1;
+        }
+        pthread_condattr_destroy(&cattr);
     }
 
     unlink(PABL_SOCK_PATH);
@@ -2300,6 +2777,16 @@ static int run_daemon(void)
         }
         pthread_attr_destroy(&pattr);
     }
+    {
+        pthread_t uth;
+        pthread_attr_t uattr;
+        pthread_attr_init(&uattr);
+        pthread_attr_setdetachstate(&uattr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&uth, &uattr, ue_hook_manager_thread, NULL) != 0) {
+            log_msg("WARN", "failed to start update_engine transient hook thread");
+        }
+        pthread_attr_destroy(&uattr);
+    }
 #endif
 
     log_msg("INFO", "listening on %s", PABL_SOCK_PATH);
@@ -2326,6 +2813,13 @@ static int run_daemon(void)
     g_listen_fd = -1;
     close(sfd);
     unlink(PABL_SOCK_PATH);
+    pthread_mutex_lock(&g_ue_lock);
+    ensure_global_ue_unmounted_locked();
+    if (g_ue_cond_init) {
+        pthread_cond_destroy(&g_ue_cond);
+        g_ue_cond_init = 0;
+    }
+    pthread_mutex_unlock(&g_ue_lock);
     pthread_mutex_lock(&g_mig_lock);
     detach_stale_loops();
     pthread_mutex_unlock(&g_mig_lock);
@@ -3992,21 +4486,59 @@ static int cmd_status(void)
 
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     int alive = 0;
+    int ue_hooked = 0;
+    int ue_pid = -1;
+    int ue_global_mnt = 0;
     if (fd >= 0) {
         struct sockaddr_un addr;
         memset(&addr, 0, sizeof(addr));
         addr.sun_family = AF_UNIX;
         snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", PABL_SOCK_PATH);
         if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-            (void)write(fd, "PING\n", 5);
-            char resp[64] = {0};
-            if (read(fd, resp, sizeof(resp) - 1) > 0 && strncmp(resp, "OK", 2) == 0) {
-                alive = 1;
+            (void)write(fd, "UE_STATUS\n", 10);
+            char resp[128] = {0};
+            ssize_t n = read(fd, resp, sizeof(resp) - 1);
+            if (n > 0) {
+                resp[n] = '\0';
+                if (strncmp(resp, "OK ", 3) == 0) {
+                    alive = 1;
+                    (void)sscanf(resp, "OK hooked=%d pid=%d global_mount=%d",
+                                 &ue_hooked, &ue_pid, &ue_global_mnt);
+                } else if (strncmp(resp, "ERR", 3) == 0) {
+                    alive = 1;
+                }
             }
         }
         close(fd);
     }
+
+    int leaked_mount = ue_global_mnt;
+    {
+        FILE *mfp = fopen("/proc/self/mountinfo", "r");
+        if (mfp) {
+            char mline[1024];
+            while (fgets(mline, sizeof(mline), mfp)) {
+                if (strstr(mline, " " PABL_SYS_UE_PATH " ") != NULL ||
+                    strstr(mline, PABL_RUN_DIR) != NULL) {
+                    leaked_mount = 1;
+                    break;
+                }
+            }
+            fclose(mfp);
+        }
+    }
+
     printf("Daemon Socket     : %s\n", alive ? "ONLINE" : "OFFLINE");
+    if (!alive) {
+        printf("UpdateEngine Hook : INACTIVE (daemon offline, global_mount=%s)\n",
+               leaked_mount ? "LEAKED" : "CLEAN");
+    } else if (ue_hooked && ue_pid > 1) {
+        printf("UpdateEngine Hook : ACTIVE (pid=%d, global_mount=%s, mode=transient-no-metamodule)\n",
+               ue_pid, leaked_mount ? "LEAKED" : "CLEAN");
+    } else {
+        printf("UpdateEngine Hook : PENDING (global_mount=%s, mode=transient-no-metamodule)\n",
+               leaked_mount ? "LEAKED" : "CLEAN");
+    }
     return 0;
 }
 
