@@ -6010,12 +6010,12 @@
  #include <Protocol/EFIVerifiedBoot.h>
  #include <Uefi.h>
  
-+#define FASTBOOT_CURRENT_SLOT_INDEX 9
-+#define FASTBOOT_PRIMARY_BOOT_INDEX 10
-+#define FASTBOOT_TRAILING_BOOT_INDEX 11
-+#define FASTBOOT_REGION_INFO_INDEX 12
-+#define FASTBOOT_SUPER_INFO_INDEX 13
-+#define FASTBOOT_BATTERY_INFO_INDEX 14
++#define FASTBOOT_CURRENT_SLOT_INDEX 10
++#define FASTBOOT_PRIMARY_BOOT_INDEX 11
++#define FASTBOOT_TRAILING_BOOT_INDEX 12
++#define FASTBOOT_REGION_INFO_INDEX 13
++#define FASTBOOT_SUPER_INFO_INDEX 14
++#define FASTBOOT_BATTERY_INFO_INDEX 15
 +#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 +
  STATIC OPTION_MENU_INFO gMenuInfo;
@@ -6102,7 +6102,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +194,517 @@
+@@ -110,144 +194,524 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -6112,32 +6112,22 @@
 -      OPTION_ITEM,
 -      0,
 -      ALTERNATESLOT},
--};
--
--STATIC MENU_MSG_INFO mFastbootCommonWarnMsgInfo[] = {
--    {{"Press volume key to select, "
--      "and press power key to select."},
--     COMMON_FACTOR,
--     BGR_WHITE,
 +     BIG_FACTOR,
 +     BGR_YELLOW,
-      BGR_BLACK,
--     COMMON,
++     BGR_BLACK,
 +     OPTION_ITEM,
-      0,
--     NOACTION},
++     0,
 +     ALTERNATE_SLOT},
- };
- 
--STATIC MENU_MSG_INFO mFastbootAlternateWarnMsgInfo[] = {
--     {{"Your device is unbootable. It may not work properly. "
--     "If needed, please press power button to force boot "
--     "from alternate slot."},
++};
++
 +STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
 +    {"Gemini", 0x4796E3U, 0x9177C7U},
 +    {"DeepSeek", 0x4D6BFEU, 0x4D6BFEU},
-+};
-+
+ };
+ 
+-STATIC MENU_MSG_INFO mFastbootCommonWarnMsgInfo[] = {
+-    {{"Press volume key to select, "
+-      "and press power key to select."},
 +STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
 +    {{"\nPost-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\n"
 +      "Volume up/down to browse menu, Power to select\n\n"},
@@ -6149,24 +6139,31 @@
       NOACTION},
 -};
 -
--STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
--    {{"FastBoot Mode"},
+-STATIC MENU_MSG_INFO mFastbootAlternateWarnMsgInfo[] = {
+-     {{"Your device is unbootable. It may not work properly. "
+-     "If needed, please press power button to force boot "
+-     "from alternate slot."},
 +    {{"Device Info"},
       COMMON_FACTOR,
-      BGR_RED,
+-     BGR_WHITE,
++     BGR_RED,
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-};
+-
+-STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+-    {{"FastBoot Mode"},
++    {{"Product Name - "},
+      COMMON_FACTOR,
+-     BGR_RED,
++     BGR_WHITE,
       BGR_BLACK,
       COMMON,
       0,
       NOACTION},
 -    {{"PRODUCT_NAME - "},
-+    {{"Product Name - "},
-      COMMON_FACTOR,
-      BGR_WHITE,
-      BGR_BLACK,
-      COMMON,
-      0,
-      NOACTION},
--    {{"VARIANT - "},
 +    {{"Variant - "},
       COMMON_FACTOR,
       BGR_WHITE,
@@ -6174,8 +6171,16 @@
       COMMON,
       0,
       NOACTION},
--    {{"BOOTLOADER VERSION - "},
+-    {{"VARIANT - "},
 +    {{"PABL-FB Version - "},
+      COMMON_FACTOR,
+      BGR_WHITE,
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-    {{"BOOTLOADER VERSION - "},
++    {{"Build Display ID - "},
       COMMON_FACTOR,
       BGR_WHITE,
       BGR_BLACK,
@@ -6681,7 +6686,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +720,6 @@
+@@ -263,7 +727,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -6689,7 +6694,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +731,7 @@
+@@ -275,38 +738,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -6729,7 +6734,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,12 +743,6 @@
+@@ -318,12 +750,6 @@
    return Status;
  }
  
@@ -6742,12 +6747,13 @@
  STATIC EFI_STATUS
  FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
  {
-@@ -334,20 +753,22 @@
+@@ -334,20 +760,23 @@
    UINT32 i = 0;
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
 -  CHAR8 VersionTemp[MAX_VERSION_LEN] = "";
 -  UINT32 OptionTotal = ARRAY_SIZE (mFastbootOptionTitle);
++  CHAR8 StrBuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1] = "";
 +  CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 RegionMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 SuperMsg[MAX_MSG_SIZE] = "";
@@ -6775,7 +6781,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,85 +777,350 @@
+@@ -356,85 +785,361 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -6849,14 +6855,20 @@
        break;
      case 5:
 -      /* Get serial number */
-       ZeroMem (StrTemp, sizeof (StrTemp));
-       BoardSerialNum (StrTemp, MAX_RSP_SIZE);
+-      ZeroMem (StrTemp, sizeof (StrTemp));
+-      BoardSerialNum (StrTemp, MAX_RSP_SIZE);
 -      AsciiStrnCatS (mFastbootCommonMsgInfo[i].Msg,
 -                     sizeof (mFastbootCommonMsgInfo[i].Msg), StrTemp,
 -                     sizeof (StrTemp));
++      ZeroMem (StrBuildDisplayId, sizeof (StrBuildDisplayId));
++      if (EFI_ERROR (BoardReadLenovoBuildDisplayId (StrBuildDisplayId,
++                                                    sizeof (StrBuildDisplayId))) ||
++          (StrBuildDisplayId[0] == '\0')) {
++        AsciiStrCpyS (StrBuildDisplayId, sizeof (StrBuildDisplayId), "N/A");
++      }
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "GSerialno - %a", StrTemp);
++                   "Build Display ID - %a", StrBuildDisplayId);
        break;
      case 6:
 -      /* Get secure boot value */
@@ -6865,13 +6877,10 @@
 -          IsSecureBootEnabled () ? "yes" : "no",
 -          IsSecureBootEnabled () ? AsciiStrLen ("yes") : AsciiStrLen ("no"));
 +      ZeroMem (StrTemp, sizeof (StrTemp));
-+      if (EFI_ERROR (BoardReadLenovoPsn (StrTemp, sizeof (StrTemp))) ||
-+          (StrTemp[0] == '\0')) {
-+        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "N/A");
-+      }
++      BoardSerialNum (StrTemp, MAX_RSP_SIZE);
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-+                   "PSerialno - %a", StrTemp);
++                   "GSerialno - %a", StrTemp);
        break;
      case 7:
 -      /* Get device status */
@@ -6879,12 +6888,22 @@
 -          mFastbootCommonMsgInfo[i].Msg, sizeof (mFastbootCommonMsgInfo[i].Msg),
 -          IsUnlocked () ? "unlocked" : "locked",
 -          IsUnlocked () ? AsciiStrLen ("unlocked") : AsciiStrLen ("locked"));
++      ZeroMem (StrTemp, sizeof (StrTemp));
++      if (EFI_ERROR (BoardReadLenovoPsn (StrTemp, sizeof (StrTemp))) ||
++          (StrTemp[0] == '\0')) {
++        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "N/A");
++      }
++      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
++                   sizeof (mFastbootCommonMsgInfo[i].Msg),
++                   "PSerialno - %a", StrTemp);
++      break;
++    case 8:
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Secure Boot - %a",
 +                   IsSecureBootEnabled () ? "yes" : "no");
 +      break;
-+    case 8:
++    case 9:
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   "Device State - %a",
@@ -7173,7 +7192,7 @@
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +1129,7 @@
+@@ -443,6 +1148,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -7181,7 +7200,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +1141,5 @@
+@@ -454,7 +1160,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -7196,12 +7215,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     95U
-+#define PABL_FB_VERSION_CODE_STR "95"
++#define PABL_FB_VERSION_CODE     97U
++#define PABL_FB_VERSION_CODE_STR "97"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "e8a60dd"
++#define PABL_FB_GIT_SHA1         "43852b3"
 +#define PABL_FB_BUILD_DATE       "2026-12-17"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#95, e8a60dd, 2026-12-17)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#97, 43852b3, 2026-12-17)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c

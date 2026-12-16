@@ -90,12 +90,12 @@
 #include <Protocol/EFIVerifiedBoot.h>
 #include <Uefi.h>
 
-#define FASTBOOT_CURRENT_SLOT_INDEX 9
-#define FASTBOOT_PRIMARY_BOOT_INDEX 10
-#define FASTBOOT_TRAILING_BOOT_INDEX 11
-#define FASTBOOT_REGION_INFO_INDEX 12
-#define FASTBOOT_SUPER_INFO_INDEX 13
-#define FASTBOOT_BATTERY_INFO_INDEX 14
+#define FASTBOOT_CURRENT_SLOT_INDEX 10
+#define FASTBOOT_PRIMARY_BOOT_INDEX 11
+#define FASTBOOT_TRAILING_BOOT_INDEX 12
+#define FASTBOOT_REGION_INFO_INDEX 13
+#define FASTBOOT_SUPER_INFO_INDEX 14
+#define FASTBOOT_BATTERY_INFO_INDEX 15
 #define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 
 STATIC OPTION_MENU_INFO gMenuInfo;
@@ -238,6 +238,13 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      0,
      NOACTION},
     {{"PABL-FB Version - "},
+     COMMON_FACTOR,
+     BGR_WHITE,
+     BGR_BLACK,
+     COMMON,
+     0,
+     NOACTION},
+    {{"Build Display ID - "},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -753,6 +760,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   UINT32 i = 0;
   CHAR8 StrTemp[MAX_RSP_SIZE] = "";
   CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
+  CHAR8 StrBuildDisplayId[LENOVO_OEMOWNINFO_BUILD_DISPLAY_ID_LEN + 1] = "";
   CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
   CHAR8 RegionMsg[MAX_MSG_SIZE] = "";
   CHAR8 SuperMsg[MAX_MSG_SIZE] = "";
@@ -816,13 +824,24 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
       }
       break;
     case 5:
+      ZeroMem (StrBuildDisplayId, sizeof (StrBuildDisplayId));
+      if (EFI_ERROR (BoardReadLenovoBuildDisplayId (StrBuildDisplayId,
+                                                    sizeof (StrBuildDisplayId))) ||
+          (StrBuildDisplayId[0] == '\0')) {
+        AsciiStrCpyS (StrBuildDisplayId, sizeof (StrBuildDisplayId), "N/A");
+      }
+      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
+                   sizeof (mFastbootCommonMsgInfo[i].Msg),
+                   "Build Display ID - %a", StrBuildDisplayId);
+      break;
+    case 6:
       ZeroMem (StrTemp, sizeof (StrTemp));
       BoardSerialNum (StrTemp, MAX_RSP_SIZE);
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "GSerialno - %a", StrTemp);
       break;
-    case 6:
+    case 7:
       ZeroMem (StrTemp, sizeof (StrTemp));
       if (EFI_ERROR (BoardReadLenovoPsn (StrTemp, sizeof (StrTemp))) ||
           (StrTemp[0] == '\0')) {
@@ -832,13 +851,13 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "PSerialno - %a", StrTemp);
       break;
-    case 7:
+    case 8:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Secure Boot - %a",
                    IsSecureBootEnabled () ? "yes" : "no");
       break;
-    case 8:
+    case 9:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    "Device State - %a",

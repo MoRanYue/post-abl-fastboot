@@ -599,6 +599,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately\x00",
             b"Battery Voltage - unavailable\x00",
             b"Warning: unable to read charger flash status (%r), bypassing check\n",
+            b"Build Display ID - %a\x00",
             b"GSerialno - %a\x00",
             b"PSerialno - %a\x00",
             b"Trailing Boot - present (%a), OEM Key: match (%a)\x00",
