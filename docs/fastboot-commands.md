@@ -4,20 +4,23 @@
 
 本文档介绍在 `FastbootLib` 与 `FastbootCmds` 中实现的物理分区导出命令、AOSP `unlock_critical` 关键分区门控、RPMB 易失性门控开关以及其他扩展 Fastboot 命令。
 
-## `fastboot fetch`（物理 GPT 分区导出）
+## `fastboot fetch`（物理与 `super` 逻辑分区导出）
 
 在 `FastbootLib` 中实现了标准 `fetch:<partition>[:<offset>[:<size>]]` 协议命令，并同步修复了长命令（256 字节）、长分区名 `partition-size:` 查询与 USB 断连状态机复位问题：
 
 - 报告上限：`max-fetch-size` 对外报告为 `0x30000000`（768 MiB）。
 - 流式传输：内部复用 16 MiB `gTxBuffer`，按 4 MiB 分块流式读盘发送。
-- 适用范围：可导出 UFS 上的任意物理 GPT 分区；不支持直接单独导出 `super` 内部的动态逻辑分区（`system_a` 等逻辑分区需在 `fastbootd` 下拉取，或整盘拉取 `super` 后自行解包）。
+- 适用范围：支持 UFS 上的任意物理 GPT 分区，并支持基于 AOSP `liblp` 元数据的 `super` 动态逻辑分区直接拉取（按 `extents[]` 映射读取，兼容多 Extent 碎片化布局与 `ZERO` Extent 补零）；同时按需响应 `getvar partition-size:<logical_partition>`，以便客户端自动按 `max-fetch-size` 分片拉取大分区。
+- 非阻断健康告警：拉取逻辑分区前会自动校验该分区与 `super` 整体健康状态；若分区缺失文件系统魔数、处于 VAB 未合并状态或 `super` 整体存在异常，将在 `DATA` 头之前通过 `INFO WARNING: ...` 告警并同步刷新屏幕警告行，但仍继续完成数据拉取（仅 0-extent 空分区或 Extent 物理越界时拒绝）。
 
 使用示例：
 
 ```powershell
 fastboot getvar max-fetch-size
+fastboot getvar partition-size:system_a
 fastboot fetch logfs logfs.img
 fastboot fetch boot_a boot_a.img
+fastboot fetch system_a system_a.img
 ```
 
 ## `fastboot flash partition:<LUN>`（UFS 分区表刷入）
@@ -229,6 +232,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot to EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
 | `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态与尾随内核公钥覆写状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
+| `fastboot oem super-partition-state [all]` | 解析 AOSP `liblp` 元数据并核验 `super` 主/备 Geometry 与 Metadata SHA-256、组配额、各逻辑分区偏移范围及文件系统魔数、TB522 当前槽位 7 个必需逻辑分区完整性与 VAB 快照态；健康返回 `OKAY`，检出异常返回 `FAIL`（传入 `all` 展开每个 Extent 明细） |
 | `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
 | `fastboot continue` | 退出当前 Fastboot 菜单并继续引导默认启动目标 |
 | `fastboot getvar gserialno` | 读取从 `oemowninfo` 解析的设备 GSN |
@@ -279,6 +283,22 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `displayid` | `0x018A` | 128 | 系统显示版本号 |
 | `model` | `0x020B` | 32 | 设备型号名称 |
 | `channelid` | `0x022E` | 1 | 渠道标识字节 |
+
+## `fastboot oem super-partition-state [all]`（`super` 元数据与健康度诊断）
+
+只读解析 `super` 分区内的 AOSP `liblp` v10.0–v10.2 元数据，并将完整分区布局与健康诊断结论通过 `INFO` 行暴露到 USB，同时驱动 Fastboot 屏幕上的 `Super Partition - ` 状态行（正常绿色，异常红色告警）：
+
+```powershell
+fastboot oem super-partition-state      # 输出摘要（单 Extent 分区显示 super: start..end 区间）
+fastboot oem super-partition-state all  # 展开输出每个逻辑分区的全部线性/零填充 Extent
+```
+
+诊断覆盖范围与判定规则：
+
+- 元数据与冗余校验：同时检查偏移 `4096`/`8192` 的主/备 `LpMetadataGeometry` 与主/备 `LpMetadataHeader`/Tables 的 SHA-256；若主副本损坏而回退至备份副本，会在结论中标记为不健康。
+- 必需逻辑分区缺失检测：针对 TB522 当前活动槽位（或非 A/B 设备的裸名称），核验 `odm`、`product`、`system`、`system_ext`、`system_dlkm`、`vendor`、`vendor_dlkm` 共 7 个动态分区是否全部存在且非空，缺失任一分区即判定不健康并列出 `missing_required`。
+- Extent 与魔数健康度检查：检查线性 Extent 是否越界或相互重叠；对所有非空逻辑分区按逻辑偏移读取头部 4 KiB，识别 `erofs`（`0xE0F5E1E2`）、`ext4`（`0xEF53`）、`f2fs`（`0xF2F52010`）、`squashfs`（`hsqs`）及 VAB `*-cow`（`CowC` 或全零），并探测末尾 64 字节 `AVBf` Footer。当处于 Virtual A/B `snapshotted` / `merging` 未合并状态时，底层 base Extent 无法匹配文件系统魔数会被标记为 `vab-unmerged` 以避免误报；非活跃槽位 0-extent 分区标记为 `inactive-empty`。
+- 结束状态码与缓存刷新：所有健康检查均通过时返回 `OKAY super partition healthy`，任一项异常均返回 `FAIL Super partition unhealthy`；在 `flash super`、`erase super`、`flash partition:<LUN>`、`set_active` 与 `snapshot-update cancel` 之后会自动失效缓存并刷新屏幕状态。
 
 ## RPMB 状态与回滚索引说明
 

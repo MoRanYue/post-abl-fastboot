@@ -750,6 +750,18 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"ErasePartition: zeroed head=0x%lx tail=0x%lx (part=0x%lx)\n\x00",
             b"ErasePartition: head zero-wipe failed: %r\n\x00",
             b"0x%llx\x00",
+            b"oem super-partition-state\x00",
+            b"Usage: fastboot oem super-partition-state [all]\x00",
+            b"Super partition unhealthy\x00",
+            b"super partition healthy\x00",
+            b"WARNING: logical %a unhealthy (%a, fs=%a, m0=0x%x, m400=0x%x)\x00",
+            b"WARNING: logical %a unhealthy (%a, fs=%a)\x00",
+            b"WARNING: super state unhealthy (%a)\x00",
+            b"Super Partition - UNHEALTHY (%a)\x00",
+            b"Super Partition - healthy (%a, %u parts)\x00",
+            b"system_dlkm\x00",
+            b"vendor_dlkm\x00",
+            b"system_ext\x00",
         ]:
             assert s in ll_pe, (
                 f"{img_path.name}: LinuxLoader missing fetch/dangerous-cmd string {s!r}"

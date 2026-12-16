@@ -46,6 +46,7 @@
 	EarlyEthernet.c
 	EarlyUsbInit.c
 	TrailingBoot.c
+	SuperPartition.c
 
 [Packages]
 	ArmPkg/ArmPkg.dec

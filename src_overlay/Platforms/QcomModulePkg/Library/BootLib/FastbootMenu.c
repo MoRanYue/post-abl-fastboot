@@ -78,6 +78,7 @@
 #include <Library/MenuKeysDetection.h>
 #include <Library/PartitionTableUpdate.h>
 #include <Library/PrintLib.h>
+#include <Library/SuperPartition.h>
 #include <Library/TrailingBoot.h>
 #include <Library/LinuxLoaderLib.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -93,7 +94,8 @@
 #define FASTBOOT_PRIMARY_BOOT_INDEX 10
 #define FASTBOOT_TRAILING_BOOT_INDEX 11
 #define FASTBOOT_REGION_INFO_INDEX 12
-#define FASTBOOT_BATTERY_INFO_INDEX 13
+#define FASTBOOT_SUPER_INFO_INDEX 13
+#define FASTBOOT_BATTERY_INFO_INDEX 14
 #define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 
 STATIC OPTION_MENU_INFO gMenuInfo;
@@ -105,6 +107,9 @@ STATIC BOOLEAN mTrailingBootRefreshInitialized;
 STATIC CHAR8 mLastRegionRawMsg[MAX_MSG_SIZE];
 STATIC UINT32 mLastRegionFgColor = BGR_WHITE;
 STATIC BOOLEAN mRegionRefreshInitialized;
+STATIC CHAR8 mLastSuperRawMsg[MAX_MSG_SIZE];
+STATIC UINT32 mLastSuperFgColor = BGR_WHITE;
+STATIC BOOLEAN mSuperRefreshInitialized;
 STATIC CHAR8 mLastBatteryRawMsg[MAX_MSG_SIZE];
 STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 STATIC UINT64 mLastBatteryRefreshMs;
@@ -289,6 +294,13 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      0,
      NOACTION},
     {{"RPMB/oemowninfo Region - "},
+     COMMON_FACTOR,
+     BGR_WHITE,
+     BGR_BLACK,
+     ALIGN_LEFT,
+     0,
+     NOACTION},
+    {{"Super Partition - "},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -634,6 +646,58 @@ FormatFastbootRegionInfo (OUT CHAR8 *Msg,
   }
 }
 
+STATIC VOID
+FormatFastbootSuperInfo (OUT CHAR8 *Msg,
+                         IN UINTN MsgSize,
+                         OUT UINT32 *FgColor,
+                         IN BOOLEAN ForceRefresh)
+{
+  EFI_STATUS                  Status;
+  CONST SUPER_PARTITION_STATE *State = NULL;
+  CONST CHAR8                 *SlotStr;
+  CHAR8                       ShortReason[48];
+
+  AsciiSPrint (Msg, MsgSize, "Super Partition - unavailable");
+  *FgColor = BGR_YELLOW;
+
+  Status = InspectSuperPartitionState (ForceRefresh, &State);
+  if (EFI_ERROR (Status) || (State == NULL)) {
+    return;
+  }
+
+  SlotStr = (State->ActiveSlotSuffix[0] != '\0')
+                ? State->ActiveSlotSuffix
+                : "non-AB";
+
+  if (State->Healthy) {
+    if (State->VabUnmergedCount > 0U) {
+      AsciiSPrint (Msg, MsgSize,
+                   "Super Partition - healthy (%a, %u parts, vab=%a)",
+                   SlotStr, State->PartitionCount,
+                   SuperSnapshotStatusToString (State->SnapshotMergeStatus));
+      *FgColor = BGR_YELLOW;
+    } else {
+      AsciiSPrint (Msg, MsgSize,
+                   "Super Partition - healthy (%a, %u parts)",
+                   SlotStr, State->PartitionCount);
+      *FgColor = BGR_GREEN;
+    }
+    return;
+  }
+
+  AsciiStrnCpyS (ShortReason, sizeof (ShortReason),
+                 (State->SummaryReason[0] != '\0')
+                     ? State->SummaryReason
+                     : "unhealthy",
+                 sizeof (ShortReason) - 1U);
+  if (AsciiStrLen (State->SummaryReason) >= sizeof (ShortReason)) {
+    AsciiStrCpyS (ShortReason + sizeof (ShortReason) - 4U, 4U, "...");
+  }
+
+  AsciiSPrint (Msg, MsgSize, "Super Partition - UNHEALTHY (%a)", ShortReason);
+  *FgColor = BGR_RED;
+}
+
 EFI_STATUS
 UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
 {
@@ -691,6 +755,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
   CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
   CHAR8 RegionMsg[MAX_MSG_SIZE] = "";
+  CHAR8 SuperMsg[MAX_MSG_SIZE] = "";
   CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
   CHAR8 LateNightMsg[MAX_MSG_SIZE] = "";
   CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
@@ -815,6 +880,15 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
       AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RegionMsg);
       mLastRegionFgColor = mFastbootCommonMsgInfo[i].FgColor;
       mRegionRefreshInitialized = TRUE;
+      break;
+    case FASTBOOT_SUPER_INFO_INDEX:
+      FormatFastbootSuperInfo (SuperMsg, sizeof (SuperMsg),
+                               &mFastbootCommonMsgInfo[i].FgColor, FALSE);
+      AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
+                    sizeof (mFastbootCommonMsgInfo[i].Msg), SuperMsg);
+      AsciiStrCpyS (mLastSuperRawMsg, sizeof (mLastSuperRawMsg), SuperMsg);
+      mLastSuperFgColor = mFastbootCommonMsgInfo[i].FgColor;
+      mSuperRefreshInitialized = TRUE;
       break;
     case FASTBOOT_BATTERY_INFO_INDEX:
       FormatFastbootBatteryInfo (BatteryMsg, sizeof (BatteryMsg),
@@ -1013,6 +1087,36 @@ VOID RefreshFastbootRegionInfo (VOID)
     if (!EFI_ERROR (Status)) {
       AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RawMsg);
       mLastRegionFgColor = FgColor;
+    }
+  }
+}
+
+VOID RefreshFastbootSuperInfo (VOID)
+{
+  EFI_STATUS Status;
+  UINT32 Height = 0;
+  UINT32 FgColor = BGR_WHITE;
+  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
+
+  if (!IsEnableDisplayMenuFlagSupported () ||
+      !mSuperRefreshInitialized ||
+      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
+      (mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].Location == 0)) {
+    return;
+  }
+
+  FormatFastbootSuperInfo (RawMsg, sizeof (RawMsg), &FgColor, TRUE);
+  if ((AsciiStrCmp (RawMsg, mLastSuperRawMsg) != 0) ||
+      (FgColor != mLastSuperFgColor)) {
+    AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].Msg,
+                  sizeof (mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].Msg),
+                  RawMsg);
+    mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].FgColor = FgColor;
+    Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX],
+                       &Height);
+    if (!EFI_ERROR (Status)) {
+      AsciiStrCpyS (mLastSuperRawMsg, sizeof (mLastSuperRawMsg), RawMsg);
+      mLastSuperFgColor = FgColor;
     }
   }
 }

@@ -1102,7 +1102,7 @@
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,87 @@
+@@ -29,7 +29,88 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -1161,6 +1161,7 @@
 +VOID RefreshFastbootDeviceInfo (VOID);
 +VOID RefreshFastbootTrailingBootInfo (VOID);
 +VOID RefreshFastbootRegionInfo (VOID);
++VOID RefreshFastbootSuperInfo (VOID);
  EFI_STATUS
  UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation);
 +BOOLEAN IsBootToEspRequested (VOID);
@@ -1344,6 +1345,177 @@
  /*
   * Size of BCC artifacts handed over from root (with Bcc) is:
   * CBOR tags + memory needed to encode "struct BCCArtifacts"
+--- a/QcomModulePkg/Include/Library/SuperPartition.h
++++ b/QcomModulePkg/Include/Library/SuperPartition.h
+@@ -0,0 +1,168 @@
++/*
++ * Copyright (c) 2026, Project Mu / Pakala Post-ABL Fastboot contributors.
++ * SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#ifndef _SUPER_PARTITION_H_
++#define _SUPER_PARTITION_H_
++
++#include <Library/PartitionTableUpdate.h>
++#include <Library/Recovery.h>
++#include <Uefi.h>
++
++#define SUPER_LP_RESERVED_BYTES     4096ULL
++#define SUPER_LP_GEOMETRY_MAGIC     0x616C4467U
++#define SUPER_LP_GEOMETRY_SIZE      4096ULL
++#define SUPER_LP_HEADER_MAGIC       0x414C5030U
++#define SUPER_LP_MAJOR_VERSION      10U
++#define SUPER_LP_SECTOR_SIZE        512ULL
++#define SUPER_LP_TARGET_TYPE_LINEAR 0U
++#define SUPER_LP_TARGET_TYPE_ZERO   1U
++
++#define SUPER_MAX_PARTITIONS        64U
++#define SUPER_MAX_EXTENTS           256U
++#define SUPER_MAX_GROUPS            16U
++#define SUPER_MAX_MISSING           16U
++#define SUPER_NAME_MAX_LEN          37U
++
++typedef enum {
++  SuperFsNone = 0,
++  SuperFsErofs,
++  SuperFsExt4,
++  SuperFsF2fs,
++  SuperFsSquashfs,
++  SuperFsCow,
++} SUPER_FS_TYPE;
++
++typedef enum {
++  SuperPartHealthy = 0,
++  SuperPartInactiveEmpty,
++  SuperPartEmpty,
++  SuperPartBadMagic,
++  SuperPartOutOfBounds,
++  SuperPartExtentOverlap,
++  SuperPartVabUnmerged,
++  SuperPartIoError,
++} SUPER_PART_HEALTH;
++
++typedef struct {
++  UINT64 LogicalOffset;
++  UINT64 ByteLength;
++  UINT32 TargetType;
++  UINT64 SuperByteOffset;
++  UINT64 SuperByteEnd;
++} SUPER_EXTENT_INFO;
++
++typedef struct {
++  CHAR8  Name[SUPER_NAME_MAX_LEN];
++  UINT32 Flags;
++  UINT64 MaximumSize;
++  UINT64 UsedSize;
++} SUPER_GROUP_INFO;
++
++typedef struct {
++  CHAR8             Name[SUPER_NAME_MAX_LEN];
++  UINT32            Attributes;
++  UINT32            GroupIndex;
++  UINT32            FirstExtentIndex;
++  UINT32            NumExtents;
++  UINT64            SizeBytes;
++  UINT64            FirstLinearStart;
++  UINT64            LastLinearEnd;
++  BOOLEAN           IsContiguousLinear;
++  BOOLEAN           IsActiveSlot;
++  BOOLEAN           IsInactiveSlot;
++  BOOLEAN           IsCow;
++  BOOLEAN           IsRequired;
++  BOOLEAN           HasAvbFooter;
++  SUPER_FS_TYPE     FsType;
++  SUPER_PART_HEALTH Health;
++  UINT32            RawMagicAt400;
++  UINT32            RawMagicAt0;
++} SUPER_LOGICAL_PART_INFO;
++
++typedef struct {
++  BOOLEAN                 Valid;
++  BOOLEAN                 SuperFound;
++  UINT64                  SuperSizeBytes;
++  UINT32                  SuperBlockSize;
++  CHAR8                   ActiveSlotSuffix[MAX_SLOT_SUFFIX_SZ];
++  UINT32                  MetadataSlotIndex;
++  BOOLEAN                 GeometryPrimaryOk;
++  BOOLEAN                 GeometryBackupOk;
++  BOOLEAN                 MetadataPrimaryOk;
++  BOOLEAN                 MetadataBackupOk;
++  BOOLEAN                 MetadataLoaded;
++  BOOLEAN                 UsedBackupGeometry;
++  BOOLEAN                 UsedBackupMetadata;
++  UINT16                  MajorVersion;
++  UINT16                  MinorVersion;
++  UINT32                  HeaderFlags;
++  UINT32                  MetadataMaxSize;
++  UINT32                  MetadataSlotCount;
++  UINT32                  LogicalBlockSize;
++  UINT64                  FirstLogicalSector;
++  VirtualAbMergeStatus    SnapshotMergeStatus;
++  UINT32                  GroupCount;
++  SUPER_GROUP_INFO        Groups[SUPER_MAX_GROUPS];
++  UINT32                  ExtentCount;
++  SUPER_EXTENT_INFO       Extents[SUPER_MAX_EXTENTS];
++  UINT32                  PartitionCount;
++  SUPER_LOGICAL_PART_INFO Partitions[SUPER_MAX_PARTITIONS];
++  UINT32                  MissingRequiredCount;
++  CHAR8                   MissingRequired[SUPER_MAX_MISSING][SUPER_NAME_MAX_LEN];
++  UINT32                  UnhealthyPartCount;
++  UINT32                  BadMagicCount;
++  UINT32                  EmptyActiveCount;
++  UINT32                  OutOfBoundsCount;
++  UINT32                  OverlapCount;
++  UINT32                  VabUnmergedCount;
++  BOOLEAN                 Healthy;
++  CHAR8                   SummaryReason[128];
++} SUPER_PARTITION_STATE;
++
++EFI_STATUS
++InspectSuperPartitionState (
++  IN  BOOLEAN                     ForceRefresh,
++  OUT CONST SUPER_PARTITION_STATE **OutState
++  );
++
++VOID
++InvalidateSuperPartitionCache (
++  VOID
++  );
++
++EFI_STATUS
++FindSuperLogicalPartition (
++  IN  CONST CHAR8                   *Name,
++  IN  BOOLEAN                       ForceRefresh,
++  OUT CONST SUPER_PARTITION_STATE   **OutState OPTIONAL,
++  OUT CONST SUPER_LOGICAL_PART_INFO **OutPart
++  );
++
++EFI_STATUS
++SuperMapLogicalOffset (
++  IN  CONST SUPER_PARTITION_STATE   *State,
++  IN  CONST SUPER_LOGICAL_PART_INFO *Part,
++  IN  UINT64                        LogicalOffset,
++  OUT UINT32                        *OutTargetType,
++  OUT UINT64                        *OutSuperByteOffset,
++  OUT UINT64                        *OutContiguousBytes
++  );
++
++CONST CHAR8 *
++SuperFsTypeToString (
++  IN SUPER_FS_TYPE FsType
++  );
++
++CONST CHAR8 *
++SuperPartHealthToString (
++  IN SUPER_PART_HEALTH Health
++  );
++
++CONST CHAR8 *
++SuperSnapshotStatusToString (
++  IN VirtualAbMergeStatus Status
++  );
++
++#endif
 --- a/QcomModulePkg/Include/Library/TrailingBoot.h
 +++ b/QcomModulePkg/Include/Library/TrailingBoot.h
 @@ -0,0 +1,171 @@
@@ -2332,7 +2504,7 @@
  
  [Sources]
  	ShutdownServices.c
-@@ -108,9 +42,10 @@
+@@ -108,9 +42,11 @@
  	FdtRw.c
  	ThreadStack.c
  	DisplayCtrl.c
@@ -2341,10 +2513,11 @@
  	EarlyEthernet.c
  	EarlyUsbInit.c
 +	TrailingBoot.c
++	SuperPartition.c
  
  [Packages]
  	ArmPkg/ArmPkg.dec
-@@ -119,7 +54,7 @@
+@@ -119,7 +55,7 @@
  	ArmPlatformPkg/ArmPlatformPkg.dec
  	MdeModulePkg/MdeModulePkg.dec
  	QcomModulePkg/QcomModulePkg.dec
@@ -2353,7 +2526,7 @@
  
  [LibraryClasses]
  	DxeServicesTableLib
-@@ -136,13 +71,11 @@
+@@ -136,13 +72,11 @@
  	FdtLib
  	TimerLib
  	MemoryAllocationLib
@@ -2369,7 +2542,7 @@
  
  [Guids]
  	gEfiFileInfoGuid
-@@ -167,8 +100,8 @@
+@@ -167,8 +101,8 @@
  	gEfiUfsLU5Guid
  	gEfiUfsLU6Guid
  	gEfiUfsLU7Guid
@@ -2380,7 +2553,7 @@
  
  [Protocols]
  	gEfiSimpleTextInputExProtocolGuid
-@@ -191,6 +124,7 @@
+@@ -191,6 +125,7 @@
  	gEfiResetReasonProtocolGuid
  	gEfiRmVmProtocolGuid
  	gQcomPmicPonProtocolGuid
@@ -2388,7 +2561,7 @@
  	gChargerExProtocolGuid
  	gEfiLimitsProtocolGuid
  	gEfiQcomVerifiedBootProtocolGuid
-@@ -219,7 +153,8 @@
+@@ -219,7 +154,8 @@
  	gQcomTokenSpaceGuid.EnableNewNodeSearchFuc
  	gQcomTokenSpaceGuid.EnableDdrRegion
  	gQcomTokenSpaceGuid.EnableUpdateRankChannel
@@ -5819,12 +5992,13 @@
  #include <Library/BaseLib.h>
  #include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
-@@ -72,13 +76,53 @@
+@@ -72,13 +76,58 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
 +#include <Library/PartitionTableUpdate.h>
 +#include <Library/PrintLib.h>
++#include <Library/SuperPartition.h>
 +#include <Library/TrailingBoot.h>
 +#include <Library/LinuxLoaderLib.h>
  #include <Library/UefiBootServicesTableLib.h>
@@ -5840,7 +6014,8 @@
 +#define FASTBOOT_PRIMARY_BOOT_INDEX 10
 +#define FASTBOOT_TRAILING_BOOT_INDEX 11
 +#define FASTBOOT_REGION_INFO_INDEX 12
-+#define FASTBOOT_BATTERY_INFO_INDEX 13
++#define FASTBOOT_SUPER_INFO_INDEX 13
++#define FASTBOOT_BATTERY_INFO_INDEX 14
 +#define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 +
  STATIC OPTION_MENU_INFO gMenuInfo;
@@ -5852,6 +6027,9 @@
 +STATIC CHAR8 mLastRegionRawMsg[MAX_MSG_SIZE];
 +STATIC UINT32 mLastRegionFgColor = BGR_WHITE;
 +STATIC BOOLEAN mRegionRefreshInitialized;
++STATIC CHAR8 mLastSuperRawMsg[MAX_MSG_SIZE];
++STATIC UINT32 mLastSuperFgColor = BGR_WHITE;
++STATIC BOOLEAN mSuperRefreshInitialized;
 +STATIC CHAR8 mLastBatteryRawMsg[MAX_MSG_SIZE];
 +STATIC UINT32 mLastBatteryFgColor = BGR_WHITE;
 +STATIC UINT64 mLastBatteryRefreshMs;
@@ -5873,7 +6051,7 @@
  
  STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
      {{"START"},
-@@ -88,7 +132,35 @@
+@@ -88,7 +137,35 @@
       OPTION_ITEM,
       0,
       RESTART},
@@ -5910,7 +6088,7 @@
       BIG_FACTOR,
       BGR_RED,
       BGR_BLACK,
-@@ -102,6 +174,13 @@
+@@ -102,6 +179,13 @@
       OPTION_ITEM,
       0,
       RECOVER},
@@ -5924,7 +6102,7 @@
      {{"Power off"},
       BIG_FACTOR,
       BGR_WHITE,
-@@ -110,144 +189,458 @@
+@@ -110,144 +194,517 @@
       0,
       POWEROFF},
      {{"Boot to Alternate Slot"},
@@ -6064,6 +6242,13 @@
 +     ALIGN_LEFT,
 +     0,
 +     NOACTION},
++    {{"Super Partition - "},
++     COMMON_FACTOR,
++     BGR_WHITE,
++     BGR_BLACK,
++     ALIGN_LEFT,
++     0,
++     NOACTION},
 +    {{"Battery Voltage - "},
 +     COMMON_FACTOR,
 +     BGR_WHITE,
@@ -6096,7 +6281,11 @@
 +  if (EFI_ERROR (Status) || (ChgDetectProtocol == NULL)) {
 +    return;
 +  }
-+
+ 
+-  MessageInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
+-  if (MessageInfo == NULL) {
+-    DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool.\n"));
+-    return EFI_OUT_OF_RESOURCES;
 +  if (ChgDetectProtocol->Revision >= CHARGER_EX_REVISION) {
 +    Status = ChgDetectProtocol->IsPowerOk (
 +        EFI_CHARGER_EX_POWER_FLASH_BATTERY_VOLTAGE_TYPE, &FlashInfo);
@@ -6112,22 +6301,20 @@
 +      *FgColor = IsOk ? BGR_GREEN : BGR_RED;
 +      return;
 +    }
-+  }
+   }
  
--  MessageInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
--  if (MessageInfo == NULL) {
--    DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool.\n"));
+-  if (MessageLen > sizeof (MessageInfo->Msg)) {
+-    DEBUG ((EFI_D_ERROR, "Invalid message length: %d\n", MessageLen));
 -    return EFI_OUT_OF_RESOURCES;
 +  Status = ChgDetectProtocol->GetBatteryVoltage (&BattVoltage);
 +  if (!EFI_ERROR (Status)) {
 +    AsciiSPrint (Msg, MsgSize, "Battery Voltage - %u mV", BattVoltage);
 +    *FgColor = BGR_WHITE;
    }
+-  for (Count = 0; Count < MessageLen; Count++) {
+-    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
 +}
- 
--  if (MessageLen > sizeof (MessageInfo->Msg)) {
--    DEBUG ((EFI_D_ERROR, "Invalid message length: %d\n", MessageLen));
--    return EFI_OUT_OF_RESOURCES;
++
 +STATIC BOOLEAN
 +FormatFastbootLateNightTip (OUT CHAR8 *Msg, IN UINTN MsgSize)
 +{
@@ -6142,23 +6329,23 @@
 +
 +  if (Msg == NULL || MsgSize == 0) {
 +    return FALSE;
-+  }
+   }
 +  Msg[0] = '\0';
-+
-+  if (!mRtcAnchorLoaded) {
-+    Status = ReadPostAblRtcAnchor (&mRtcAnchor);
-+    mRtcAnchorLoaded = TRUE;
-+    mRtcAnchorValid = !EFI_ERROR (Status);
-   }
--  for (Count = 0; Count < MessageLen; Count++) {
--    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
-+  if (!mRtcAnchorValid) {
-+    return FALSE;
-   }
  
 -  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
 -                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
 -  Status = DrawMenu (MessageInfo, &Height);
++  if (!mRtcAnchorLoaded) {
++    Status = ReadPostAblRtcAnchor (&mRtcAnchor);
++    mRtcAnchorLoaded = TRUE;
++    mRtcAnchorValid = !EFI_ERROR (Status);
++  }
++  if (!mRtcAnchorValid) {
++    return FALSE;
++  }
+ 
+-  FreePool (MessageInfo);
+-  return Status;
 +  Status = gBS->LocateProtocol (&gQcomPmicRtcProtocolGuid, NULL,
 +                                (VOID **)&PmicRtcProtocol);
 +  if (EFI_ERROR (Status) ||
@@ -6166,9 +6353,7 @@
 +      (PmicRtcProtocol->GetTimeValueRaw == NULL)) {
 +    return FALSE;
 +  }
- 
--  FreePool (MessageInfo);
--  return Status;
++
 +  Status = PmicRtcProtocol->GetTimeValueRaw (0U, &CurRtcSec);
 +  if (EFI_ERROR (Status) ||
 +      (CurRtcSec == 0U) ||
@@ -6420,6 +6605,58 @@
 +                 RpmbStr, CountryStr);
 +    *FgColor = BGR_YELLOW;
 +  }
++}
++
++STATIC VOID
++FormatFastbootSuperInfo (OUT CHAR8 *Msg,
++                         IN UINTN MsgSize,
++                         OUT UINT32 *FgColor,
++                         IN BOOLEAN ForceRefresh)
++{
++  EFI_STATUS                  Status;
++  CONST SUPER_PARTITION_STATE *State = NULL;
++  CONST CHAR8                 *SlotStr;
++  CHAR8                       ShortReason[48];
++
++  AsciiSPrint (Msg, MsgSize, "Super Partition - unavailable");
++  *FgColor = BGR_YELLOW;
++
++  Status = InspectSuperPartitionState (ForceRefresh, &State);
++  if (EFI_ERROR (Status) || (State == NULL)) {
++    return;
++  }
++
++  SlotStr = (State->ActiveSlotSuffix[0] != '\0')
++                ? State->ActiveSlotSuffix
++                : "non-AB";
++
++  if (State->Healthy) {
++    if (State->VabUnmergedCount > 0U) {
++      AsciiSPrint (Msg, MsgSize,
++                   "Super Partition - healthy (%a, %u parts, vab=%a)",
++                   SlotStr, State->PartitionCount,
++                   SuperSnapshotStatusToString (State->SnapshotMergeStatus));
++      *FgColor = BGR_YELLOW;
++    } else {
++      AsciiSPrint (Msg, MsgSize,
++                   "Super Partition - healthy (%a, %u parts)",
++                   SlotStr, State->PartitionCount);
++      *FgColor = BGR_GREEN;
++    }
++    return;
++  }
++
++  AsciiStrnCpyS (ShortReason, sizeof (ShortReason),
++                 (State->SummaryReason[0] != '\0')
++                     ? State->SummaryReason
++                     : "unhealthy",
++                 sizeof (ShortReason) - 1U);
++  if (AsciiStrLen (State->SummaryReason) >= sizeof (ShortReason)) {
++    AsciiStrCpyS (ShortReason + sizeof (ShortReason) - 4U, 4U, "...");
++  }
++
++  AsciiSPrint (Msg, MsgSize, "Super Partition - UNHEALTHY (%a)", ShortReason);
++  *FgColor = BGR_RED;
  }
  
 -/**
@@ -6444,7 +6681,7 @@
  
    FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
    if (FastbootLineInfo == NULL) {
-@@ -263,7 +656,6 @@
+@@ -263,7 +720,6 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
@@ -6452,7 +6689,7 @@
  
    mFastbootOptionTitle[OptionItem].Location = Location;
    Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
-@@ -275,38 +667,7 @@
+@@ -275,38 +731,7 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -6492,7 +6729,7 @@
  
  Exit:
    FreePool (FastbootLineInfo);
-@@ -318,12 +679,6 @@
+@@ -318,12 +743,6 @@
    return Status;
  }
  
@@ -6505,7 +6742,7 @@
  STATIC EFI_STATUS
  FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
  {
-@@ -334,20 +689,21 @@
+@@ -334,20 +753,22 @@
    UINT32 i = 0;
    CHAR8 StrTemp[MAX_RSP_SIZE] = "";
    CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
@@ -6513,6 +6750,7 @@
 -  UINT32 OptionTotal = ARRAY_SIZE (mFastbootOptionTitle);
 +  CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 RegionMsg[MAX_MSG_SIZE] = "";
++  CHAR8 SuperMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 LateNightMsg[MAX_MSG_SIZE] = "";
 +  CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
@@ -6537,7 +6775,7 @@
      OptionMenuInfo->Info.OptionItems[i] = i;
    }
    OptionItem =
-@@ -356,85 +712,311 @@
+@@ -356,85 +777,350 @@
    if (Status != EFI_SUCCESS)
      return Status;
  
@@ -6688,6 +6926,15 @@
 +      AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RegionMsg);
 +      mLastRegionFgColor = mFastbootCommonMsgInfo[i].FgColor;
 +      mRegionRefreshInitialized = TRUE;
++      break;
++    case FASTBOOT_SUPER_INFO_INDEX:
++      FormatFastbootSuperInfo (SuperMsg, sizeof (SuperMsg),
++                               &mFastbootCommonMsgInfo[i].FgColor, FALSE);
++      AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
++                    sizeof (mFastbootCommonMsgInfo[i].Msg), SuperMsg);
++      AsciiStrCpyS (mLastSuperRawMsg, sizeof (mLastSuperRawMsg), SuperMsg);
++      mLastSuperFgColor = mFastbootCommonMsgInfo[i].FgColor;
++      mSuperRefreshInitialized = TRUE;
 +      break;
 +    case FASTBOOT_BATTERY_INFO_INDEX:
 +      FormatFastbootBatteryInfo (BatteryMsg, sizeof (BatteryMsg),
@@ -6893,10 +7140,40 @@
 +  }
 +}
 +
++VOID RefreshFastbootSuperInfo (VOID)
++{
++  EFI_STATUS Status;
++  UINT32 Height = 0;
++  UINT32 FgColor = BGR_WHITE;
++  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
++
++  if (!IsEnableDisplayMenuFlagSupported () ||
++      !mSuperRefreshInitialized ||
++      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
++      (mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].Location == 0)) {
++    return;
++  }
++
++  FormatFastbootSuperInfo (RawMsg, sizeof (RawMsg), &FgColor, TRUE);
++  if ((AsciiStrCmp (RawMsg, mLastSuperRawMsg) != 0) ||
++      (FgColor != mLastSuperFgColor)) {
++    AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].Msg,
++                  sizeof (mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].Msg),
++                  RawMsg);
++    mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].FgColor = FgColor;
++    Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX],
++                       &Height);
++    if (!EFI_ERROR (Status)) {
++      AsciiStrCpyS (mLastSuperRawMsg, sizeof (mLastSuperRawMsg), RawMsg);
++      mLastSuperFgColor = FgColor;
++    }
++  }
++}
++
  VOID DisplayFastbootMenu (VOID)
  {
    EFI_STATUS Status;
-@@ -443,6 +1025,7 @@
+@@ -443,6 +1129,7 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -6904,7 +7181,7 @@
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
      Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +1037,5 @@
+@@ -454,7 +1141,5 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -6919,12 +7196,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     91U
-+#define PABL_FB_VERSION_CODE_STR "91"
++#define PABL_FB_VERSION_CODE     95U
++#define PABL_FB_VERSION_CODE_STR "95"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "dc2e1ea"
++#define PABL_FB_GIT_SHA1         "e8a60dd"
 +#define PABL_FB_BUILD_DATE       "2026-12-17"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#91, dc2e1ea, 2026-12-17)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#95, e8a60dd, 2026-12-17)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -10873,6 +11150,1377 @@
  
    gRT->ResetSystem (EfiResetShutdown, Status, 0, NULL);
  
+--- a/QcomModulePkg/Library/BootLib/SuperPartition.c
++++ b/QcomModulePkg/Library/BootLib/SuperPartition.c
+@@ -0,0 +1,1368 @@
++/*
++ * Copyright (c) 2026, Project Mu / Pakala Post-ABL Fastboot contributors.
++ * SPDX-License-Identifier: BSD-2-Clause-Patent
++ */
++
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/DebugLib.h>
++#include <Library/LinuxLoaderLib.h>
++#include <Library/MemoryAllocationLib.h>
++#include <Library/PartitionTableUpdate.h>
++#include <Library/PrintLib.h>
++#include <Library/Recovery.h>
++#include <Library/SuperPartition.h>
++#include <Library/UefiBootServicesTableLib.h>
++
++#include "libavb/libavb.h"
++
++#define SUPER_LP_HEADER_MIN_SIZE    128U
++#define SUPER_LP_HEADER_FLAGS_OFF   128U
++#define SUPER_LP_MAX_METADATA_SIZE  (4U * 1024U * 1024U)
++#define SUPER_LP_MAX_SLOTS          8U
++
++#define SUPER_PROBE_BYTES           4096U
++#define SUPER_AVB_FOOTER_SIZE       64U
++#define SUPER_AVB_FOOTER_MAGIC      0x66425641U /* "AVBf" LE */
++
++#define SUPER_EROFS_MAGIC_OFF       0x400U
++#define SUPER_EROFS_MAGIC           0xE0F5E1E2U
++#define SUPER_EXT_MAGIC_OFF         0x438U
++#define SUPER_EXT_MAGIC             0xEF53U
++#define SUPER_F2FS_MAGIC_OFF        0x400U
++#define SUPER_F2FS_MAGIC            0xF2F52010U
++#define SUPER_SQUASHFS_MAGIC_OFF    0x0U
++#define SUPER_SQUASHFS_MAGIC        0x73717368U /* "hsqs" LE */
++#define SUPER_COW_MAGIC_OFF         0x0U
++#define SUPER_COW_MAGIC             0x436F7743U /* "CowC" LE */
++
++#pragma pack(1)
++typedef struct {
++  UINT32 Magic;
++  UINT32 StructSize;
++  UINT8  Checksum[32];
++  UINT32 MetadataMaxSize;
++  UINT32 MetadataSlotCount;
++  UINT32 LogicalBlockSize;
++} LP_METADATA_GEOMETRY;
++
++typedef struct {
++  UINT32 Offset;
++  UINT32 NumEntries;
++  UINT32 EntrySize;
++} LP_METADATA_TABLE_DESCRIPTOR;
++
++typedef struct {
++  UINT32                       Magic;
++  UINT16                       MajorVersion;
++  UINT16                       MinorVersion;
++  UINT32                       HeaderSize;
++  UINT8                        HeaderChecksum[32];
++  UINT32                       TablesSize;
++  UINT8                        TablesChecksum[32];
++  LP_METADATA_TABLE_DESCRIPTOR Partitions;
++  LP_METADATA_TABLE_DESCRIPTOR Extents;
++  LP_METADATA_TABLE_DESCRIPTOR Groups;
++  LP_METADATA_TABLE_DESCRIPTOR BlockDevices;
++} LP_METADATA_HEADER_V1_0;
++
++typedef struct {
++  CHAR8  Name[36];
++  UINT32 Attributes;
++  UINT32 FirstExtentIndex;
++  UINT32 NumExtents;
++  UINT32 GroupIndex;
++} LP_METADATA_PARTITION;
++
++typedef struct {
++  UINT64 NumSectors;
++  UINT32 TargetType;
++  UINT64 TargetData;
++  UINT32 TargetSource;
++} LP_METADATA_EXTENT;
++
++typedef struct {
++  CHAR8  Name[36];
++  UINT32 Flags;
++  UINT64 MaximumSize;
++} LP_METADATA_PARTITION_GROUP;
++
++typedef struct {
++  UINT64 FirstLogicalSector;
++  UINT32 Alignment;
++  UINT32 AlignmentOffset;
++  UINT64 Size;
++  CHAR8  PartitionName[36];
++  UINT32 Flags;
++} LP_METADATA_BLOCK_DEVICE;
++#pragma pack()
++
++STATIC_ASSERT (sizeof (LP_METADATA_GEOMETRY) == 52, "LP_METADATA_GEOMETRY size mismatch");
++STATIC_ASSERT (sizeof (LP_METADATA_TABLE_DESCRIPTOR) == 12, "LP_METADATA_TABLE_DESCRIPTOR size mismatch");
++STATIC_ASSERT (sizeof (LP_METADATA_HEADER_V1_0) == 128, "LP_METADATA_HEADER_V1_0 size mismatch");
++STATIC_ASSERT (sizeof (LP_METADATA_PARTITION) == 52, "LP_METADATA_PARTITION size mismatch");
++STATIC_ASSERT (sizeof (LP_METADATA_EXTENT) == 24, "LP_METADATA_EXTENT size mismatch");
++STATIC_ASSERT (sizeof (LP_METADATA_PARTITION_GROUP) == 48, "LP_METADATA_PARTITION_GROUP size mismatch");
++STATIC_ASSERT (sizeof (LP_METADATA_BLOCK_DEVICE) == 64, "LP_METADATA_BLOCK_DEVICE size mismatch");
++
++STATIC CONST CHAR8 * CONST mTb522RequiredPartitions[] = {
++  "odm",
++  "product",
++  "system",
++  "system_ext",
++  "system_dlkm",
++  "vendor",
++  "vendor_dlkm",
++};
++
++STATIC SUPER_PARTITION_STATE mCachedSuperState;
++
++STATIC UINT16
++ReadLe16 (
++  IN CONST UINT8 *Ptr
++  )
++{
++  return (UINT16)Ptr[0] | ((UINT16)Ptr[1] << 8);
++}
++
++STATIC UINT32
++ReadLe32 (
++  IN CONST UINT8 *Ptr
++  )
++{
++  return (UINT32)Ptr[0] |
++         ((UINT32)Ptr[1] << 8) |
++         ((UINT32)Ptr[2] << 16) |
++         ((UINT32)Ptr[3] << 24);
++}
++
++STATIC BOOLEAN
++EndsWithAscii (
++  IN CONST CHAR8 *Str,
++  IN CONST CHAR8 *Suffix
++  )
++{
++  UINTN StrLen;
++  UINTN SufLen;
++
++  if ((Str == NULL) || (Suffix == NULL)) {
++    return FALSE;
++  }
++
++  StrLen = AsciiStrLen (Str);
++  SufLen = AsciiStrLen (Suffix);
++  if (SufLen > StrLen) {
++    return FALSE;
++  }
++
++  return (AsciiStrCmp (Str + (StrLen - SufLen), Suffix) == 0);
++}
++
++STATIC VOID
++CopyLpName (
++  OUT CHAR8       *Dst,
++  IN  UINTN       DstSize,
++  IN  CONST CHAR8 *Src,
++  IN  UINTN       SrcMaxLen
++  )
++{
++  UINTN Idx;
++
++  if ((Dst == NULL) || (DstSize == 0)) {
++    return;
++  }
++
++  for (Idx = 0; (Idx < SrcMaxLen) && (Idx + 1U < DstSize); Idx++) {
++    if (Src[Idx] == '\0') {
++      break;
++    }
++    Dst[Idx] = Src[Idx];
++  }
++  Dst[Idx] = '\0';
++}
++
++STATIC VOID
++ComputeSha256ZeroedRange (
++  IN  CONST UINT8 *Data,
++  IN  UINTN       Len,
++  IN  UINTN       ZeroOff,
++  IN  UINTN       ZeroLen,
++  OUT UINT8       OutDigest[32]
++  )
++{
++  AvbSHA256Ctx Ctx;
++  UINT8        Zeros[32];
++  UINTN        ClampedZero;
++  UINTN        Rem;
++  UINTN        TailOff;
++
++  avb_sha256_init (&Ctx);
++
++  if ((ZeroLen == 0U) || (ZeroOff >= Len)) {
++    if (Len > 0U) {
++      avb_sha256_update (&Ctx, Data, (uint32_t)Len);
++    }
++  } else {
++    if (ZeroOff > 0U) {
++      avb_sha256_update (&Ctx, Data, (uint32_t)ZeroOff);
++    }
++
++    ClampedZero = ZeroLen;
++    if (ClampedZero > (Len - ZeroOff)) {
++      ClampedZero = Len - ZeroOff;
++    }
++
++    ZeroMem (Zeros, sizeof (Zeros));
++    Rem = ClampedZero;
++    while (Rem > 0U) {
++      UINTN Chunk = (Rem > sizeof (Zeros)) ? sizeof (Zeros) : Rem;
++      avb_sha256_update (&Ctx, Zeros, (uint32_t)Chunk);
++      Rem -= Chunk;
++    }
++
++    TailOff = ZeroOff + ClampedZero;
++    if (TailOff < Len) {
++      avb_sha256_update (&Ctx, Data + TailOff, (uint32_t)(Len - TailOff));
++    }
++  }
++
++  CopyMem (OutDigest, avb_sha256_final (&Ctx), 32);
++}
++
++STATIC EFI_STATUS
++OpenSuperPartitionBlkIo (
++  OUT EFI_BLOCK_IO_PROTOCOL **OutBlkIo,
++  OUT UINT64                *OutSizeBytes
++  )
++{
++  EFI_STATUS        Status;
++  PartiSelectFilter HandleFilter;
++  HandleInfo        HandleInfoList[2];
++  UINT32            MaxHandles;
++  UINT32            BlkIOAttrib;
++  UINT64            SizeBytes;
++
++  if ((OutBlkIo == NULL) || (OutSizeBytes == NULL)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  *OutBlkIo = NULL;
++  *OutSizeBytes = 0;
++
++  BlkIOAttrib = BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
++                BLK_IO_SEL_PARTITIONED_GPT |
++                BLK_IO_SEL_MATCH_PARTITION_LABEL;
++  ZeroMem (&HandleFilter, sizeof (HandleFilter));
++  HandleFilter.PartitionLabel = L"super";
++  MaxHandles = ARRAY_SIZE (HandleInfoList);
++
++  Status = GetBlkIOHandles (BlkIOAttrib, &HandleFilter, HandleInfoList, &MaxHandles);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++  if (MaxHandles == 0) {
++    return EFI_NOT_FOUND;
++  }
++  if (MaxHandles != 1) {
++    return EFI_LOAD_ERROR;
++  }
++  if ((HandleInfoList[0].BlkIo == NULL) ||
++      (HandleInfoList[0].BlkIo->Media == NULL) ||
++      (HandleInfoList[0].BlkIo->Media->BlockSize == 0)) {
++    return EFI_VOLUME_CORRUPTED;
++  }
++
++  SizeBytes = GetPartitionSize (HandleInfoList[0].BlkIo);
++  if (SizeBytes == 0) {
++    return EFI_VOLUME_CORRUPTED;
++  }
++
++  *OutBlkIo = HandleInfoList[0].BlkIo;
++  *OutSizeBytes = SizeBytes;
++  return EFI_SUCCESS;
++}
++
++STATIC EFI_STATUS
++ReadSuperBytes (
++  IN  EFI_BLOCK_IO_PROTOCOL *BlkIo,
++  IN  UINT64                SuperSizeBytes,
++  IN  UINT64                ByteOffset,
++  IN  UINTN                 ByteLen,
++  OUT VOID                  *OutBuf
++  )
++{
++  EFI_STATUS Status;
++  UINT32     BlockSize;
++  EFI_LBA    StartLba;
++  UINTN      IntraOff;
++  UINTN      AlignedBytes;
++  UINT8      *TmpBuf;
++
++  if ((BlkIo == NULL) || (BlkIo->Media == NULL) || (OutBuf == NULL)) {
++    return EFI_INVALID_PARAMETER;
++  }
++  if (ByteLen == 0) {
++    return EFI_SUCCESS;
++  }
++  if ((ByteOffset > SuperSizeBytes) ||
++      ((UINT64)ByteLen > (SuperSizeBytes - ByteOffset))) {
++    return EFI_END_OF_MEDIA;
++  }
++
++  BlockSize = BlkIo->Media->BlockSize;
++  if (BlockSize == 0) {
++    return EFI_VOLUME_CORRUPTED;
++  }
++
++  StartLba = ByteOffset / BlockSize;
++  IntraOff = (UINTN)(ByteOffset % BlockSize);
++  AlignedBytes = ALIGN_VALUE (IntraOff + ByteLen, BlockSize);
++
++  TmpBuf = AllocatePool (AlignedBytes);
++  if (TmpBuf == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId, StartLba,
++                              AlignedBytes, TmpBuf);
++  if (!EFI_ERROR (Status)) {
++    CopyMem (OutBuf, TmpBuf + IntraOff, ByteLen);
++  }
++
++  FreePool (TmpBuf);
++  return Status;
++}
++
++STATIC BOOLEAN
++ValidateLpGeometry (
++  IN  CONST UINT8          *RawBuf,
++  IN  UINTN                BufSize,
++  OUT LP_METADATA_GEOMETRY *OutGeo
++  )
++{
++  LP_METADATA_GEOMETRY Geo;
++  UINT8                Digest[32];
++
++  if ((RawBuf == NULL) || (OutGeo == NULL) ||
++      (BufSize < sizeof (LP_METADATA_GEOMETRY))) {
++    return FALSE;
++  }
++
++  CopyMem (&Geo, RawBuf, sizeof (Geo));
++  if (Geo.Magic != SUPER_LP_GEOMETRY_MAGIC) {
++    return FALSE;
++  }
++  if ((Geo.StructSize < sizeof (LP_METADATA_GEOMETRY)) ||
++      (Geo.StructSize > BufSize)) {
++    return FALSE;
++  }
++  if ((Geo.MetadataMaxSize < 512U) ||
++      (Geo.MetadataMaxSize > SUPER_LP_MAX_METADATA_SIZE) ||
++      ((Geo.MetadataMaxSize % 512U) != 0U)) {
++    return FALSE;
++  }
++  if ((Geo.MetadataSlotCount == 0U) ||
++      (Geo.MetadataSlotCount > SUPER_LP_MAX_SLOTS)) {
++    return FALSE;
++  }
++  if ((Geo.LogicalBlockSize < 512U) ||
++      ((Geo.LogicalBlockSize % 512U) != 0U)) {
++    return FALSE;
++  }
++
++  ComputeSha256ZeroedRange (
++      RawBuf, Geo.StructSize,
++      OFFSET_OF (LP_METADATA_GEOMETRY, Checksum),
++      sizeof (Geo.Checksum),
++      Digest);
++  if (CompareMem (Digest, Geo.Checksum, sizeof (Digest)) != 0) {
++    return FALSE;
++  }
++
++  CopyMem (OutGeo, &Geo, sizeof (Geo));
++  return TRUE;
++}
++
++STATIC BOOLEAN
++ValidateTableDescriptor (
++  IN CONST LP_METADATA_TABLE_DESCRIPTOR *Desc,
++  IN UINT32                             MinEntrySize,
++  IN UINT32                             TablesSize
++  )
++{
++  UINT64 End;
++
++  if ((Desc == NULL) || (Desc->EntrySize < MinEntrySize)) {
++    return FALSE;
++  }
++  if (Desc->NumEntries == 0U) {
++    return (Desc->Offset <= TablesSize);
++  }
++  if (Desc->NumEntries > (TablesSize / Desc->EntrySize)) {
++    return FALSE;
++  }
++  End = (UINT64)Desc->Offset + ((UINT64)Desc->NumEntries * (UINT64)Desc->EntrySize);
++  return (End <= (UINT64)TablesSize);
++}
++
++STATIC BOOLEAN
++ValidateLpMetadataBlob (
++  IN  CONST UINT8             *Buf,
++  IN  UINT32                  MaxSize,
++  OUT LP_METADATA_HEADER_V1_0 *OutHdr,
++  OUT UINT32                  *OutHeaderFlags
++  )
++{
++  LP_METADATA_HEADER_V1_0 Hdr;
++  UINT8                   Digest[32];
++  UINT32                  Flags = 0U;
++
++  if ((Buf == NULL) || (OutHdr == NULL) || (MaxSize < SUPER_LP_HEADER_MIN_SIZE)) {
++    return FALSE;
++  }
++
++  CopyMem (&Hdr, Buf, sizeof (Hdr));
++  if ((Hdr.Magic != SUPER_LP_HEADER_MAGIC) ||
++      (Hdr.MajorVersion != SUPER_LP_MAJOR_VERSION)) {
++    return FALSE;
++  }
++  if ((Hdr.HeaderSize < SUPER_LP_HEADER_MIN_SIZE) ||
++      (Hdr.HeaderSize > MaxSize)) {
++    return FALSE;
++  }
++  if (Hdr.TablesSize > (MaxSize - Hdr.HeaderSize)) {
++    return FALSE;
++  }
++
++  ComputeSha256ZeroedRange (
++      Buf, Hdr.HeaderSize,
++      OFFSET_OF (LP_METADATA_HEADER_V1_0, HeaderChecksum),
++      sizeof (Hdr.HeaderChecksum),
++      Digest);
++  if (CompareMem (Digest, Hdr.HeaderChecksum, sizeof (Digest)) != 0) {
++    return FALSE;
++  }
++
++  ComputeSha256ZeroedRange (Buf + Hdr.HeaderSize, Hdr.TablesSize, 0, 0, Digest);
++  if (CompareMem (Digest, Hdr.TablesChecksum, sizeof (Digest)) != 0) {
++    return FALSE;
++  }
++
++  if (!ValidateTableDescriptor (&Hdr.Partitions, sizeof (LP_METADATA_PARTITION),
++                                Hdr.TablesSize) ||
++      !ValidateTableDescriptor (&Hdr.Extents, sizeof (LP_METADATA_EXTENT),
++                                Hdr.TablesSize) ||
++      !ValidateTableDescriptor (&Hdr.Groups, sizeof (LP_METADATA_PARTITION_GROUP),
++                                Hdr.TablesSize) ||
++      !ValidateTableDescriptor (&Hdr.BlockDevices, sizeof (LP_METADATA_BLOCK_DEVICE),
++                                Hdr.TablesSize)) {
++    return FALSE;
++  }
++
++  if (Hdr.HeaderSize >= (SUPER_LP_HEADER_FLAGS_OFF + sizeof (UINT32))) {
++    Flags = ReadLe32 (Buf + SUPER_LP_HEADER_FLAGS_OFF);
++  }
++
++  CopyMem (OutHdr, &Hdr, sizeof (Hdr));
++  if (OutHeaderFlags != NULL) {
++    *OutHeaderFlags = Flags;
++  }
++  return TRUE;
++}
++
++STATIC EFI_STATUS
++ReadSuperLogicalRange (
++  IN  EFI_BLOCK_IO_PROTOCOL         *BlkIo,
++  IN  UINT64                        SuperSizeBytes,
++  IN  CONST SUPER_PARTITION_STATE   *State,
++  IN  CONST SUPER_LOGICAL_PART_INFO *Part,
++  IN  UINT64                        LogicalOffset,
++  IN  UINTN                         ReadLen,
++  OUT UINT8                         *OutBuf
++  )
++{
++  UINTN Done = 0U;
++
++  if ((BlkIo == NULL) || (State == NULL) || (Part == NULL) || (OutBuf == NULL)) {
++    return EFI_INVALID_PARAMETER;
++  }
++  if ((LogicalOffset > Part->SizeBytes) ||
++      ((UINT64)ReadLen > (Part->SizeBytes - LogicalOffset))) {
++    return EFI_END_OF_MEDIA;
++  }
++
++  while (Done < ReadLen) {
++    EFI_STATUS Status;
++    UINT32     TargetType = 0U;
++    UINT64     SuperPhysOff = 0ULL;
++    UINT64     ExtentAvail = 0ULL;
++    UINTN      ChunkLen;
++
++    Status = SuperMapLogicalOffset (State, Part, LogicalOffset + Done,
++                                    &TargetType, &SuperPhysOff, &ExtentAvail);
++    if (EFI_ERROR (Status) || (ExtentAvail == 0ULL)) {
++      return EFI_ERROR (Status) ? Status : EFI_VOLUME_CORRUPTED;
++    }
++
++    ChunkLen = ReadLen - Done;
++    if ((UINT64)ChunkLen > ExtentAvail) {
++      ChunkLen = (UINTN)ExtentAvail;
++    }
++
++    if (TargetType == SUPER_LP_TARGET_TYPE_ZERO) {
++      ZeroMem (OutBuf + Done, ChunkLen);
++    } else if (TargetType == SUPER_LP_TARGET_TYPE_LINEAR) {
++      Status = ReadSuperBytes (BlkIo, SuperSizeBytes, SuperPhysOff,
++                               ChunkLen, OutBuf + Done);
++      if (EFI_ERROR (Status)) {
++        return Status;
++      }
++    } else {
++      return EFI_UNSUPPORTED;
++    }
++
++    Done += ChunkLen;
++  }
++
++  return EFI_SUCCESS;
++}
++
++STATIC BOOLEAN
++IsBufferAllZero (
++  IN CONST UINT8 *Buf,
++  IN UINTN       Len
++  )
++{
++  UINTN Idx;
++
++  for (Idx = 0U; Idx < Len; Idx++) {
++    if (Buf[Idx] != 0U) {
++      return FALSE;
++    }
++  }
++  return TRUE;
++}
++
++STATIC VOID
++AppendSummaryReason (
++  IN OUT CHAR8       *Buf,
++  IN     UINTN       BufSize,
++  IN     CONST CHAR8 *Item
++  )
++{
++  if ((Buf == NULL) || (BufSize == 0U) || (Item == NULL) || (Item[0] == '\0')) {
++    return;
++  }
++  if (Buf[0] != '\0') {
++    AsciiStrnCatS (Buf, BufSize, "; ", 2U);
++  }
++  AsciiStrnCatS (Buf, BufSize, Item, BufSize - 1U);
++}
++
++STATIC VOID
++EvaluateSuperHealth (
++  IN     EFI_BLOCK_IO_PROTOCOL *BlkIo,
++  IN OUT SUPER_PARTITION_STATE *State
++  )
++{
++  UINT32   Idx;
++  UINT32   ExtIdx;
++  UINT32   OtherIdx;
++  UINT32   OtherExtIdx;
++  BOOLEAN  IsVabUnmerged;
++  UINT8    *ProbeBuf = NULL;
++  CHAR8    TempReason[96];
++
++  State->SnapshotMergeStatus = GetSnapshotMergeStatus ();
++  IsVabUnmerged = (State->SnapshotMergeStatus == SNAPSHOTTED) ||
++                  (State->SnapshotMergeStatus == MERGING);
++
++  ProbeBuf = AllocateZeroPool (SUPER_PROBE_BYTES);
++
++  /* 1. Per-partition extent geometry & bounds check */
++  for (Idx = 0U; Idx < State->PartitionCount; Idx++) {
++    SUPER_LOGICAL_PART_INFO *Part = &State->Partitions[Idx];
++    BOOLEAN                 OutOfBounds = FALSE;
++
++    if (Part->NumExtents == 0U || Part->SizeBytes == 0ULL) {
++      if (Part->IsActiveSlot) {
++        Part->Health = SuperPartEmpty;
++        State->EmptyActiveCount++;
++      } else {
++        Part->Health = SuperPartInactiveEmpty;
++      }
++      continue;
++    }
++
++    for (ExtIdx = 0U; ExtIdx < Part->NumExtents; ExtIdx++) {
++      CONST SUPER_EXTENT_INFO *Ext =
++          &State->Extents[Part->FirstExtentIndex + ExtIdx];
++
++      if ((Ext->TargetType != SUPER_LP_TARGET_TYPE_LINEAR) &&
++          (Ext->TargetType != SUPER_LP_TARGET_TYPE_ZERO)) {
++        OutOfBounds = TRUE;
++        break;
++      }
++
++      if (Ext->TargetType == SUPER_LP_TARGET_TYPE_LINEAR) {
++        UINT64 FirstLogicalByte = State->FirstLogicalSector * SUPER_LP_SECTOR_SIZE;
++        if ((Ext->SuperByteOffset < FirstLogicalByte) ||
++            (Ext->SuperByteEnd < Ext->SuperByteOffset) ||
++            (Ext->SuperByteEnd > State->SuperSizeBytes)) {
++          OutOfBounds = TRUE;
++          break;
++        }
++      }
++    }
++
++    if (OutOfBounds) {
++      Part->Health = SuperPartOutOfBounds;
++      State->OutOfBoundsCount++;
++    } else {
++      Part->Health = SuperPartHealthy;
++    }
++  }
++
++  /* 2. Pairwise overlap check across non-empty active-slot linear extents */
++  for (Idx = 0U; Idx < State->PartitionCount; Idx++) {
++    SUPER_LOGICAL_PART_INFO *PartA = &State->Partitions[Idx];
++    if (!PartA->IsActiveSlot || (PartA->NumExtents == 0U) ||
++        (PartA->Health == SuperPartOutOfBounds)) {
++      continue;
++    }
++
++    for (OtherIdx = Idx + 1U; OtherIdx < State->PartitionCount; OtherIdx++) {
++      SUPER_LOGICAL_PART_INFO *PartB = &State->Partitions[OtherIdx];
++      BOOLEAN                 Overlaps = FALSE;
++
++      if (!PartB->IsActiveSlot || (PartB->NumExtents == 0U) ||
++          (PartB->Health == SuperPartOutOfBounds)) {
++        continue;
++      }
++
++      for (ExtIdx = 0U; (ExtIdx < PartA->NumExtents) && !Overlaps; ExtIdx++) {
++        CONST SUPER_EXTENT_INFO *ExtA =
++            &State->Extents[PartA->FirstExtentIndex + ExtIdx];
++        if ((ExtA->TargetType != SUPER_LP_TARGET_TYPE_LINEAR) ||
++            (ExtA->ByteLength == 0ULL)) {
++          continue;
++        }
++
++        for (OtherExtIdx = 0U; OtherExtIdx < PartB->NumExtents; OtherExtIdx++) {
++          CONST SUPER_EXTENT_INFO *ExtB =
++              &State->Extents[PartB->FirstExtentIndex + OtherExtIdx];
++          if ((ExtB->TargetType != SUPER_LP_TARGET_TYPE_LINEAR) ||
++              (ExtB->ByteLength == 0ULL)) {
++            continue;
++          }
++
++          if ((ExtA->SuperByteOffset < ExtB->SuperByteEnd) &&
++              (ExtB->SuperByteOffset < ExtA->SuperByteEnd)) {
++            Overlaps = TRUE;
++            break;
++          }
++        }
++      }
++
++      if (Overlaps) {
++        if (PartA->Health == SuperPartHealthy) {
++          PartA->Health = SuperPartExtentOverlap;
++          State->OverlapCount++;
++        }
++        if (PartB->Health == SuperPartHealthy) {
++          PartB->Health = SuperPartExtentOverlap;
++          State->OverlapCount++;
++        }
++      }
++    }
++  }
++
++  /* 3. Filesystem / COW magic & AVB footer probe */
++  for (Idx = 0U; Idx < State->PartitionCount; Idx++) {
++    SUPER_LOGICAL_PART_INFO *Part = &State->Partitions[Idx];
++    EFI_STATUS              Status;
++    UINTN                   ProbeLen;
++
++    if (Part->Health != SuperPartHealthy) {
++      continue;
++    }
++
++    if (ProbeBuf == NULL) {
++      Part->Health = SuperPartIoError;
++      continue;
++    }
++
++    ProbeLen = (Part->SizeBytes < (UINT64)SUPER_PROBE_BYTES)
++                   ? (UINTN)Part->SizeBytes
++                   : SUPER_PROBE_BYTES;
++    ZeroMem (ProbeBuf, SUPER_PROBE_BYTES);
++    Status = ReadSuperLogicalRange (BlkIo, State->SuperSizeBytes, State, Part,
++                                    0ULL, ProbeLen, ProbeBuf);
++    if (EFI_ERROR (Status)) {
++      Part->Health = SuperPartIoError;
++      continue;
++    }
++
++    if (ProbeLen >= 4U) {
++      Part->RawMagicAt0 = ReadLe32 (ProbeBuf + SUPER_SQUASHFS_MAGIC_OFF);
++    }
++    if (ProbeLen >= (SUPER_EROFS_MAGIC_OFF + 4U)) {
++      Part->RawMagicAt400 = ReadLe32 (ProbeBuf + SUPER_EROFS_MAGIC_OFF);
++    }
++
++    if (Part->IsCow) {
++      if (((ProbeLen >= 4U) &&
++           (ReadLe32 (ProbeBuf + SUPER_COW_MAGIC_OFF) == SUPER_COW_MAGIC)) ||
++          IsBufferAllZero (ProbeBuf, ProbeLen)) {
++        Part->FsType = SuperFsCow;
++        Part->Health = SuperPartHealthy;
++      } else {
++        Part->FsType = SuperFsNone;
++        Part->Health = IsVabUnmerged ? SuperPartVabUnmerged : SuperPartBadMagic;
++      }
++    } else {
++      if ((ProbeLen >= (SUPER_EROFS_MAGIC_OFF + 4U)) &&
++          (ReadLe32 (ProbeBuf + SUPER_EROFS_MAGIC_OFF) == SUPER_EROFS_MAGIC)) {
++        Part->FsType = SuperFsErofs;
++      } else if ((ProbeLen >= (SUPER_EXT_MAGIC_OFF + 2U)) &&
++                 (ReadLe16 (ProbeBuf + SUPER_EXT_MAGIC_OFF) == SUPER_EXT_MAGIC)) {
++        Part->FsType = SuperFsExt4;
++      } else if ((ProbeLen >= (SUPER_F2FS_MAGIC_OFF + 4U)) &&
++                 (ReadLe32 (ProbeBuf + SUPER_F2FS_MAGIC_OFF) == SUPER_F2FS_MAGIC)) {
++        Part->FsType = SuperFsF2fs;
++      } else if ((ProbeLen >= 4U) &&
++                 (ReadLe32 (ProbeBuf + SUPER_SQUASHFS_MAGIC_OFF) == SUPER_SQUASHFS_MAGIC)) {
++        Part->FsType = SuperFsSquashfs;
++      } else {
++        Part->FsType = SuperFsNone;
++      }
++
++      if (Part->FsType == SuperFsNone) {
++        if (IsVabUnmerged) {
++          Part->Health = SuperPartVabUnmerged;
++          State->VabUnmergedCount++;
++        } else {
++          Part->Health = SuperPartBadMagic;
++          if (Part->IsActiveSlot) {
++            State->BadMagicCount++;
++          }
++        }
++      }
++    }
++
++    if (Part->SizeBytes >= SUPER_AVB_FOOTER_SIZE) {
++      UINT8 FooterBuf[SUPER_AVB_FOOTER_SIZE];
++      Status = ReadSuperLogicalRange (
++          BlkIo, State->SuperSizeBytes, State, Part,
++          Part->SizeBytes - SUPER_AVB_FOOTER_SIZE,
++          SUPER_AVB_FOOTER_SIZE, FooterBuf);
++      if (!EFI_ERROR (Status) &&
++          (ReadLe32 (FooterBuf) == SUPER_AVB_FOOTER_MAGIC)) {
++        Part->HasAvbFooter = TRUE;
++      }
++    }
++  }
++
++  if (ProbeBuf != NULL) {
++    FreePool (ProbeBuf);
++    ProbeBuf = NULL;
++  }
++
++  /* 4. Required active-slot logical partitions check */
++  for (Idx = 0U; Idx < ARRAY_SIZE (mTb522RequiredPartitions); Idx++) {
++    CHAR8   ExpectedName[SUPER_NAME_MAX_LEN];
++    BOOLEAN Found = FALSE;
++    UINT32  PIdx;
++
++    AsciiSPrint (ExpectedName, sizeof (ExpectedName), "%a%a",
++                 mTb522RequiredPartitions[Idx], State->ActiveSlotSuffix);
++
++    for (PIdx = 0U; PIdx < State->PartitionCount; PIdx++) {
++      if (AsciiStrCmp (State->Partitions[PIdx].Name, ExpectedName) == 0) {
++        State->Partitions[PIdx].IsRequired = TRUE;
++        Found = TRUE;
++        break;
++      }
++    }
++
++    if (!Found && (State->MissingRequiredCount < SUPER_MAX_MISSING)) {
++      AsciiStrCpyS (State->MissingRequired[State->MissingRequiredCount],
++                    SUPER_NAME_MAX_LEN, ExpectedName);
++      State->MissingRequiredCount++;
++    }
++  }
++
++  /* 5. Aggregate overall verdict and concise SummaryReason */
++  for (Idx = 0U; Idx < State->PartitionCount; Idx++) {
++    CONST SUPER_LOGICAL_PART_INFO *Part = &State->Partitions[Idx];
++    if ((Part->Health != SuperPartHealthy) &&
++        (Part->Health != SuperPartInactiveEmpty) &&
++        (Part->Health != SuperPartVabUnmerged)) {
++      State->UnhealthyPartCount++;
++    }
++  }
++
++  State->Healthy = TRUE;
++  if (State->UsedBackupGeometry) {
++    State->Healthy = FALSE;
++    AppendSummaryReason (State->SummaryReason, sizeof (State->SummaryReason),
++                         "pri geo corrupt");
++  }
++  if (State->UsedBackupMetadata) {
++    State->Healthy = FALSE;
++    AppendSummaryReason (State->SummaryReason, sizeof (State->SummaryReason),
++                         "pri meta corrupt");
++  }
++  if (State->MissingRequiredCount > 0U) {
++    State->Healthy = FALSE;
++    AsciiSPrint (TempReason, sizeof (TempReason), "missing:%a%a",
++                 State->MissingRequired[0],
++                 (State->MissingRequiredCount > 1U) ? ",..." : "");
++    AppendSummaryReason (State->SummaryReason, sizeof (State->SummaryReason),
++                         TempReason);
++  }
++  if (State->EmptyActiveCount > 0U) {
++    State->Healthy = FALSE;
++    for (Idx = 0U; Idx < State->PartitionCount; Idx++) {
++      if (State->Partitions[Idx].Health == SuperPartEmpty) {
++        AsciiSPrint (TempReason, sizeof (TempReason), "empty:%a%a",
++                     State->Partitions[Idx].Name,
++                     (State->EmptyActiveCount > 1U) ? ",..." : "");
++        AppendSummaryReason (State->SummaryReason, sizeof (State->SummaryReason),
++                             TempReason);
++        break;
++      }
++    }
++  }
++  if (State->BadMagicCount > 0U) {
++    State->Healthy = FALSE;
++    for (Idx = 0U; Idx < State->PartitionCount; Idx++) {
++      if (State->Partitions[Idx].IsActiveSlot &&
++          (State->Partitions[Idx].Health == SuperPartBadMagic)) {
++        AsciiSPrint (TempReason, sizeof (TempReason), "bad-magic:%a%a",
++                     State->Partitions[Idx].Name,
++                     (State->BadMagicCount > 1U) ? ",..." : "");
++        AppendSummaryReason (State->SummaryReason, sizeof (State->SummaryReason),
++                             TempReason);
++        break;
++      }
++    }
++  }
++  if (State->OutOfBoundsCount > 0U) {
++    State->Healthy = FALSE;
++    AppendSummaryReason (State->SummaryReason, sizeof (State->SummaryReason),
++                         "extent-oob");
++  }
++  if (State->OverlapCount > 0U) {
++    State->Healthy = FALSE;
++    AppendSummaryReason (State->SummaryReason, sizeof (State->SummaryReason),
++                         "extent-overlap");
++  }
++  if (State->Healthy && (State->UnhealthyPartCount > 0U)) {
++    State->Healthy = FALSE;
++    AppendSummaryReason (State->SummaryReason, sizeof (State->SummaryReason),
++                         "part-error");
++  }
++  if (State->Healthy && (State->VabUnmergedCount > 0U)) {
++    AsciiSPrint (State->SummaryReason, sizeof (State->SummaryReason),
++                 "vab-unmerged(%u)", State->VabUnmergedCount);
++  } else if (State->Healthy) {
++    AsciiStrCpyS (State->SummaryReason, sizeof (State->SummaryReason), "ok");
++  }
++}
++
++EFI_STATUS
++InspectSuperPartitionState (
++  IN  BOOLEAN                     ForceRefresh,
++  OUT CONST SUPER_PARTITION_STATE **OutState
++  )
++{
++  EFI_STATUS            Status;
++  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
++  UINT64                SuperSizeBytes = 0ULL;
++  Slot                  CurSlot;
++  CHAR8                 CurSlotAscii[MAX_SLOT_SUFFIX_SZ];
++  UINT8                 *GeoBuf = NULL;
++  LP_METADATA_GEOMETRY  PriGeo;
++  LP_METADATA_GEOMETRY  BakGeo;
++  LP_METADATA_GEOMETRY  ActiveGeo;
++  UINT32                SlotIdx;
++  UINT64                PriMetaOff;
++  UINT64                BakMetaOff;
++  UINT8                 *MetaBuf = NULL;
++  LP_METADATA_HEADER_V1_0 PriHdr;
++  LP_METADATA_HEADER_V1_0 BakHdr;
++  LP_METADATA_HEADER_V1_0 ActiveHdr;
++  UINT32                PriFlags = 0U;
++  UINT32                BakFlags = 0U;
++  UINT32                ActiveFlags = 0U;
++  BOOLEAN               HaveMeta = FALSE;
++  CONST UINT8           *TablesBase;
++  UINT32                Idx;
++  UINT32                NextExtCursor = 0U;
++
++  if (OutState == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  CurSlot = GetCurrentSlotSuffix ();
++  ZeroMem (CurSlotAscii, sizeof (CurSlotAscii));
++  UnicodeStrToAsciiStrS (CurSlot.Suffix, CurSlotAscii, sizeof (CurSlotAscii));
++
++  if (!ForceRefresh &&
++      mCachedSuperState.Valid &&
++      (AsciiStrCmp (mCachedSuperState.ActiveSlotSuffix, CurSlotAscii) == 0)) {
++    *OutState = &mCachedSuperState;
++    return EFI_SUCCESS;
++  }
++
++  ZeroMem (&mCachedSuperState, sizeof (mCachedSuperState));
++  mCachedSuperState.Valid = TRUE;
++  AsciiStrCpyS (mCachedSuperState.ActiveSlotSuffix,
++                sizeof (mCachedSuperState.ActiveSlotSuffix), CurSlotAscii);
++  mCachedSuperState.SnapshotMergeStatus = GetSnapshotMergeStatus ();
++
++  Status = OpenSuperPartitionBlkIo (&BlkIo, &SuperSizeBytes);
++  if (EFI_ERROR (Status)) {
++    mCachedSuperState.SuperFound = FALSE;
++    mCachedSuperState.Healthy = FALSE;
++    AsciiStrCpyS (mCachedSuperState.SummaryReason,
++                  sizeof (mCachedSuperState.SummaryReason),
++                  "super GPT not found");
++    *OutState = &mCachedSuperState;
++    return EFI_SUCCESS;
++  }
++
++  mCachedSuperState.SuperFound = TRUE;
++  mCachedSuperState.SuperSizeBytes = SuperSizeBytes;
++  mCachedSuperState.SuperBlockSize = BlkIo->Media->BlockSize;
++
++  GeoBuf = AllocateZeroPool ((UINTN)SUPER_LP_GEOMETRY_SIZE);
++  if (GeoBuf == NULL) {
++    mCachedSuperState.Healthy = FALSE;
++    AsciiStrCpyS (mCachedSuperState.SummaryReason,
++                  sizeof (mCachedSuperState.SummaryReason), "oom");
++    *OutState = &mCachedSuperState;
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  if (!EFI_ERROR (ReadSuperBytes (BlkIo, SuperSizeBytes,
++                                  SUPER_LP_RESERVED_BYTES,
++                                  (UINTN)SUPER_LP_GEOMETRY_SIZE, GeoBuf))) {
++    mCachedSuperState.GeometryPrimaryOk =
++        ValidateLpGeometry (GeoBuf, (UINTN)SUPER_LP_GEOMETRY_SIZE, &PriGeo);
++  }
++  if (!EFI_ERROR (ReadSuperBytes (BlkIo, SuperSizeBytes,
++                                  SUPER_LP_RESERVED_BYTES + SUPER_LP_GEOMETRY_SIZE,
++                                  (UINTN)SUPER_LP_GEOMETRY_SIZE, GeoBuf))) {
++    mCachedSuperState.GeometryBackupOk =
++        ValidateLpGeometry (GeoBuf, (UINTN)SUPER_LP_GEOMETRY_SIZE, &BakGeo);
++  }
++  FreePool (GeoBuf);
++  GeoBuf = NULL;
++
++  if (mCachedSuperState.GeometryPrimaryOk) {
++    CopyMem (&ActiveGeo, &PriGeo, sizeof (ActiveGeo));
++  } else if (mCachedSuperState.GeometryBackupOk) {
++    CopyMem (&ActiveGeo, &BakGeo, sizeof (ActiveGeo));
++    mCachedSuperState.UsedBackupGeometry = TRUE;
++  } else {
++    mCachedSuperState.Healthy = FALSE;
++    AsciiStrCpyS (mCachedSuperState.SummaryReason,
++                  sizeof (mCachedSuperState.SummaryReason),
++                  "bad LP geometry");
++    *OutState = &mCachedSuperState;
++    return EFI_SUCCESS;
++  }
++
++  mCachedSuperState.MetadataMaxSize = ActiveGeo.MetadataMaxSize;
++  mCachedSuperState.MetadataSlotCount = ActiveGeo.MetadataSlotCount;
++  mCachedSuperState.LogicalBlockSize = ActiveGeo.LogicalBlockSize;
++
++  SlotIdx = (AsciiStrCmp (CurSlotAscii, "_b") == 0) ? 1U : 0U;
++  if (SlotIdx >= ActiveGeo.MetadataSlotCount) {
++    SlotIdx = 0U;
++  }
++  mCachedSuperState.MetadataSlotIndex = SlotIdx;
++
++  PriMetaOff = SUPER_LP_RESERVED_BYTES + (2ULL * SUPER_LP_GEOMETRY_SIZE) +
++               ((UINT64)ActiveGeo.MetadataMaxSize * (UINT64)SlotIdx);
++  BakMetaOff = SUPER_LP_RESERVED_BYTES + (2ULL * SUPER_LP_GEOMETRY_SIZE) +
++               ((UINT64)ActiveGeo.MetadataMaxSize *
++                ((UINT64)ActiveGeo.MetadataSlotCount + (UINT64)SlotIdx));
++
++  MetaBuf = AllocateZeroPool (ActiveGeo.MetadataMaxSize);
++  if (MetaBuf == NULL) {
++    mCachedSuperState.Healthy = FALSE;
++    AsciiStrCpyS (mCachedSuperState.SummaryReason,
++                  sizeof (mCachedSuperState.SummaryReason), "oom");
++    *OutState = &mCachedSuperState;
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  /* Check backup copy first so final MetaBuf holds primary when both are valid */
++  if (!EFI_ERROR (ReadSuperBytes (BlkIo, SuperSizeBytes, BakMetaOff,
++                                  ActiveGeo.MetadataMaxSize, MetaBuf))) {
++    mCachedSuperState.MetadataBackupOk =
++        ValidateLpMetadataBlob (MetaBuf, ActiveGeo.MetadataMaxSize,
++                                &BakHdr, &BakFlags);
++  }
++  if (!EFI_ERROR (ReadSuperBytes (BlkIo, SuperSizeBytes, PriMetaOff,
++                                  ActiveGeo.MetadataMaxSize, MetaBuf))) {
++    mCachedSuperState.MetadataPrimaryOk =
++        ValidateLpMetadataBlob (MetaBuf, ActiveGeo.MetadataMaxSize,
++                                &PriHdr, &PriFlags);
++  }
++
++  if (mCachedSuperState.MetadataPrimaryOk) {
++    CopyMem (&ActiveHdr, &PriHdr, sizeof (ActiveHdr));
++    ActiveFlags = PriFlags;
++    HaveMeta = TRUE;
++  } else if (mCachedSuperState.MetadataBackupOk) {
++    /* Re-read backup copy since primary read overwrote MetaBuf */
++    if (!EFI_ERROR (ReadSuperBytes (BlkIo, SuperSizeBytes, BakMetaOff,
++                                    ActiveGeo.MetadataMaxSize, MetaBuf))) {
++      CopyMem (&ActiveHdr, &BakHdr, sizeof (ActiveHdr));
++      ActiveFlags = BakFlags;
++      mCachedSuperState.UsedBackupMetadata = TRUE;
++      HaveMeta = TRUE;
++    }
++  }
++
++  if (!HaveMeta) {
++    FreePool (MetaBuf);
++    mCachedSuperState.Healthy = FALSE;
++    AsciiStrCpyS (mCachedSuperState.SummaryReason,
++                  sizeof (mCachedSuperState.SummaryReason),
++                  "bad LP metadata");
++    *OutState = &mCachedSuperState;
++    return EFI_SUCCESS;
++  }
++
++  mCachedSuperState.MetadataLoaded = TRUE;
++  mCachedSuperState.MajorVersion = ActiveHdr.MajorVersion;
++  mCachedSuperState.MinorVersion = ActiveHdr.MinorVersion;
++  mCachedSuperState.HeaderFlags = ActiveFlags;
++
++  TablesBase = MetaBuf + ActiveHdr.HeaderSize;
++
++  if (ActiveHdr.BlockDevices.NumEntries > 0U) {
++    LP_METADATA_BLOCK_DEVICE BlkDev;
++    CopyMem (&BlkDev, TablesBase + ActiveHdr.BlockDevices.Offset, sizeof (BlkDev));
++    mCachedSuperState.FirstLogicalSector = BlkDev.FirstLogicalSector;
++  }
++
++  for (Idx = 0U;
++       (Idx < ActiveHdr.Groups.NumEntries) &&
++       (mCachedSuperState.GroupCount < SUPER_MAX_GROUPS);
++       Idx++) {
++    LP_METADATA_PARTITION_GROUP RawGrp;
++    SUPER_GROUP_INFO            *Grp;
++    UINTN                       EntryOff;
++
++    EntryOff = (UINTN)ActiveHdr.Groups.Offset +
++               ((UINTN)Idx * (UINTN)ActiveHdr.Groups.EntrySize);
++    CopyMem (&RawGrp, TablesBase + EntryOff, sizeof (RawGrp));
++
++    Grp = &mCachedSuperState.Groups[mCachedSuperState.GroupCount++];
++    CopyLpName (Grp->Name, sizeof (Grp->Name), RawGrp.Name, sizeof (RawGrp.Name));
++    Grp->Flags = RawGrp.Flags;
++    Grp->MaximumSize = RawGrp.MaximumSize;
++    Grp->UsedSize = 0ULL;
++  }
++
++  for (Idx = 0U;
++       (Idx < ActiveHdr.Partitions.NumEntries) &&
++       (mCachedSuperState.PartitionCount < SUPER_MAX_PARTITIONS);
++       Idx++) {
++    LP_METADATA_PARTITION   RawPart;
++    SUPER_LOGICAL_PART_INFO *Part;
++    UINTN                   PartOff;
++    UINT32                  ExtIdx;
++    UINT64                  LogicalCur = 0ULL;
++    UINT64                  ExpectedLinearNext = 0ULL;
++    BOOLEAN                 Contiguous = TRUE;
++    BOOLEAN                 HasLinear = FALSE;
++
++    PartOff = (UINTN)ActiveHdr.Partitions.Offset +
++              ((UINTN)Idx * (UINTN)ActiveHdr.Partitions.EntrySize);
++    CopyMem (&RawPart, TablesBase + PartOff, sizeof (RawPart));
++
++    Part = &mCachedSuperState.Partitions[mCachedSuperState.PartitionCount++];
++    CopyLpName (Part->Name, sizeof (Part->Name), RawPart.Name, sizeof (RawPart.Name));
++    Part->Attributes = RawPart.Attributes;
++    Part->GroupIndex = RawPart.GroupIndex;
++    Part->FirstExtentIndex = NextExtCursor;
++    Part->IsCow = EndsWithAscii (Part->Name, "-cow");
++
++    if (CurSlotAscii[0] == '\0') {
++      Part->IsActiveSlot = !Part->IsCow;
++      Part->IsInactiveSlot = FALSE;
++    } else if (EndsWithAscii (Part->Name, CurSlotAscii)) {
++      Part->IsActiveSlot = TRUE;
++      Part->IsInactiveSlot = FALSE;
++    } else if (EndsWithAscii (Part->Name, "_a") ||
++               EndsWithAscii (Part->Name, "_b")) {
++      Part->IsActiveSlot = FALSE;
++      Part->IsInactiveSlot = TRUE;
++    } else {
++      Part->IsActiveSlot = !Part->IsCow;
++      Part->IsInactiveSlot = FALSE;
++    }
++
++    for (ExtIdx = 0U; ExtIdx < RawPart.NumExtents; ExtIdx++) {
++      LP_METADATA_EXTENT RawExt;
++      SUPER_EXTENT_INFO  *Ext;
++      UINT32             GlobalExtIdx;
++      UINTN              ExtOff;
++      UINT64             ByteLen;
++      UINT64             PhysOff = 0ULL;
++
++      if (NextExtCursor >= SUPER_MAX_EXTENTS) {
++        Contiguous = FALSE;
++        break;
++      }
++
++      GlobalExtIdx = RawPart.FirstExtentIndex + ExtIdx;
++      if (GlobalExtIdx >= ActiveHdr.Extents.NumEntries) {
++        break;
++      }
++
++      ExtOff = (UINTN)ActiveHdr.Extents.Offset +
++               ((UINTN)GlobalExtIdx * (UINTN)ActiveHdr.Extents.EntrySize);
++      CopyMem (&RawExt, TablesBase + ExtOff, sizeof (RawExt));
++
++      Ext = &mCachedSuperState.Extents[NextExtCursor++];
++      Part->NumExtents++;
++
++      ByteLen = (RawExt.NumSectors <= (MAX_UINT64 / SUPER_LP_SECTOR_SIZE))
++                    ? (RawExt.NumSectors * SUPER_LP_SECTOR_SIZE)
++                    : 0ULL;
++      Ext->LogicalOffset = LogicalCur;
++      Ext->ByteLength = ByteLen;
++      Ext->TargetType = RawExt.TargetType;
++
++      if (RawExt.TargetType == SUPER_LP_TARGET_TYPE_LINEAR) {
++        if ((RawExt.TargetSource == 0U) &&
++            (RawExt.TargetData <= (MAX_UINT64 / SUPER_LP_SECTOR_SIZE))) {
++          PhysOff = RawExt.TargetData * SUPER_LP_SECTOR_SIZE;
++          Ext->SuperByteOffset = PhysOff;
++          Ext->SuperByteEnd = (ByteLen <= (MAX_UINT64 - PhysOff))
++                                  ? (PhysOff + ByteLen)
++                                  : MAX_UINT64;
++        } else {
++          Ext->SuperByteOffset = MAX_UINT64;
++          Ext->SuperByteEnd = MAX_UINT64;
++        }
++
++        if (!HasLinear) {
++          Part->FirstLinearStart = Ext->SuperByteOffset;
++          HasLinear = TRUE;
++        } else if (Ext->SuperByteOffset != ExpectedLinearNext) {
++          Contiguous = FALSE;
++        }
++        Part->LastLinearEnd = Ext->SuperByteEnd;
++        ExpectedLinearNext = Ext->SuperByteEnd;
++      } else {
++        Contiguous = FALSE;
++      }
++
++      LogicalCur += ByteLen;
++    }
++
++    mCachedSuperState.ExtentCount = NextExtCursor;
++    Part->SizeBytes = LogicalCur;
++    Part->IsContiguousLinear = (Part->NumExtents > 0U) && HasLinear && Contiguous;
++
++    if (Part->GroupIndex < mCachedSuperState.GroupCount) {
++      mCachedSuperState.Groups[Part->GroupIndex].UsedSize += Part->SizeBytes;
++    }
++  }
++
++  FreePool (MetaBuf);
++  MetaBuf = NULL;
++
++  EvaluateSuperHealth (BlkIo, &mCachedSuperState);
++
++  *OutState = &mCachedSuperState;
++  return EFI_SUCCESS;
++}
++
++VOID
++InvalidateSuperPartitionCache (
++  VOID
++  )
++{
++  mCachedSuperState.Valid = FALSE;
++}
++
++EFI_STATUS
++FindSuperLogicalPartition (
++  IN  CONST CHAR8                   *Name,
++  IN  BOOLEAN                       ForceRefresh,
++  OUT CONST SUPER_PARTITION_STATE   **OutState OPTIONAL,
++  OUT CONST SUPER_LOGICAL_PART_INFO **OutPart
++  )
++{
++  EFI_STATUS                  Status;
++  CONST SUPER_PARTITION_STATE *State = NULL;
++  UINT32                      Idx;
++  CHAR8                       SlottedName[SUPER_NAME_MAX_LEN];
++
++  if ((Name == NULL) || (Name[0] == '\0') || (OutPart == NULL)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  *OutPart = NULL;
++  if (OutState != NULL) {
++    *OutState = NULL;
++  }
++
++  Status = InspectSuperPartitionState (ForceRefresh, &State);
++  if (EFI_ERROR (Status) || (State == NULL) || !State->MetadataLoaded) {
++    return EFI_NOT_FOUND;
++  }
++
++  if (OutState != NULL) {
++    *OutState = State;
++  }
++
++  for (Idx = 0U; Idx < State->PartitionCount; Idx++) {
++    if (AsciiStrCmp (State->Partitions[Idx].Name, Name) == 0) {
++      *OutPart = &State->Partitions[Idx];
++      return EFI_SUCCESS;
++    }
++  }
++
++  if ((State->ActiveSlotSuffix[0] != '\0') &&
++      !EndsWithAscii (Name, "_a") &&
++      !EndsWithAscii (Name, "_b") &&
++      !EndsWithAscii (Name, "-cow")) {
++    AsciiSPrint (SlottedName, sizeof (SlottedName), "%a%a",
++                 Name, State->ActiveSlotSuffix);
++    for (Idx = 0U; Idx < State->PartitionCount; Idx++) {
++      if (AsciiStrCmp (State->Partitions[Idx].Name, SlottedName) == 0) {
++        *OutPart = &State->Partitions[Idx];
++        return EFI_SUCCESS;
++      }
++    }
++  }
++
++  return EFI_NOT_FOUND;
++}
++
++EFI_STATUS
++SuperMapLogicalOffset (
++  IN  CONST SUPER_PARTITION_STATE   *State,
++  IN  CONST SUPER_LOGICAL_PART_INFO *Part,
++  IN  UINT64                        LogicalOffset,
++  OUT UINT32                        *OutTargetType,
++  OUT UINT64                        *OutSuperByteOffset,
++  OUT UINT64                        *OutContiguousBytes
++  )
++{
++  UINT32 Idx;
++
++  if ((State == NULL) || (Part == NULL) ||
++      (OutTargetType == NULL) || (OutSuperByteOffset == NULL) ||
++      (OutContiguousBytes == NULL)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  if (LogicalOffset >= Part->SizeBytes) {
++    return EFI_END_OF_MEDIA;
++  }
++
++  for (Idx = 0U; Idx < Part->NumExtents; Idx++) {
++    CONST SUPER_EXTENT_INFO *Ext;
++    UINT32                  GlobalIdx = Part->FirstExtentIndex + Idx;
++
++    if (GlobalIdx >= State->ExtentCount) {
++      break;
++    }
++
++    Ext = &State->Extents[GlobalIdx];
++    if ((LogicalOffset >= Ext->LogicalOffset) &&
++        (LogicalOffset < (Ext->LogicalOffset + Ext->ByteLength))) {
++      UINT64 Delta = LogicalOffset - Ext->LogicalOffset;
++      *OutTargetType = Ext->TargetType;
++      *OutContiguousBytes = Ext->ByteLength - Delta;
++      if (Ext->TargetType == SUPER_LP_TARGET_TYPE_LINEAR) {
++        *OutSuperByteOffset = Ext->SuperByteOffset + Delta;
++      } else {
++        *OutSuperByteOffset = 0ULL;
++      }
++      return EFI_SUCCESS;
++    }
++  }
++
++  return EFI_NOT_FOUND;
++}
++
++CONST CHAR8 *
++SuperFsTypeToString (
++  IN SUPER_FS_TYPE FsType
++  )
++{
++  switch (FsType) {
++  case SuperFsErofs:
++    return "erofs";
++  case SuperFsExt4:
++    return "ext4";
++  case SuperFsF2fs:
++    return "f2fs";
++  case SuperFsSquashfs:
++    return "squashfs";
++  case SuperFsCow:
++    return "cow";
++  case SuperFsNone:
++  default:
++    return "none";
++  }
++}
++
++CONST CHAR8 *
++SuperPartHealthToString (
++  IN SUPER_PART_HEALTH Health
++  )
++{
++  switch (Health) {
++  case SuperPartHealthy:
++    return "ok";
++  case SuperPartInactiveEmpty:
++    return "inactive-empty";
++  case SuperPartEmpty:
++    return "empty";
++  case SuperPartBadMagic:
++    return "bad-magic";
++  case SuperPartOutOfBounds:
++    return "out-of-bounds";
++  case SuperPartExtentOverlap:
++    return "overlap";
++  case SuperPartVabUnmerged:
++    return "vab-unmerged";
++  case SuperPartIoError:
++  default:
++    return "io-error";
++  }
++}
++
++CONST CHAR8 *
++SuperSnapshotStatusToString (
++  IN VirtualAbMergeStatus Status
++  )
++{
++  switch (Status) {
++  case NONE_MERGE_STATUS:
++    return "none";
++  case SNAPSHOTTED:
++    return "snapshotted";
++  case MERGING:
++    return "merging";
++  case CANCELLED:
++    return "cancelled";
++  case UNKNOWN_MERGE_STATUS:
++  default:
++    return "unknown";
++  }
++}
 --- a/QcomModulePkg/Library/BootLib/TrailingBoot.c
 +++ b/QcomModulePkg/Library/BootLib/TrailingBoot.c
 @@ -0,0 +1,1851 @@
@@ -12977,16 +14625,17 @@
  #include <Library/UefiRuntimeServicesTableLib.h>
  #include <Library/UnlockMenu.h>
  #include <Library/BootLinux.h>
-@@ -119,6 +126,8 @@
+@@ -119,6 +126,9 @@
  #include "BootStats.h"
  #include "FastbootCmds.h"
  #include "FastbootMain.h"
 +#include <Library/FastbootMenu.h>
++#include <Library/SuperPartition.h>
 +#include <Library/TrailingBoot.h>
  #include "LinuxLoaderLib.h"
  #include "MetaFormat.h"
  #include "SparseFormat.h"
-@@ -126,7 +135,7 @@
+@@ -126,7 +136,7 @@
  
  STATIC struct GetVarPartitionInfo part_info[] = {
      {"system", "partition-size:", "partition-type:", "", "ext4"},
@@ -12995,7 +14644,7 @@
      {"cache", "partition-size:", "partition-type:", "", "ext4"},
  };
  
-@@ -134,10 +143,13 @@
+@@ -134,10 +144,13 @@
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
  STATIC CONST CHAR16 *CriticalPartitions[] = {
@@ -13013,7 +14662,7 @@
  
  STATIC BOOLEAN
  IsCriticalPartition (CHAR16 *PartitionName);
-@@ -149,9 +161,20 @@
+@@ -149,9 +162,20 @@
  CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
  #endif
  
@@ -13034,7 +14683,7 @@
  STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
  STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
  STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
-@@ -162,6 +185,20 @@
+@@ -162,6 +186,20 @@
  STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
@@ -13055,7 +14704,7 @@
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -229,13 +266,50 @@
+@@ -229,13 +267,50 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -13106,7 +14755,7 @@
  
  #define NAND_PAGES_PER_BLOCK 64
  
-@@ -351,8 +425,8 @@
+@@ -351,8 +426,8 @@
    if (Reason == NULL)
      Reason = "";
  
@@ -13117,7 +14766,7 @@
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
        ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
        GetFastbootDeviceData ()->gTxBuffer);
-@@ -465,8 +539,8 @@
+@@ -465,8 +540,8 @@
    GetPartitionCount (&PartitionCount);
    /*Scan through partition entries, populate the attributes*/
    for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
@@ -13128,7 +14777,7 @@
  
      if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
        Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
-@@ -514,7 +588,7 @@
+@@ -514,7 +589,7 @@
      }
    }
    FastbootPublishVar ("has-slot:boot", "yes");
@@ -13137,7 +14786,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -546,8 +620,8 @@
+@@ -546,8 +621,8 @@
    if (!InitialPopulate) {
      /*Traverse through partition entries,count matching slots with boot */
      for (i = 0; i < PartitionCount; i++) {
@@ -13148,7 +14797,7 @@
        if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
          SlotCount++;
          Suffix = PartitionNameAscii + AsciiStrLen ("boot");
-@@ -701,7 +775,11 @@
+@@ -701,7 +776,11 @@
    UINT32 *FillBuf = NULL;
    UINT32 FillVal;
    EFI_STATUS Status = EFI_SUCCESS;
@@ -13161,7 +14810,7 @@
  
    if (sparse_header == NULL ||
        chunk_header == NULL ||
-@@ -717,40 +795,54 @@
+@@ -717,40 +796,54 @@
      return EFI_INVALID_PARAMETER;
    }
  
@@ -13201,8 +14850,9 @@
 +  BatchBlocks = MIN (chunk_header->chunk_sz, MaxBatchBlocks);
 +  if (BatchBlocks == 0U) {
 +    return EFI_SUCCESS;
-+  }
-+
+   }
+ 
+-  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
 +  FillBuf = AllocateZeroPool ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz);
 +  if (!FillBuf && (BatchBlocks > 1U)) {
 +    BatchBlocks = 1U;
@@ -13211,9 +14861,8 @@
 +  if (!FillBuf) {
 +    DEBUG ((EFI_D_ERROR, "Malloc failed for: CHUNK_TYPE_FILL\n"));
 +    return EFI_OUT_OF_RESOURCES;
-   }
- 
--  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
++  }
++
 +  WordsPerBatch = ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz) / sizeof (FillVal);
 +  for (WordIdx = 0; WordIdx < WordsPerBatch; WordIdx++) {
 +    FillBuf[WordIdx] = FillVal;
@@ -13232,7 +14881,7 @@
           SparseImgData->PartitionSize) {
        DEBUG ((EFI_D_ERROR, "Chunk data size for fill type "
                              "exceeds partition size\n"));
-@@ -764,23 +856,23 @@
+@@ -764,23 +857,23 @@
      Status = WriteToDisk (SparseImgData->BlockIo,
                            SparseImgData->Handle,
                            (VOID *)FillBuf,
@@ -13264,7 +14913,7 @@
  }
  
  STATIC EFI_STATUS
-@@ -1037,7 +1129,7 @@
+@@ -1037,7 +1130,7 @@
    INT32 Index;
    CHAR16 PartName[MAX_GPT_NAME_SIZE];
    CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -13273,7 +14922,7 @@
  
    StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
              (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
-@@ -1096,7 +1188,7 @@
+@@ -1096,7 +1189,7 @@
      return Status;
    }
  
@@ -13282,7 +14931,7 @@
    Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1251,7 +1343,7 @@
+@@ -1251,7 +1344,7 @@
      return Status;
    }
  
@@ -13291,7 +14940,7 @@
    Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1360,7 +1452,7 @@
+@@ -1360,7 +1453,7 @@
        DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
        return EFI_INVALID_PARAMETER;
      }
@@ -13300,7 +14949,7 @@
  
      if (!IsUnlockCritical () &&
          IsCriticalPartition (PartitionNameFromMeta)) {
-@@ -1411,10 +1503,16 @@
+@@ -1411,10 +1504,16 @@
      return Status;
    }
  
@@ -13320,7 +14969,7 @@
  }
  
  INT32 __attribute__ ( (no_sanitize ("safe-stack")))
-@@ -1475,10 +1573,7 @@
+@@ -1475,10 +1574,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -13332,7 +14981,7 @@
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1509,17 +1604,9 @@
+@@ -1509,17 +1605,9 @@
      return;
    }
  
@@ -13352,7 +15001,7 @@
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1528,9 +1615,8 @@
+@@ -1528,9 +1616,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -13364,7 +15013,7 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1540,6 +1626,7 @@
+@@ -1540,6 +1627,7 @@
  {
  }
  
@@ -13372,7 +15021,7 @@
  STATIC VOID
  UsbTimerHandler (IN EFI_EVENT Event, IN VOID *Context)
  {
-@@ -1565,6 +1652,7 @@
+@@ -1565,6 +1653,7 @@
  
    return Status;
  }
@@ -13380,7 +15029,7 @@
  
  STATIC VOID StopUsbTimer (VOID)
  {
-@@ -1779,29 +1867,212 @@
+@@ -1779,29 +1868,212 @@
  }
  
  
@@ -13599,12 +15248,13 @@
  
    ExchangeFlashAndUsbDataBuf ();
    if (mFlashDataBuffer == NULL) {
-@@ -1814,20 +2085,11 @@
+@@ -1814,20 +2086,11 @@
      FastbootFail ("Invalid partition name");
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
--
++  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
+ 
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
 -      (TargetBuildVariantUser ()))) {
@@ -13612,8 +15262,7 @@
 -      FastbootFail ("Flashing is not allowed in Lock State");
 -      return;
 -    }
-+  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
+-
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Flashing is not allowed for Critical Partitions\n");
 -      return;
@@ -13624,7 +15273,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -1860,6 +2122,10 @@
+@@ -1860,6 +2123,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -13635,7 +15284,7 @@
      DEBUG ((EFI_D_INFO, "flashing avb_custom_key\n"));
      Status = StoreUserKey (data, sz);
      if (Status != EFI_SUCCESS) {
-@@ -1870,6 +2136,225 @@
+@@ -1870,6 +2137,225 @@
      return;
    }
  
@@ -13861,7 +15510,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1919,8 +2404,35 @@
+@@ -1919,13 +2405,44 @@
                          mFlashDataBuffer, mFlashNumDataBytes);
      }
      else {
@@ -13888,6 +15537,8 @@
 +      if (Status == EFI_SUCCESS) {
 +        Status = ReenumeratePartTable ();
 +        if (Status == EFI_SUCCESS) {
++          InvalidateSuperPartitionCache ();
++          RefreshFastbootSuperInfo ();
 +          FastbootOkay ("");
 +          goto out;
 +        }
@@ -13898,7 +15549,14 @@
      }
      /* Signal the Block IO to update and reenumerate the parition table */
      if (Status == EFI_SUCCESS)  {
-@@ -1934,126 +2446,51 @@
+       Status = ReenumeratePartTable ();
+       if (Status == EFI_SUCCESS) {
++        InvalidateSuperPartitionCache ();
++        RefreshFastbootSuperInfo ();
+         FastbootOkay ("");
+         goto out;
+       }
+@@ -1934,125 +2451,57 @@
      goto out;
    }
  
@@ -13997,6 +15655,17 @@
 -      StopUsbTimer ();
 +    if (StrnCmp (PartitionName, L"vbmeta", 6) == 0) {
 +      RefreshTrailingBootVars ();
++    }
++    FastbootOkay ("");
++  } else if (!StrCmp (PartitionName, L"misc")) {
++    Status = FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
++                                   FALSE, FALSE);
++    if (!EFI_ERROR (Status)) {
++      ReloadPostAblMiscCfg ();
++      RefreshPostAblMiscVars ();
++      FastbootInfo ("misc flashed; Post-ABL persistent config reloaded");
++      WaitForTransferComplete ();
++      FastbootOkay ("");
      }
 -  } else if (!AsciiStrnCmp (UbiHeader->HdrMagic, UBI_HEADER_MAGIC, 4)) {
 -    FlashResult = HandleUbiImgFlash (PartitionName,
@@ -14008,7 +15677,7 @@
 -    FlashResult = HandleMetaImgFlash (PartitionName,
 -                                      ARRAY_SIZE (PartitionName),
 -                                      mFlashDataBuffer, mFlashNumDataBytes);
--  } else {
+   } else {
 -
 -    FlashResult = HandleRawImgFlash (PartitionName,
 -                                     ARRAY_SIZE (PartitionName),
@@ -14032,7 +15701,17 @@
 -      } else {
 -        AsciiSPrint (FlashResultStr, MAX_RSP_SIZE, "%a : %r",
 -                     "Error flashing partition", FlashResult);
--      }
++    Status = FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
++                                   TRUE, TRUE);
++    if (!EFI_ERROR (Status)) {
++      if (StrnCmp (PartitionName, L"vbmeta", 6) == 0) {
++        RefreshTrailingBootVars ();
++      } else if (StrCmp (PartitionName, L"super") == 0) {
++        InvalidateSuperPartitionCache ();
++        if (IsFlashComplete) {
++          RefreshFastbootSuperInfo ();
++        }
+       }
 -
 -      DEBUG ((EFI_D_ERROR, "%a\n", FlashResultStr));
 -      FastbootFail (FlashResultStr);
@@ -14042,27 +15721,11 @@
 -      goto out;
 -    } else {
 -      DEBUG ((EFI_D_INFO, "flash image status:  %r\n", FlashResult));
-+    FastbootOkay ("");
-+  } else if (!StrCmp (PartitionName, L"misc")) {
-+    Status = FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
-+                                   FALSE, FALSE);
-+    if (!EFI_ERROR (Status)) {
-+      ReloadPostAblMiscCfg ();
-+      RefreshPostAblMiscVars ();
-+      FastbootInfo ("misc flashed; Post-ABL persistent config reloaded");
-+      WaitForTransferComplete ();
-       FastbootOkay ("");
+-      FastbootOkay ("");
      }
-+  } else {
-+    Status = FlashPartitionTarget (PartitionName, ARRAY_SIZE (PartitionName),
-+                                   TRUE, TRUE);
-+    if (!EFI_ERROR (Status) && (StrnCmp (PartitionName, L"vbmeta", 6) == 0)) {
-+      RefreshTrailingBootVars ();
-+    }
    }
  
- out:
-@@ -2089,21 +2526,12 @@
+@@ -2089,21 +2538,12 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -14088,7 +15751,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -2136,6 +2564,10 @@
+@@ -2136,6 +2576,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -14099,7 +15762,7 @@
      DEBUG ((EFI_D_INFO, "erasing avb_custom_key\n"));
      Status = EraseUserKey ();
      if (Status != EFI_SUCCESS) {
-@@ -2146,6 +2578,107 @@
+@@ -2146,6 +2590,107 @@
      return;
    }
  
@@ -14207,7 +15870,7 @@
    /* In A/B to have backward compatibility user can still give fastboot flash
     * boot/system/modem etc
     * based on current slot Suffix try to look for "partition"_a/b if not found
-@@ -2168,6 +2701,15 @@
+@@ -2168,6 +2713,18 @@
      if (MultiSlotBoot && HasSlot &&
          !(StrnCmp (PartitionName, L"boot", StrLen (L"boot"))))
        FastbootUpdateAttr (SlotSuffix);
@@ -14219,11 +15882,14 @@
 +    } else if ((StrnCmp (PartitionName, L"vbmeta", 6) == 0) ||
 +               (StrnCmp (PartitionName, L"boot", 4) == 0)) {
 +      RefreshTrailingBootVars ();
++    } else if (StrCmp (PartitionName, L"super") == 0) {
++      InvalidateSuperPartitionCache ();
++      RefreshFastbootSuperInfo ();
 +    }
      FastbootOkay ("");
    }
  }
-@@ -2193,11 +2735,6 @@
+@@ -2193,11 +2750,6 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -14235,7 +15901,7 @@
    if (!MultiSlotBoot) {
      FastbootFail ("This Command not supported");
      return;
-@@ -2224,12 +2761,12 @@
+@@ -2224,12 +2776,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -14250,7 +15916,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2796,7 @@
+@@ -2259,7 +2811,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -14259,15 +15925,17 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2279,6 +2816,7 @@
+@@ -2279,6 +2831,9 @@
    } while (!SlotVarUpdateComplete);
  
    UpdatePartitionAttributes (PARTITION_ALL);
 +  RefreshTrailingBootVars ();
++  InvalidateSuperPartitionCache ();
++  RefreshFastbootSuperInfo ();
    FastbootOkay ("");
  }
  #endif
-@@ -2335,7 +2873,7 @@
+@@ -2335,7 +2890,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -14276,7 +15944,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2892,10 @@
+@@ -2354,10 +2909,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -14290,7 +15958,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2910,7 @@
+@@ -2372,7 +2927,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -14299,7 +15967,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2938,257 @@
+@@ -2400,10 +2955,261 @@
    Finished = TRUE;
  }
  
@@ -14544,6 +16212,10 @@
 +}
 +
 +STATIC VOID
++SendFastbootInfoLine (
++  IN CONST CHAR8 *Line
++  );
++STATIC VOID
 +CmdOemBootAndroid (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
 +STATIC VOID
 +CmdOemBootRecovery (CONST CHAR8 *Arg, VOID *Data, UINT32 Size);
@@ -14558,7 +16230,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +3198,22 @@
+@@ -2413,17 +3219,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -14584,7 +16256,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3391,11 @@
+@@ -2601,6 +3412,11 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -14596,7 +16268,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,11 +3554,6 @@
+@@ -2759,11 +3575,6 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -14608,7 +16280,16 @@
        Status = SetSnapshotMergeStatus (CANCELLED);
        if (Status != EFI_SUCCESS) {
          FastbootFail ("Failed to update snapshot state to cancel");
-@@ -2785,31 +3575,38 @@
+@@ -2774,6 +3585,8 @@
+       AsciiSPrint (SnapshotMergeState,
+                     AsciiStrLen (VabSnapshotMergeStatus[NONE_MERGE_STATUS]) + 1,
+                     "%a", VabSnapshotMergeStatus[NONE_MERGE_STATUS]);
++      InvalidateSuperPartitionCache ();
++      RefreshFastbootSuperInfo ();
+       FastbootOkay ("");
+       return;
+     }
+@@ -2785,31 +3598,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -14667,7 +16348,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3623,71 @@
+@@ -2826,37 +3646,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -14747,7 +16428,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3703,10 @@
+@@ -2872,8 +3726,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -14759,7 +16440,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3715,16 @@
+@@ -2882,8 +3738,16 @@
      return;
    }
  
@@ -14777,7 +16458,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3732,119 @@
+@@ -2891,26 +3755,131 @@
          return;
        }
  
@@ -14869,6 +16550,18 @@
 +        return;
 +      }
 +    }
++    if (PartToken[0] != '\0') {
++      CONST SUPER_LOGICAL_PART_INFO *LogicalPart = NULL;
++      WaitForFlashFinished ();
++      if (!EFI_ERROR (FindSuperLogicalPartition (PartToken, FALSE, NULL,
++                                                 &LogicalPart)) &&
++          (LogicalPart != NULL)) {
++        AsciiSPrint (DynSizeResp, sizeof (DynSizeResp), "0x%llx",
++                     LogicalPart->SizeBytes);
++        FastbootOkay (DynSizeResp);
++        return;
++      }
++    }
 +  }
 +
 +  if (!AsciiStrnCmp (LookupArg, "rollback-index:",
@@ -14904,7 +16597,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,11 +3876,6 @@
+@@ -2942,11 +3911,6 @@
        return;
      }
    }
@@ -14916,7 +16609,7 @@
    if (Size < sizeof (boot_img_hdr)) {
      FastbootFail ("Invalid Boot image Header");
      return;
-@@ -2958,6 +3887,10 @@
+@@ -2958,6 +3922,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -14927,7 +16620,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3932,821 @@
+@@ -2999,20 +3967,1081 @@
      goto out;
    }
  
@@ -15028,6 +16721,9 @@
 +  UINT32 BlockSize;
 +  UINT8 *TxBuf;
 +  BOOLEAN Disconnected = FALSE;
++  BOOLEAN IsSuperLogical = FALSE;
++  CONST SUPER_PARTITION_STATE *SuperState = NULL;
++  CONST SUPER_LOGICAL_PART_INFO *LogicalPart = NULL;
 +
 +  if ((Arg == NULL) || (Arg[0] == '\0')) {
 +    FastbootFail ("Invalid fetch arguments");
@@ -15062,38 +16758,64 @@
 +    return;
 +  }
 +
-+  if (AsciiStrLen (PartStr) >= ARRAY_SIZE (PartitionName)) {
-+    FastbootFail ("Invalid partition name");
-+    return;
-+  }
++  WaitForFlashFinished ();
 +
-+  AsciiStrToUnicodeStrS (PartStr, PartitionName, ARRAY_SIZE (PartitionName));
++  if (AsciiStrLen (PartStr) < ARRAY_SIZE (PartitionName)) {
++    AsciiStrToUnicodeStrS (PartStr, PartitionName, ARRAY_SIZE (PartitionName));
 +
-+  if (StrCmp (PartitionName, L"raw_boot") == 0) {
-+    if (EFI_ERROR (ResolveBootPartitionForSlot (NULL, PartitionName,
-+                                                ARRAY_SIZE (PartitionName)))) {
-+      FastbootFail ("Partition not found");
-+      return;
++    if (StrCmp (PartitionName, L"raw_boot") == 0) {
++      if (EFI_ERROR (ResolveBootPartitionForSlot (NULL, PartitionName,
++                                                  ARRAY_SIZE (PartitionName)))) {
++        FastbootFail ("Partition not found");
++        return;
++      }
++    } else if (StrCmp (PartitionName, L"raw_boot_a") == 0) {
++      StrCpyS (PartitionName, ARRAY_SIZE (PartitionName), L"boot_a");
++    } else if (StrCmp (PartitionName, L"raw_boot_b") == 0) {
++      StrCpyS (PartitionName, ARRAY_SIZE (PartitionName), L"boot_b");
 +    }
-+  } else if (StrCmp (PartitionName, L"raw_boot_a") == 0) {
-+    StrCpyS (PartitionName, ARRAY_SIZE (PartitionName), L"boot_a");
-+  } else if (StrCmp (PartitionName, L"raw_boot_b") == 0) {
-+    StrCpyS (PartitionName, ARRAY_SIZE (PartitionName), L"boot_b");
-+  }
 +
-+  Status = PartitionGetInfo (PartitionName, &BlockIo, &Handle);
-+  if (EFI_ERROR (Status) && PartitionHasMultiSlot ((CONST CHAR16 *)L"boot")) {
-+    GetPartitionHasSlot (PartitionName, ARRAY_SIZE (PartitionName), SlotSuffix,
-+                         MAX_SLOT_SUFFIX_SZ);
 +    Status = PartitionGetInfo (PartitionName, &BlockIo, &Handle);
++    if (EFI_ERROR (Status) && PartitionHasMultiSlot ((CONST CHAR16 *)L"boot")) {
++      GetPartitionHasSlot (PartitionName, ARRAY_SIZE (PartitionName), SlotSuffix,
++                           MAX_SLOT_SUFFIX_SZ);
++      Status = PartitionGetInfo (PartitionName, &BlockIo, &Handle);
++    }
++  } else {
++    Status = EFI_INVALID_PARAMETER;
 +  }
 +
 +  if (EFI_ERROR (Status) || (BlockIo == NULL) || (BlockIo->Media == NULL)) {
-+    FastbootFail ("Partition not found");
-+    return;
++    Status = FindSuperLogicalPartition (PartStr, FALSE, &SuperState, &LogicalPart);
++    if (EFI_ERROR (Status) || (SuperState == NULL) || (LogicalPart == NULL)) {
++      FastbootFail ("Partition not found");
++      return;
++    }
++
++    if (LogicalPart->SizeBytes == 0ULL) {
++      SendFastbootInfoLine ("WARNING: logical partition has 0 extents (empty)");
++      FastbootFail ("Logical partition is empty");
++      return;
++    }
++
++    if (LogicalPart->Health == SuperPartOutOfBounds) {
++      SendFastbootInfoLine ("WARNING: logical partition extent out of super bounds");
++      FastbootFail ("Logical partition extent out of bounds");
++      return;
++    }
++
++    Status = PartitionGetInfo (L"super", &BlockIo, &Handle);
++    if (EFI_ERROR (Status) || (BlockIo == NULL) || (BlockIo->Media == NULL)) {
++      FastbootFail ("Super partition not found");
++      return;
++    }
++
++    IsSuperLogical = TRUE;
++    PartitionSize = LogicalPart->SizeBytes;
++  } else {
++    PartitionSize = GetPartitionSize (BlockIo);
 +  }
 +
-+  PartitionSize = GetPartitionSize (BlockIo);
 +  BlockSize = BlockIo->Media->BlockSize;
 +  if ((PartitionSize == 0) || (BlockSize == 0)) {
 +    FastbootFail ("Invalid partition geometry");
@@ -15157,6 +16879,43 @@
 +    return;
 +  }
 +
++  if (IsSuperLogical) {
++    BOOLEAN Warned = FALSE;
++    CHAR8   WarnLine[FASTBOOT_RSP_BUF_SIZE];
++
++    if (LogicalPart->Health != SuperPartHealthy) {
++      if (LogicalPart->Health == SuperPartBadMagic) {
++        AsciiSPrint (WarnLine, sizeof (WarnLine),
++                     "WARNING: logical %a unhealthy (%a, fs=%a, m0=0x%x, m400=0x%x)",
++                     LogicalPart->Name,
++                     SuperPartHealthToString (LogicalPart->Health),
++                     SuperFsTypeToString (LogicalPart->FsType),
++                     LogicalPart->RawMagicAt0,
++                     LogicalPart->RawMagicAt400);
++      } else {
++        AsciiSPrint (WarnLine, sizeof (WarnLine),
++                     "WARNING: logical %a unhealthy (%a, fs=%a)",
++                     LogicalPart->Name,
++                     SuperPartHealthToString (LogicalPart->Health),
++                     SuperFsTypeToString (LogicalPart->FsType));
++      }
++      SendFastbootInfoLine (WarnLine);
++      Warned = TRUE;
++    }
++
++    if (!SuperState->Healthy) {
++      AsciiSPrint (WarnLine, sizeof (WarnLine),
++                   "WARNING: super state unhealthy (%a)",
++                   SuperState->SummaryReason);
++      SendFastbootInfoLine (WarnLine);
++      Warned = TRUE;
++    }
++
++    if (Warned) {
++      RefreshFastbootSuperInfo ();
++    }
++  }
++
 +  AsciiSPrint ((CHAR8 *)TxBuf, FASTBOOT_RSP_BUF_SIZE, "DATA%08x",
 +               (UINT32)FetchSize);
 +  Status = UsbProto->Send (ENDPOINT_OUT, 12, TxBuf);
@@ -15178,22 +16937,64 @@
 +  CurOffset = Offset;
 +  while (Remaining > 0) {
 +    UINT64 ChunkLen = (Remaining > MaxChunk) ? MaxChunk : Remaining;
-+    EFI_LBA StartLba = CurOffset / BlockSize;
-+    UINTN IntraOff = (UINTN)(CurOffset % BlockSize);
-+    UINTN ReadBytes = ALIGN_VALUE (IntraOff + (UINTN)ChunkLen, BlockSize);
 +
-+    Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId, StartLba,
-+                                  ReadBytes, TxBuf);
-+    if (EFI_ERROR (Status)) {
-+      DEBUG ((EFI_D_ERROR,
-+              "CmdFetch: ReadBlocks failed at offset 0x%lx len 0x%x: %r\n",
-+              CurOffset, (UINT32)ReadBytes, Status));
-+      FastbootFail ("Failed to read partition");
-+      return;
-+    }
++    if (IsSuperLogical) {
++      UINT32 TargetType = 0U;
++      UINT64 SuperPhysOff = 0ULL;
++      UINT64 ExtentAvail = 0ULL;
 +
-+    if (IntraOff != 0) {
-+      gBS->CopyMem (TxBuf, TxBuf + IntraOff, (UINTN)ChunkLen);
++      Status = SuperMapLogicalOffset (SuperState, LogicalPart, CurOffset,
++                                      &TargetType, &SuperPhysOff, &ExtentAvail);
++      if (EFI_ERROR (Status) || (ExtentAvail == 0ULL)) {
++        FastbootFail ("Failed to map logical extent");
++        return;
++      }
++
++      if (ChunkLen > ExtentAvail) {
++        ChunkLen = ExtentAvail;
++      }
++
++      if (TargetType == SUPER_LP_TARGET_TYPE_ZERO) {
++        ZeroMem (TxBuf, (UINTN)ChunkLen);
++      } else if (TargetType == SUPER_LP_TARGET_TYPE_LINEAR) {
++        EFI_LBA StartLba = SuperPhysOff / BlockSize;
++        UINTN   IntraOff = (UINTN)(SuperPhysOff % BlockSize);
++        UINTN   ReadBytes = ALIGN_VALUE (IntraOff + (UINTN)ChunkLen, BlockSize);
++
++        Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId, StartLba,
++                                      ReadBytes, TxBuf);
++        if (EFI_ERROR (Status)) {
++          DEBUG ((EFI_D_ERROR,
++                  "CmdFetch: logical ReadBlocks failed at super 0x%lx len 0x%x: %r\n",
++                  SuperPhysOff, (UINT32)ReadBytes, Status));
++          FastbootFail ("Failed to read super partition");
++          return;
++        }
++        if (IntraOff != 0) {
++          gBS->CopyMem (TxBuf, TxBuf + IntraOff, (UINTN)ChunkLen);
++        }
++      } else {
++        FastbootFail ("Unsupported logical extent target type");
++        return;
++      }
++    } else {
++      EFI_LBA StartLba = CurOffset / BlockSize;
++      UINTN   IntraOff = (UINTN)(CurOffset % BlockSize);
++      UINTN   ReadBytes = ALIGN_VALUE (IntraOff + (UINTN)ChunkLen, BlockSize);
++
++      Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId, StartLba,
++                                    ReadBytes, TxBuf);
++      if (EFI_ERROR (Status)) {
++        DEBUG ((EFI_D_ERROR,
++                "CmdFetch: ReadBlocks failed at offset 0x%lx len 0x%x: %r\n",
++                CurOffset, (UINT32)ReadBytes, Status));
++        FastbootFail ("Failed to read partition");
++        return;
++      }
++
++      if (IntraOff != 0) {
++        gBS->CopyMem (TxBuf, TxBuf + IntraOff, (UINTN)ChunkLen);
++      }
 +    }
 +
 +    Status = UsbProto->Send (ENDPOINT_OUT, (UINTN)ChunkLen, TxBuf);
@@ -15747,10 +17548,162 @@
 +  FastbootOkay ("");
 +}
 +
++STATIC VOID
++CmdOemSuperPartitionState (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
++{
++  CHAR8                       ArgBuf[32];
++  CONST CHAR8                 *Ptr;
++  BOOLEAN                     ShowAll = FALSE;
++  EFI_STATUS                  Status;
++  CONST SUPER_PARTITION_STATE *State = NULL;
++  CHAR8                       Line[FASTBOOT_RSP_BUF_SIZE];
++  UINT32                      Idx;
++  UINT32                      ExtIdx;
++
++  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
++    FastbootFail ("Unknown command");
++    return;
++  }
++
++  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
++  if (*Ptr == '\0') {
++    ShowAll = FALSE;
++  } else if (AsciiStriCmp (Ptr, "all") == 0) {
++    ShowAll = TRUE;
++  } else {
++    FastbootFail ("Usage: fastboot oem super-partition-state [all]");
++    return;
++  }
++
++  WaitForFlashFinished ();
++  Status = InspectSuperPartitionState (TRUE, &State);
++  RefreshFastbootSuperInfo ();
++  if (EFI_ERROR (Status) || (State == NULL)) {
++    FastbootFail ("Failed to inspect super partition");
++    return;
++  }
++
++  if (!State->SuperFound) {
++    SendFastbootInfoLine ("super_gpt: not-found");
++    SendFastbootInfoLine ("health: UNHEALTHY");
++    FastbootFail ("Super partition unhealthy");
++    return;
++  }
++
++  AsciiSPrint (Line, sizeof (Line), "super_gpt: found sz=0x%llx blk=%u",
++               State->SuperSizeBytes, State->SuperBlockSize);
++  SendFastbootInfoLine (Line);
++
++  AsciiSPrint (Line, sizeof (Line), "slot: %a meta_slot=%u vab=%a",
++               (State->ActiveSlotSuffix[0] != '\0')
++                   ? State->ActiveSlotSuffix
++                   : "non-AB",
++               State->MetadataSlotIndex,
++               SuperSnapshotStatusToString (State->SnapshotMergeStatus));
++  SendFastbootInfoLine (Line);
++
++  AsciiSPrint (Line, sizeof (Line), "geo: pri=%a bak=%a max=%u slots=%u blk=%u",
++               State->GeometryPrimaryOk ? "ok" : "bad",
++               State->GeometryBackupOk ? "ok" : "bad",
++               State->MetadataMaxSize,
++               State->MetadataSlotCount,
++               State->LogicalBlockSize);
++  SendFastbootInfoLine (Line);
++
++  if (!State->MetadataLoaded) {
++    SendFastbootInfoLine ("meta: invalid (primary and backup unreadable)");
++    SendFastbootInfoLine ("health: UNHEALTHY");
++    AsciiSPrint (Line, sizeof (Line), "reason: %a", State->SummaryReason);
++    SendFastbootInfoLine (Line);
++    FastbootFail ("Super partition unhealthy");
++    return;
++  }
++
++  AsciiSPrint (Line, sizeof (Line), "meta: pri=%a bak=%a v%u.%u fl=0x%x sec0=%llu",
++               State->MetadataPrimaryOk ? "ok" : "bad",
++               State->MetadataBackupOk ? "ok" : "bad",
++               State->MajorVersion,
++               State->MinorVersion,
++               State->HeaderFlags,
++               State->FirstLogicalSector);
++  SendFastbootInfoLine (Line);
++
++  for (Idx = 0U; Idx < State->GroupCount; Idx++) {
++    CONST SUPER_GROUP_INFO *Grp = &State->Groups[Idx];
++    AsciiSPrint (Line, sizeof (Line), "grp[%u] %a: 0x%llx/0x%llx",
++                 Idx, Grp->Name, Grp->UsedSize, Grp->MaximumSize);
++    SendFastbootInfoLine (Line);
++  }
++
++  for (Idx = 0U; Idx < State->PartitionCount; Idx++) {
++    CONST SUPER_LOGICAL_PART_INFO *Part = &State->Partitions[Idx];
++    AsciiSPrint (Line, sizeof (Line), "p[%u]: %a sz=0x%llx fs=%a st=%a",
++                 Idx,
++                 Part->Name,
++                 Part->SizeBytes,
++                 SuperFsTypeToString (Part->FsType),
++                 SuperPartHealthToString (Part->Health));
++    SendFastbootInfoLine (Line);
++
++    if (Part->IsContiguousLinear && !ShowAll) {
++      AsciiSPrint (Line, sizeof (Line), "  super: 0x%llx..0x%llx ext=%u avb=%u",
++                   Part->FirstLinearStart,
++                   Part->LastLinearEnd,
++                   Part->NumExtents,
++                   Part->HasAvbFooter ? 1U : 0U);
++      SendFastbootInfoLine (Line);
++    } else if (Part->NumExtents > 0U) {
++      for (ExtIdx = 0U; ExtIdx < Part->NumExtents; ExtIdx++) {
++        UINT32                  GlobalIdx = Part->FirstExtentIndex + ExtIdx;
++        CONST SUPER_EXTENT_INFO *Ext;
++        if (GlobalIdx >= State->ExtentCount) {
++          break;
++        }
++        Ext = &State->Extents[GlobalIdx];
++        if (Ext->TargetType == SUPER_LP_TARGET_TYPE_LINEAR) {
++          AsciiSPrint (Line, sizeof (Line),
++                       "  ext[%u]: lin log=0x%llx 0x%llx..0x%llx",
++                       ExtIdx,
++                       Ext->LogicalOffset,
++                       Ext->SuperByteOffset,
++                       Ext->SuperByteEnd);
++        } else {
++          AsciiSPrint (Line, sizeof (Line),
++                       "  ext[%u]: zero log=0x%llx len=0x%llx",
++                       ExtIdx,
++                       Ext->LogicalOffset,
++                       Ext->ByteLength);
++        }
++        SendFastbootInfoLine (Line);
++      }
++    }
++  }
++
++  if (State->MissingRequiredCount == 0U) {
++    SendFastbootInfoLine ("required_active: 7/7 present");
++  } else {
++    for (Idx = 0U; Idx < State->MissingRequiredCount; Idx++) {
++      AsciiSPrint (Line, sizeof (Line), "missing_required[%u]: %a",
++                   Idx, State->MissingRequired[Idx]);
++      SendFastbootInfoLine (Line);
++    }
++  }
++
++  if (State->Healthy) {
++    SendFastbootInfoLine ("health: HEALTHY");
++    FastbootOkay ("super partition healthy");
++  } else {
++    SendFastbootInfoLine ("health: UNHEALTHY");
++    AsciiSPrint (Line, sizeof (Line), "reason: %a", State->SummaryReason);
++    SendFastbootInfoLine (Line);
++    FastbootFail ("Super partition unhealthy");
++  }
++}
++
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4758,186 @@
+@@ -3024,6 +5053,186 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -15937,7 +17890,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +5372,11 @@
+@@ -3458,6 +5667,11 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -15949,7 +17902,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5447,10 @@
+@@ -3528,6 +5742,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -15960,7 +17913,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5665,7 @@
+@@ -3742,7 +5960,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -15969,7 +17922,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +5718,7 @@
+@@ -3795,7 +6013,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -15978,7 +17931,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +5749,25 @@
+@@ -3826,15 +6044,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -16009,7 +17962,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5782,12 @@
+@@ -3849,10 +6077,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -16025,7 +17978,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3986,6 +5921,18 @@
+@@ -3986,6 +6216,19 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -16041,10 +17994,11 @@
 +      {"oem toggle-region", CmdOemToggleRegion},
 +      {"oem oemowninfo-get", CmdOemOwnInfoGet},
 +      {"oem verify-oem-rot", CmdOemVerifyOemRot},
++      {"oem super-partition-state", CmdOemSuperPartitionState},
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +5941,7 @@
+@@ -3994,6 +6237,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -16052,7 +18006,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +5956,97 @@
+@@ -4008,14 +6252,97 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -16153,7 +18107,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6081,8 @@
+@@ -4050,6 +6377,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -16162,7 +18116,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4126,3 +6159,9 @@
+@@ -4126,3 +6455,9 @@
  {
    return mState;
  }
