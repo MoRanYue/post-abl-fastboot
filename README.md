@@ -27,7 +27,7 @@
   - Android
   > [!tip]
   > 还支持按住音量减强制进入 PABL-FB、或者菜单项或命令行进入指定目标。参阅 [重启矩阵](/docs/reboot-matrix.md) 了解完整信息。
-- 在菜单内直接展示设备序列号、区域锁信息及动态刷新的电池电压与关键电量阈值状态
+- 在菜单内直接展示设备序列号、尾随内核状态及动态刷新的电池电压与关键电量阈值状态
 - 增强体验的 USB Fastboot 与设备信息：
   - 可查阅联想设备 GSN / PSN 序列号、构建版本号、主板类型等专有设备信息
   - 低电压禁止刷机并提供醒目警告
@@ -38,6 +38,7 @@
 - 分区导出与排障命令：支持通过 `fastboot fetch` 导出设备上的物理分区
 - NO_AVB 支持：在 NO_AVB 设备上支持下列高级用法（可能会很危险！）：
   - 使用 `fastboot boot` 或刷入 `kernel_boot` 分区以引导一个 ACK 内核
+  - 使用 `fastboot oem rpmb-info` 查询 RPMB 状态、AVB 回滚索引与设备地区码
   - 使用 `fastboot oem clearindex` 清零回滚计数器
   - 使用 `fastboot oem toggle-region` 命令切换设备地区（未测试，评估风险后再使用！）
 - 防意外切槽：启动时自动维护当前 A/B 槽位健康状态，防止多次重启后被动切槽

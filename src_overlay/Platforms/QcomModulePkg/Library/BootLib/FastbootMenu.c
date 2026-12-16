@@ -92,7 +92,7 @@
 #define FASTBOOT_CURRENT_SLOT_INDEX 9
 #define FASTBOOT_PRIMARY_BOOT_INDEX 10
 #define FASTBOOT_TRAILING_BOOT_INDEX 11
-#define FASTBOOT_BATTERY_INFO_INDEX 14
+#define FASTBOOT_BATTERY_INFO_INDEX 12
 #define FASTBOOT_BATTERY_REFRESH_INTERVAL_MS 30000ULL
 
 STATIC OPTION_MENU_INFO gMenuInfo;
@@ -282,20 +282,6 @@ STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
      BGR_WHITE,
      BGR_BLACK,
      ALIGN_LEFT,
-     0,
-     NOACTION},
-    {{"RPMB Region Info - "},
-     COMMON_FACTOR,
-     BGR_WHITE,
-     BGR_BLACK,
-     COMMON,
-     0,
-     NOACTION},
-    {{"Oemowninfo Region Info - "},
-     COMMON_FACTOR,
-     BGR_WHITE,
-     BGR_BLACK,
-     COMMON,
      0,
      NOACTION},
     {{"Battery Voltage - "},
@@ -613,7 +599,6 @@ STATIC EFI_STATUS
 FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
 {
   EFI_STATUS Status = EFI_SUCCESS;
-  EFI_STATUS RegionStatus = EFI_SUCCESS;
   UINT32 Location = 0;
   UINT32 OptionItem = 0;
   UINT32 Height = 0;
@@ -736,32 +721,6 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
                     TrailingBootMsg);
       mLastTrailingBootFgColor = mFastbootCommonMsgInfo[i].FgColor;
       mTrailingBootRefreshInitialized = TRUE;
-      break;
-    case 12:
-      ZeroMem (StrTemp, sizeof (StrTemp));
-      RegionStatus = ReadOemRegionString (StrTemp, sizeof (StrTemp));
-      if (RegionStatus == EFI_NOT_FOUND) {
-        DEBUG ((EFI_D_ERROR,
-                "No region lock info detected in RPMB, this is abnormal!\n"));
-        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unknown");
-      } else if (EFI_ERROR (RegionStatus)) {
-        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unavailable");
-      }
-      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "RPMB Region Info - %a", StrTemp);
-      break;
-    case 13:
-      ZeroMem (StrTemp, sizeof (StrTemp));
-      RegionStatus = BoardReadLenovoCountryCode (StrTemp, sizeof (StrTemp));
-      if (RegionStatus == EFI_NOT_FOUND) {
-        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unknown");
-      } else if (EFI_ERROR (RegionStatus) || (StrTemp[0] == '\0')) {
-        AsciiStrCpyS (StrTemp, sizeof (StrTemp), "unavailable");
-      }
-      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-                   sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Oemowninfo Region Info - %a", StrTemp);
       break;
     case FASTBOOT_BATTERY_INFO_INDEX:
       FormatFastbootBatteryInfo (BatteryMsg, sizeof (BatteryMsg),

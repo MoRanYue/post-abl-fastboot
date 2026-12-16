@@ -175,8 +175,6 @@ STATIC CHAR8 StrHwBoardId[MAX_RSP_SIZE];
 STATIC CHAR8 StrModelName[LENOVO_OEMOWNINFO_MODELNAME_LEN + 1];
 STATIC CHAR8 StrRpmbRegion[MAX_RSP_SIZE];
 STATIC CHAR8 StrOemOwnInfoRegion[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
-STATIC CHAR8 RollbackIndexVar[MAX_VB_PARTITIONS][24];
-STATIC CHAR8 RollbackIndexVal[MAX_VB_PARTITIONS][MAX_RSP_SIZE];
 STATIC CHAR8 FullProduct[MAX_RSP_SIZE];
 STATIC CHAR8 StrVariant[MAX_RSP_SIZE];
 STATIC CHAR8 StrBatteryVoltage[MAX_RSP_SIZE];
@@ -3817,6 +3815,36 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     }
   }
 
+  if (!AsciiStrnCmp (LookupArg, "rollback-index:",
+                     AsciiStrLen ("rollback-index:"))) {
+    CONST CHAR8 *IdxStr = LookupArg + AsciiStrLen ("rollback-index:");
+    UINT32 RbIdx = 0;
+    BOOLEAN ValidIdx = (IdxStr[0] != '\0');
+    while (*IdxStr != '\0') {
+      if ((*IdxStr < '0') || (*IdxStr > '9')) {
+        ValidIdx = FALSE;
+        break;
+      }
+      RbIdx = (RbIdx * 10U) + (UINT32)(*IdxStr - '0');
+      if (RbIdx >= MAX_VB_PARTITIONS) {
+        ValidIdx = FALSE;
+        break;
+      }
+      IdxStr++;
+    }
+    if (ValidIdx) {
+      UINT64 RollbackVal = 0;
+      if ((GetDeviceInfoSource () == DEVICE_INFO_SOURCE_RPMB) &&
+          !EFI_ERROR (ReadRollbackIndex (RbIdx, &RollbackVal))) {
+        AsciiSPrint (DynSizeResp, sizeof (DynSizeResp), "%lu", RollbackVal);
+        FastbootOkay (DynSizeResp);
+      } else {
+        FastbootOkay ("unavailable");
+      }
+      return;
+    }
+  }
+
   FastbootFail ("GetVar Variable Not found");
 }
 
@@ -4269,21 +4297,7 @@ CmdOemAllowRpmbOperations (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 STATIC VOID
 RefreshPublishedRpmbVars (VOID)
 {
-  UINT64 RollbackVal;
-  UINT32 Idx;
-
   ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
-
-  for (Idx = 0; Idx < MAX_VB_PARTITIONS; Idx++) {
-    if ((GetDeviceInfoSource () == DEVICE_INFO_SOURCE_RPMB) &&
-        !EFI_ERROR (ReadRollbackIndex (Idx, &RollbackVal))) {
-      AsciiSPrint (RollbackIndexVal[Idx], sizeof (RollbackIndexVal[Idx]), "%lu",
-                   RollbackVal);
-    } else {
-      AsciiStrCpyS (RollbackIndexVal[Idx], sizeof (RollbackIndexVal[Idx]),
-                    "unavailable");
-    }
-  }
 }
 
 /* `fastboot oem clearindex`: zero every rollback index slot in RPMB. */
@@ -4577,6 +4591,159 @@ CmdOemVerifyOemRot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 
   SendFastbootInfoLine ("result: PASS (OEM RoT active)");
   FastbootOkay ("OEM RoT PASS");
+}
+
+/* `fastboot oem rpmb-info [all]`: read-only summary of RPMB DeviceInfo,
+ * rollback indices, and region lock / oemowninfo country code.
+ */
+STATIC VOID
+CmdOemRpmbInfo (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  STATIC CONST CHAR8 * CONST CoreSlotNames[] = {
+      "vbmeta",
+      "recovery",
+      "vbmeta_system",
+      "boot",
+  };
+  CHAR8        ArgBuf[32];
+  CONST CHAR8 *Ptr;
+  BOOLEAN      ShowAll = FALSE;
+  BOOLEAN      IsRpmbSource;
+  DeviceInfo  *DevInfoPtr = NULL;
+  CHAR8        Line[FASTBOOT_RSP_BUF_SIZE];
+  CHAR8        RpmbRegion[MAX_RSP_SIZE];
+  CHAR8        CountryCode[LENOVO_OEMOWNINFO_COUNTRYCODE_LEN + 1];
+  EFI_STATUS   Status;
+  CHAR8       *UserKeyPtr = NULL;
+  UINT32       UserKeyLen = 0;
+  UINT32       Idx;
+  UINT64       RbVal = 0;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if (*Ptr == '\0') {
+    ShowAll = FALSE;
+  } else if (AsciiStriCmp (Ptr, "all") == 0) {
+    ShowAll = TRUE;
+  } else {
+    FastbootFail ("Usage: fastboot oem rpmb-info [all]");
+    return;
+  }
+
+  IsRpmbSource = (GetDeviceInfoSource () == DEVICE_INFO_SOURCE_RPMB);
+  GetDevInfo (&DevInfoPtr);
+
+  AsciiSPrint (Line, sizeof (Line), "devinfo_source: %a",
+               GetDeviceInfoSourceString ());
+  SendFastbootInfoLine (Line);
+
+  AsciiSPrint (Line, sizeof (Line), "allow_rpmb_operations: %a",
+               mAllowRpmbOperations ? "true" : "false");
+  SendFastbootInfoLine (Line);
+
+  ZeroMem (RpmbRegion, sizeof (RpmbRegion));
+  Status = ReadOemRegionString (RpmbRegion, sizeof (RpmbRegion));
+  if ((Status == EFI_SUCCESS) && (DevInfoPtr != NULL)) {
+    AsciiSPrint (Line, sizeof (Line), "rpmb_region: %a (ver=%u)",
+                 RpmbRegion, DevInfoPtr->OemRegion.Version);
+  } else {
+    AsciiSPrint (Line, sizeof (Line), "rpmb_region: %a", RpmbRegion);
+  }
+  SendFastbootInfoLine (Line);
+
+  ZeroMem (CountryCode, sizeof (CountryCode));
+  Status = BoardReadLenovoCountryCode (CountryCode, sizeof (CountryCode));
+  if (!EFI_ERROR (Status) && (CountryCode[0] != '\0')) {
+    AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: %a", CountryCode);
+  } else if (Status == EFI_NOT_FOUND) {
+    AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: unset");
+  } else {
+    AsciiSPrint (Line, sizeof (Line), "oemowninfo_region: unavailable");
+  }
+  SendFastbootInfoLine (Line);
+
+  if (!IsRpmbSource) {
+    SendFastbootInfoLine ("avb_custom_key: unavailable");
+  } else {
+    Status = GetUserKey (&UserKeyPtr, &UserKeyLen);
+    if (!EFI_ERROR (Status) && (UserKeyLen > 0)) {
+      AsciiSPrint (Line, sizeof (Line), "avb_custom_key: set (%u B)",
+                   UserKeyLen);
+    } else {
+      AsciiSPrint (Line, sizeof (Line), "avb_custom_key: unset");
+    }
+    SendFastbootInfoLine (Line);
+  }
+
+  if (!IsRpmbSource || (DevInfoPtr == NULL)) {
+    SendFastbootInfoLine ("frs_devinfo: unavailable");
+  } else {
+    BOOLEAN FrsSeedPresent = FALSE;
+    if (DevInfoPtr->FrsSecLen == DICE_HIDDEN_SIZE) {
+      for (Idx = 0; Idx < DICE_HIDDEN_SIZE; Idx++) {
+        if (DevInfoPtr->FrsSec[Idx] != 0) {
+          FrsSeedPresent = TRUE;
+          break;
+        }
+      }
+    }
+    if (DevInfoPtr->FdrFlag != 0) {
+      AsciiSPrint (Line, sizeof (Line), "frs_devinfo: pending-fdr (fdr=%u, len=%u)",
+                   DevInfoPtr->FdrFlag, DevInfoPtr->FrsSecLen);
+    } else if (FrsSeedPresent) {
+      AsciiSPrint (Line, sizeof (Line), "frs_devinfo: ready (fdr=0, len=%u)",
+                   DevInfoPtr->FrsSecLen);
+    } else {
+      AsciiSPrint (Line, sizeof (Line), "frs_devinfo: absent (fdr=0, len=%u)",
+                   DevInfoPtr->FrsSecLen);
+    }
+    SendFastbootInfoLine (Line);
+  }
+
+  if (!IsRpmbSource) {
+    SendFastbootInfoLine ("rollback_index: unavailable (source!=rpmb)");
+  } else if (ShowAll) {
+    for (Idx = 0; Idx < MAX_VB_PARTITIONS; Idx++) {
+      if (EFI_ERROR (ReadRollbackIndex (Idx, &RbVal))) {
+        RbVal = 0;
+      }
+      if (Idx < ARRAY_SIZE (CoreSlotNames)) {
+        AsciiSPrint (Line, sizeof (Line), "rollback_index[%u] (%a): %lu",
+                     Idx, CoreSlotNames[Idx], RbVal);
+      } else {
+        AsciiSPrint (Line, sizeof (Line), "rollback_index[%u]: %lu",
+                     Idx, RbVal);
+      }
+      SendFastbootInfoLine (Line);
+    }
+  } else {
+    UINT32 NonZeroExtra = 0;
+    for (Idx = 0; Idx < ARRAY_SIZE (CoreSlotNames); Idx++) {
+      if (EFI_ERROR (ReadRollbackIndex (Idx, &RbVal))) {
+        RbVal = 0;
+      }
+      AsciiSPrint (Line, sizeof (Line), "rollback_index[%u] (%a): %lu",
+                   Idx, CoreSlotNames[Idx], RbVal);
+      SendFastbootInfoLine (Line);
+    }
+    for (Idx = (UINT32)ARRAY_SIZE (CoreSlotNames); Idx < MAX_VB_PARTITIONS; Idx++) {
+      if (!EFI_ERROR (ReadRollbackIndex (Idx, &RbVal)) && (RbVal != 0)) {
+        AsciiSPrint (Line, sizeof (Line), "rollback_index[%u]: %lu",
+                     Idx, RbVal);
+        SendFastbootInfoLine (Line);
+        NonZeroExtra++;
+      }
+    }
+    if (NonZeroExtra == 0) {
+      SendFastbootInfoLine ("rollback_index[4..31]: all 0");
+    }
+  }
+
+  FastbootOkay ("");
 }
 
 STATIC VOID
@@ -5760,6 +5927,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem toggle-log-display", CmdOemToggleLogDisplay},
       {"oem record-early-klog", CmdOemRecordEarlyKlog},
       {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
+      {"oem rpmb-info", CmdOemRpmbInfo},
       {"oem clearindex", CmdOemClearIndex},
       {"oem toggle-region", CmdOemToggleRegion},
       {"oem oemowninfo-get", CmdOemOwnInfoGet},
@@ -5861,31 +6029,16 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
     FastbootPublishVar ("modelname", StrModelName);
   }
   FastbootPublishVar ("devinfo-source", GetDeviceInfoSourceString ());
-  ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
+  Status = ReadOemRegionString (StrRpmbRegion, sizeof (StrRpmbRegion));
+  if (Status == EFI_NOT_FOUND) {
+    DEBUG ((EFI_D_ERROR,
+            "No region lock info detected in RPMB, this is abnormal!\n"));
+  }
   FastbootPublishVar ("rpmb-region", StrRpmbRegion);
   Status = BoardReadLenovoCountryCode (StrOemOwnInfoRegion,
                                        sizeof (StrOemOwnInfoRegion));
   if (!EFI_ERROR (Status) && (StrOemOwnInfoRegion[0] != '\0')) {
     FastbootPublishVar ("oemowninfo-region", StrOemOwnInfoRegion);
-  }
-  {
-    INT32 RbIdx;
-    UINT64 RollbackVal = 0;
-    BOOLEAN IsRpmbSource = (GetDeviceInfoSource () == DEVICE_INFO_SOURCE_RPMB);
-
-    for (RbIdx = MAX_VB_PARTITIONS - 1; RbIdx >= 0; RbIdx--) {
-      AsciiSPrint (RollbackIndexVar[RbIdx], sizeof (RollbackIndexVar[RbIdx]),
-                   "rollback-index:%u", (UINT32)RbIdx);
-      if (IsRpmbSource &&
-          !EFI_ERROR (ReadRollbackIndex ((UINT32)RbIdx, &RollbackVal))) {
-        AsciiSPrint (RollbackIndexVal[RbIdx], sizeof (RollbackIndexVal[RbIdx]),
-                     "%lu", RollbackVal);
-      } else {
-        AsciiStrCpyS (RollbackIndexVal[RbIdx], sizeof (RollbackIndexVal[RbIdx]),
-                      "unavailable");
-      }
-      FastbootPublishVar (RollbackIndexVar[RbIdx], RollbackIndexVal[RbIdx]);
-    }
   }
   FastbootPublishVar ("imei1", "NotSupport!");
   FastbootPublishVar ("imei2", "NotSupport!");

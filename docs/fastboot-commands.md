@@ -77,14 +77,31 @@ fastboot getvar allow-rpmb-operations  # 返回 yes / no（亦会在 oem device-
 
 未开启时执行 RPMB 写命令（包括 `flash avb_custom_key` 与 `erase avb_custom_key`）会返回 `FAIL RPMB operations disabled, enable allow-rpmb-operations first`。
 
+## `fastboot oem rpmb-info [all]`（查询 RPMB 状态、回滚索引与地区码）
+
+只读汇总查询当前 RPMB `DeviceInfo` 数据源状态、写门控开关、联想区域锁与 `oemowninfo` 国家码、`avb_custom_key` 写入状态、`frs_devinfo` 种子状态以及 AVB 回滚索引（`rollback_index[0..31]`），无需先开启 `allow-rpmb-operations`：
+
+```powershell
+fastboot oem rpmb-info      # 默认摘要：数据源、门控、地区码、密钥/FRS 状态，核心槽位 0..3 及非零扩展槽位
+fastboot oem rpmb-info all  # 完整展开输出全部 rollback_index[0..31]
+```
+
+输出说明：
+
+- `devinfo_source` 与 `allow_rpmb_operations`：标明当前 `DeviceInfo` 是否真实来自 `rpmb`（或回退为 `devinfo-part` / `defaults`）以及当次启动 RPMB 写门控状态；非 `rpmb` 数据源时，回滚索引统一输出 `rollback_index: unavailable (source!=rpmb)`，避免将回退默认值误认作真实 RPMB 基线。
+- `rpmb_region` 与 `oemowninfo_region`：并列展示 RPMB 尾部区域锁（如 `PRC (ver=1)`、`unset`、`corrupt`、`unavailable`）与 `oemowninfo` 分区国家码（如 `CNXX`）。
+- `avb_custom_key` 与 `frs_devinfo`：仅输出是否已写入及字节长度/标志状态，不打印任何密钥或种子明文。
+- `rollback_index`：默认模式输出 4 个核心槽位（`0: vbmeta`、`1: recovery`、`2: vbmeta_system`、`3: boot`）以及 `4..31` 中的所有非零槽位（全零时合并提示 `rollback_index[4..31]: all 0`）；传入 `all` 参数时逐行展开 `0..31` 全部槽位。
+
 ## `fastboot oem clearindex`（清空全部回滚索引）
 
-将 RPMB `DeviceInfo.rollback_index[0..31]` 全部写为 `0` 并回写 RPMB，用于在 `NO_AVB` 布局下把回滚基线复位。写入前要求 `allow-rpmb-operations 1`，且当前 `devinfo-source` 必须为 `rpmb`（否则返回 `FAIL RPMB DeviceInfo unavailable`）。成功后同步刷新 `getvar rollback-index:0..31` 的缓存值。
+将 RPMB `DeviceInfo.rollback_index[0..31]` 全部写为 `0` 并回写 RPMB，用于在 `NO_AVB` 布局下把回滚基线复位。写入前要求 `allow-rpmb-operations 1`，且当前 `devinfo-source` 必须为 `rpmb`（否则返回 `FAIL RPMB DeviceInfo unavailable`）。成功后可通过 `fastboot oem rpmb-info` 或按需 `fastboot getvar rollback-index:<0..31>` 验证。
 
 ```powershell
 fastboot oem allow-rpmb-operations 1
 fastboot oem clearindex                # 返回 OKAY Cleared rollback indices: 0..31
-fastboot getvar rollback-index:0       # 返回 0
+fastboot oem rpmb-info                 # 汇总查看回滚索引与区域锁状态
+fastboot getvar rollback-index:0       # 按需单点查询（不出现在 getvar all 中），返回 0
 ```
 
 该命令会整体重写 3352 字节 `DeviceInfo`，其余字段（解锁状态、user key、persistent value、区域锁）沿用内存中的当前值。
@@ -203,6 +220,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem boot-android` | 校验并从当前活动槽位的尾随区加载引导 Android / Linux 内核 |
 | `fastboot oem boot-recovery` | 校验并从当前活动槽位的尾随区以 Recovery 模式加载引导内核与 `recovery` ramdisk |
 | `fastboot oem allow-rpmb-operations <0\|1>` | 当次启动易失性 RPMB 写操作开关，门控 `oem clearindex`、`oem toggle-region`、`flash avb_custom_key` 与 `erase avb_custom_key` |
+| `fastboot oem rpmb-info [all]` | 只读汇总查询 `devinfo_source`、区域锁与 `oemowninfo` 国家码、`avb_custom_key` / `frs_devinfo` 状态及回滚索引（默认输出核心槽位 `0..3` 与非零 `4..31`，加 `all` 展开 `0..31`） |
 | `fastboot oem clearindex` | 将 RPMB `DeviceInfo.rollback_index[0..31]` 全部清零并回写（需先开启 `allow-rpmb-operations`） |
 | `fastboot oem toggle-region <PRC\|ROW>` | 重写 RPMB `DeviceInfo` 尾部联想区域锁结构（需先开启 `allow-rpmb-operations`） |
 | `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
@@ -235,7 +253,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot getvar oem-rot-frs` | 只读查询 `DeviceInfo` 中 FRS（Factory Reset Secret）种子状态：`ready`、`pending-fdr`、`absent` 或 `unknown`（不输出种子明文） |
 | `fastboot getvar rpmb-region` | 只读解析 RPMB `DeviceInfo` 尾部（`+0x0CC8`）联想区域锁：`PRC`、`ROW`、`unset`、`corrupt` 或 `unavailable` |
 | `fastboot getvar oemowninfo-region` | 只读读取 `oemowninfo` 分区 `+0x00E4` 的 `countrycode` 字段（例如 `CNXX`） |
-| `fastboot getvar rollback-index:0` ~ `31` | 只读输出 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable` |
+| `fastboot getvar rollback-index:0` ~ `31` | 按需动态只读查询 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable`（已从 `getvar all` 静态列表移除，批量查看请使用 `fastboot oem rpmb-info`） |
 | `fastboot getvar battery-voltage` | 通过 `ChargerExDxe`（只读 I2C MM8013 电量计）读取当前电池电压（单位 mV） |
 | `fastboot getvar battery-soc-ok` | 返回当前电量是否达到刷机安全阈值：`yes` / `no`（`TargetBatterySocOk()`；传感器读取失败时默认放行） |
 
