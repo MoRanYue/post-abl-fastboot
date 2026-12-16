@@ -109,6 +109,7 @@ bash android_ota/build_module.sh
 
 - 统一清单 `update.json`：仓库根目录 `update.json` 同时包含 KernelSU 标准字段（`version`、`versionCode`、`zipUrl`、`changelog`）与扩展对象 `pabl_fb`（`version`、`versionCode`、`imgUrl`、`sha256`、`changelog`）。模块与 PABL-FB 的整数版本号（`versionCode`）均由 `git rev-list --count HEAD` 生成，版本名读取根目录 `VERSION`（格式 `vx.y.z[-rc1|-rc2|-dev|-beta]`）。
 - WebUI 功能（KernelSU 管理器内打开）：
+  - 支持多语言国际化与实时语言切换：由 `webroot/i18n.js` 按需加载拆分在 `webroot/locales/` 下的独立语言包（`en.js`、`zh-CN.js`），启动时按 `?lang=`、已保存偏好与浏览器语言自动选择默认语言，并支持通过页面右上角语言选择器实时切换及 `localStorage` 持久化。
   - 读取并展示当前模块版本、正在运行的 PABL-FB 版本（来自 `ro.boot.pabl_fb.ver_code` / `ro.boot.pabl_fb.ver_name`，或 `/proc/bootconfig` / `/proc/cmdline`）、当前 `Primary Boot OS`（`misc+0x1000`）以及 `misc` 分区偏移 `0x2000` 处保存的更新提示状态。
   - 提供一键 `Reboot to PABL-FB` 按钮（当活动槽位宿主有效 PABL-FB 时可用）：向 `misc+0x1000` 写入一次性停留菜单标志（`OneShotAction = 1`），保留用户原有的 `Primary Boot OS`、屏幕日志与早期内核日志设置不变，并立即重启进入 PABL-FB 菜单。
   - 支持在界面编辑并保存 `update_manifest_url`（默认指向仓库 `main` 分支 `update.json`），通过 WebView `fetch()` 拉取远端清单比对模块与 PABL-FB 更新，并将结果写入 `misc+0x2000`（`PABL_UPDATE_HINT`）。

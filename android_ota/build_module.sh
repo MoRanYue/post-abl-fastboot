@@ -147,9 +147,11 @@ if [[ -e "$STAGE_DIR/system" ]]; then
     exit 1
 fi
 
-chmod 0755 "$STAGE_DIR/bin/pabl_otad" "$STAGE_DIR/bin/pabl_ue_shim" "$STAGE_DIR/webroot" \
+chmod 0755 "$STAGE_DIR/bin/pabl_otad" "$STAGE_DIR/bin/pabl_ue_shim" \
     "$STAGE_DIR/post-fs-data.sh" "$STAGE_DIR/service.sh" "$STAGE_DIR/customize.sh" "$STAGE_DIR/uninstall.sh"
-chmod 0644 "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/module.prop" "$STAGE_DIR/sepolicy.rule" "$STAGE_DIR/webroot/index.html" "$STAGE_DIR/webroot/logo.svg"
+chmod 0644 "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/module.prop" "$STAGE_DIR/sepolicy.rule"
+find "$STAGE_DIR/webroot" -type d -exec chmod 0755 {} +
+find "$STAGE_DIR/webroot" -type f -exec chmod 0644 {} +
 
 ZIP_PATH="$OUT_DIR/pabl_ota_bridge.zip"
 rm -f "$ZIP_PATH"
@@ -161,7 +163,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
         dirs.sort()
         for f in sorted(files):
             p = os.path.join(root, f)
-            arc = os.path.relpath(p, '.')
+            arc = os.path.relpath(p, '.').replace(os.sep, '/')
             zf.write(p, arc)
 with zipfile.ZipFile(out, 'r') as zf:
     names = zf.namelist()
@@ -169,7 +171,15 @@ with zipfile.ZipFile(out, 'r') as zf:
     if bad:
         print('ERROR: unexpected system/ entries in zip:', bad, file=sys.stderr)
         sys.exit(1)
-    required = {'bin/pabl_otad', 'bin/pabl_ue_shim', 'lib64/libpabl_ue_hook.so'}
+    required = {
+        'bin/pabl_otad',
+        'bin/pabl_ue_shim',
+        'lib64/libpabl_ue_hook.so',
+        'webroot/index.html',
+        'webroot/i18n.js',
+        'webroot/locales/en.js',
+        'webroot/locales/zh-CN.js',
+    }
     missing = required - set(names)
     if missing:
         print('ERROR: missing required entries in zip:', sorted(missing), file=sys.stderr)
