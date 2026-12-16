@@ -612,7 +612,8 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"RPMB/oemowninfo Region - %a/%a (invalid)\x00",
             b"RPMB/oemowninfo Region - %a/%a (abnormal)\x00",
             b"PABL-FB Version - %a\x00",
-            b"\nPost-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\nVolume up/down to browse menu, Power to select\n\n",
+            b"Post-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\x00",
+            b"\nVolume up/down to browse menu, Power to select\n\n\x00",
             b"TB522FU\x00",
             b"Gemini\x00",
             b"DeepSeek\x00",
@@ -825,6 +826,7 @@ def inspect_target_image(img_path: Path, expected_hv: int, mode: str) -> dict:
             b"ramoops.mem_address=0xf3000000",
             b"pakala_ramoops@f3000000",
             b"tb522fastboot",
+            b"\nPost-ABL Fastboot (PABL-FB) for %a",
         ]:
             assert legacy_s not in ll_pe, (
                 f"{img_path.name}: LinuxLoader still contains hardcoded Core string {legacy_s!r}"

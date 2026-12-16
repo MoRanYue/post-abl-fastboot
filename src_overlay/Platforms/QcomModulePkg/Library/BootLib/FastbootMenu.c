@@ -734,14 +734,23 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
     case 0:
       {
         CONST CHAR8 *BannerModel = (CONST CHAR8 *)FixedPcdGetPtr (PcdSmbiosSystemModel);
+        CHAR8 FirstLine[MAX_MSG_SIZE];
         if ((BannerModel == NULL) || (BannerModel[0] == '\0')) {
           BannerModel = (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct);
         }
-        AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
-                     sizeof (mFastbootCommonMsgInfo[i].Msg),
-                     "\nPost-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)\n"
-                     "Volume up/down to browse menu, Power to select\n\n",
+        AsciiSPrint (FirstLine,
+                     sizeof (FirstLine),
+                     "Post-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)",
                      BannerModel);
+        AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
+                      sizeof (mFastbootCommonMsgInfo[i].Msg),
+                      "\n");
+        AsciiStrCatS (mFastbootCommonMsgInfo[i].Msg,
+                      sizeof (mFastbootCommonMsgInfo[i].Msg),
+                      FirstLine);
+        AsciiStrCatS (mFastbootCommonMsgInfo[i].Msg,
+                      sizeof (mFastbootCommonMsgInfo[i].Msg),
+                      "\nVolume up/down to browse menu, Power to select\n\n");
       }
       break;
     case 1:
