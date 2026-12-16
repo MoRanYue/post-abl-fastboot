@@ -158,6 +158,60 @@ int main(void)
     CHECK(pabl_validate_lun4_gpt_fd(fd, tmp_path, &got_sz, err, sizeof(err)) != 0);
     close(fd);
 
+    /* 7. Builtin device profile hole lookup */
+    pabl_gpt_hole_def_t holes[PABL_MAX_GPT_HOLES];
+    CHECK(pabl_builtin_gpt_holes_for_device("mojito", holes, PABL_MAX_GPT_HOLES) == 3U);
+    CHECK(strcmp(holes[0].name, "vbmeta_a") == 0 && holes[0].first_lba == 137946ULL && holes[0].num_lbas == 16ULL);
+    CHECK(strcmp(holes[1].name, "pvmfw_a") == 0 && holes[1].first_lba == 217754ULL && holes[1].num_lbas == 256ULL);
+    CHECK(strcmp(holes[2].name, "pvmfw_b") == 0 && holes[2].first_lba == 428308ULL && holes[2].num_lbas == 256ULL);
+    CHECK(pabl_builtin_gpt_holes_for_device("TB522FU", holes, PABL_MAX_GPT_HOLES) == 3U);
+    CHECK(pabl_builtin_gpt_holes_for_device("sm8750/lenovo-tb522", holes, PABL_MAX_GPT_HOLES) == 3U);
+    CHECK(pabl_builtin_gpt_holes_for_device("nx789s", holes, PABL_MAX_GPT_HOLES) == 0U);
+    CHECK(pabl_builtin_gpt_holes_for_device("oneplus13", holes, PABL_MAX_GPT_HOLES) == 0U);
+    CHECK(pabl_builtin_gpt_holes_for_device("tb710fu", holes, PABL_MAX_GPT_HOLES) == 0U);
+    CHECK(pabl_builtin_gpt_holes_for_device("", holes, PABL_MAX_GPT_HOLES) == 0U);
+    CHECK(pabl_builtin_gpt_holes_for_device(NULL, holes, PABL_MAX_GPT_HOLES) == 0U);
+
+    /* 8. Spec parsing: none, tb522 preset, custom with SELinux context colons, and errors */
+    size_t hcnt = 99U;
+    CHECK(pabl_parse_gpt_holes_spec("none", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) == 0);
+    CHECK(hcnt == 0U);
+    CHECK(pabl_parse_gpt_holes_spec("  ", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) == 0);
+    CHECK(hcnt == 0U);
+    CHECK(pabl_parse_gpt_holes_spec("tb522", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) == 0);
+    CHECK(hcnt == 3U);
+    CHECK(pabl_parse_gpt_holes_spec(
+              "vbmeta_a:500:16:u:object_r:vendor_ab_block_device:s0, pvmfw_b:900:64",
+              holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) == 0);
+    CHECK(hcnt == 2U);
+    CHECK(strcmp(holes[0].name, "vbmeta_a") == 0 && holes[0].first_lba == 500ULL && holes[0].num_lbas == 16ULL);
+    CHECK(strcmp(holes[0].selinux_ctx, "u:object_r:vendor_ab_block_device:s0") == 0);
+    CHECK(holes[0].slot_hint == 0);
+    CHECK(strcmp(holes[1].name, "pvmfw_b") == 0 && holes[1].first_lba == 900ULL && holes[1].num_lbas == 64ULL);
+    CHECK(strcmp(holes[1].selinux_ctx, SELINUX_CTX_VENDOR_AB_BLK) == 0);
+    CHECK(holes[1].slot_hint == 1);
+
+    /* Negative spec cases */
+    CHECK(pabl_parse_gpt_holes_spec("vbmeta_a:500:0", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) != 0);
+    CHECK(pabl_parse_gpt_holes_spec("vbmeta_a:500", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) != 0);
+    CHECK(pabl_parse_gpt_holes_spec("vbmeta_a:500:16,vbmeta_a:600:16", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) != 0);
+    CHECK(pabl_parse_gpt_holes_spec("vbmeta_a:500:20,pvmfw_a:510:16", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) != 0);
+    CHECK(pabl_parse_gpt_holes_spec("bad/name:500:16", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) != 0);
+    CHECK(pabl_parse_gpt_holes_spec("h1:18446744073709551615:10", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) != 0);
+
+    /* 9. Custom hole & 0-hole validation on synthetic GPT */
+    CHECK(pabl_parse_gpt_holes_spec("vbmeta_a:500:16", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) == 0);
+    fd = init_sparse_disk(tmp_path, size_32m);
+    CHECK(fd >= 0);
+    CHECK(write_gpt_header(fd, 6ULL, 8186ULL, 2ULL, 128U, 128U) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 0U, "boot_a", 100ULL, 200ULL) == 0);
+    CHECK(pabl_validate_lun4_gpt_holes_fd(fd, tmp_path, holes, hcnt, &got_sz, err, sizeof(err)) == 0);
+    CHECK(pabl_validate_lun4_gpt_holes_fd(fd, tmp_path, NULL, 0U, &got_sz, err, sizeof(err)) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 1U, "super", 450ULL, 550ULL) == 0);
+    CHECK(pabl_validate_lun4_gpt_holes_fd(fd, tmp_path, holes, hcnt, &got_sz, err, sizeof(err)) != 0);
+    CHECK(pabl_validate_lun4_gpt_holes_fd(fd, tmp_path, NULL, 0U, &got_sz, err, sizeof(err)) == 0);
+    close(fd);
+
     unlink(tmp_path);
     printf("test_lun4_gpt: ALL PASSED\n");
     return 0;

@@ -7,9 +7,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static const pabl_gpt_hole_def_t TB522_GPT_HOLES[] = {
+    { "vbmeta_a", 137946ULL, 16ULL,  SELINUX_CTX_VENDOR_AB_BLK, 0 },
+    { "pvmfw_a",  217754ULL, 256ULL, SELINUX_CTX_VENDOR_AB_BLK, 0 },
+    { "pvmfw_b",  428308ULL, 256ULL, SELINUX_CTX_VENDOR_AB_BLK, 1 },
+};
+#define TB522_GPT_HOLE_COUNT (sizeof(TB522_GPT_HOLES) / sizeof(TB522_GPT_HOLES[0]))
 
 static uint32_t read_le32(const uint8_t *p)
 {
@@ -49,6 +57,248 @@ static int pread_full(int fd, void *buf, size_t len, uint64_t off)
     return 0;
 }
 
+static char *trim_ascii(char *s)
+{
+    while (*s && isspace((unsigned char)*s)) s++;
+    size_t n = strlen(s);
+    while (n > 0 && isspace((unsigned char)s[n - 1])) {
+        s[--n] = '\0';
+    }
+    return s;
+}
+
+static int is_tb522_alias(const char *device_key)
+{
+    if (!device_key || !device_key[0]) return 0;
+    return (strcasecmp(device_key, "mojito") == 0 ||
+            strcasecmp(device_key, "tb522fu") == 0 ||
+            strcasecmp(device_key, "tb522") == 0 ||
+            strcasecmp(device_key, "lenovo-tb522") == 0 ||
+            strcasecmp(device_key, "sm8750/lenovo-tb522") == 0);
+}
+
+static int copy_tb522_holes(pabl_gpt_hole_def_t *out, size_t max_out, size_t *out_count)
+{
+    size_t n = (TB522_GPT_HOLE_COUNT <= max_out) ? TB522_GPT_HOLE_COUNT : max_out;
+    if (out && n > 0) {
+        for (size_t i = 0; i < n; i++) {
+            out[i] = TB522_GPT_HOLES[i];
+        }
+    }
+    if (out_count) *out_count = n;
+    return (n == TB522_GPT_HOLE_COUNT) ? 0 : -1;
+}
+
+static int parse_u64_strict(const char *s, uint64_t *out_val)
+{
+    if (!s || !*s) return -1;
+    for (size_t i = 0; s[i]; i++) {
+        if (!isdigit((unsigned char)s[i])) return -1;
+    }
+    errno = 0;
+    char *endp = NULL;
+    unsigned long long v = strtoull(s, &endp, 10);
+    if (errno == ERANGE || !endp || *endp != '\0') {
+        return -1;
+    }
+    *out_val = (uint64_t)v;
+    return 0;
+}
+
+static int infer_slot_hint(const char *name)
+{
+    size_t n = strlen(name);
+    if (n >= 2 && strcmp(name + n - 2, "_a") == 0) return 0;
+    if (n >= 2 && strcmp(name + n - 2, "_b") == 0) return 1;
+    return -1;
+}
+
+size_t pabl_builtin_gpt_holes_for_device(const char *device_key,
+                                         pabl_gpt_hole_def_t *out,
+                                         size_t max_out)
+{
+    if (!is_tb522_alias(device_key)) {
+        return 0;
+    }
+    size_t n = 0;
+    (void)copy_tb522_holes(out, max_out, &n);
+    return n;
+}
+
+int pabl_parse_gpt_holes_spec(const char *spec,
+                              pabl_gpt_hole_def_t *out,
+                              size_t max_out,
+                              size_t *out_count,
+                              char *err,
+                              size_t err_sz)
+{
+    if (err && err_sz > 0) err[0] = '\0';
+    if (out_count) *out_count = 0;
+
+    if (!spec) {
+        return 0;
+    }
+
+    size_t spec_len = strlen(spec);
+    if (spec_len >= 1024U) {
+        if (err && err_sz > 0) {
+            snprintf(err, err_sz, "gpt_holes spec too long");
+        }
+        return -1;
+    }
+
+    char buf[1024];
+    memcpy(buf, spec, spec_len + 1U);
+    char *trimmed = trim_ascii(buf);
+
+    if (*trimmed == '\0' || strcasecmp(trimmed, "none") == 0 || strcmp(trimmed, "0") == 0) {
+        return 0;
+    }
+
+    if (is_tb522_alias(trimmed)) {
+        size_t n = 0;
+        if (copy_tb522_holes(out, max_out, &n) != 0) {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "tb522 preset exceeds max_out (%zu < %zu)",
+                         max_out, TB522_GPT_HOLE_COUNT);
+            }
+            return -1;
+        }
+        if (out_count) *out_count = n;
+        return 0;
+    }
+
+    pabl_gpt_hole_def_t parsed[PABL_MAX_GPT_HOLES];
+    memset(parsed, 0, sizeof(parsed));
+    size_t count = 0;
+    size_t cap = (max_out < PABL_MAX_GPT_HOLES) ? max_out : PABL_MAX_GPT_HOLES;
+
+    char *cursor = trimmed;
+    while (1) {
+        char *comma = strchr(cursor, ',');
+        if (comma) *comma = '\0';
+        char *tok = trim_ascii(cursor);
+        if (*tok == '\0') {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "empty entry in gpt_holes spec");
+            }
+            return -1;
+        }
+        if (count >= cap) {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "too many gpt_holes entries (max=%zu)", cap);
+            }
+            return -1;
+        }
+
+        /* Split first 3 ':' delimiters only so selinux_ctx colons stay intact. */
+        char *c1 = strchr(tok, ':');
+        if (!c1) {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "invalid gpt_hole '%s' (expected name:first_lba:num_lbas[:ctx])", tok);
+            }
+            return -1;
+        }
+        *c1 = '\0';
+        char *c2 = strchr(c1 + 1, ':');
+        if (!c2) {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "invalid gpt_hole '%s' (missing num_lbas)", tok);
+            }
+            return -1;
+        }
+        *c2 = '\0';
+        char *c3 = strchr(c2 + 1, ':');
+        if (c3) {
+            *c3 = '\0';
+        }
+
+        char *name = trim_ascii(tok);
+        char *first_str = trim_ascii(c1 + 1);
+        char *num_str = trim_ascii(c2 + 1);
+        char *ctx = c3 ? trim_ascii(c3 + 1) : NULL;
+
+        size_t nlen = strlen(name);
+        if (nlen == 0 || nlen >= sizeof(parsed[0].name)) {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "invalid hole name length in gpt_holes spec");
+            }
+            return -1;
+        }
+        for (size_t i = 0; i < nlen; i++) {
+            unsigned char ch = (unsigned char)name[i];
+            if (!isalnum(ch) && ch != '_' && ch != '-') {
+                if (err && err_sz > 0) {
+                    snprintf(err, err_sz, "invalid character in hole name '%s'", name);
+                }
+                return -1;
+            }
+        }
+
+        uint64_t first_lba = 0;
+        uint64_t num_lbas = 0;
+        if (parse_u64_strict(first_str, &first_lba) != 0 ||
+            parse_u64_strict(num_str, &num_lbas) != 0 ||
+            num_lbas == 0) {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "invalid LBA geometry for hole '%s'", name);
+            }
+            return -1;
+        }
+        if (first_lba > UINT64_MAX / PABL_SECTOR_SIZE ||
+            num_lbas > (UINT64_MAX / PABL_SECTOR_SIZE) - first_lba) {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "LBA byte offset overflow for hole '%s'", name);
+            }
+            return -1;
+        }
+
+        uint64_t h_last = first_lba + num_lbas - 1ULL;
+        for (size_t i = 0; i < count; i++) {
+            if (strcmp(parsed[i].name, name) == 0) {
+                if (err && err_sz > 0) {
+                    snprintf(err, err_sz, "duplicate hole name '%s'", name);
+                }
+                return -1;
+            }
+            uint64_t p_first = parsed[i].first_lba;
+            uint64_t p_last = parsed[i].first_lba + parsed[i].num_lbas - 1ULL;
+            if (!(h_last < p_first || first_lba > p_last)) {
+                if (err && err_sz > 0) {
+                    snprintf(err, err_sz, "gpt_hole '%s' overlaps '%s'", name, parsed[i].name);
+                }
+                return -1;
+            }
+        }
+
+        const char *eff_ctx = (ctx && ctx[0]) ? ctx : SELINUX_CTX_VENDOR_AB_BLK;
+        if (strlen(eff_ctx) >= sizeof(parsed[0].selinux_ctx)) {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "selinux_ctx too long for hole '%s'", name);
+            }
+            return -1;
+        }
+
+        snprintf(parsed[count].name, sizeof(parsed[count].name), "%s", name);
+        parsed[count].first_lba = first_lba;
+        parsed[count].num_lbas = num_lbas;
+        snprintf(parsed[count].selinux_ctx, sizeof(parsed[count].selinux_ctx), "%s", eff_ctx);
+        parsed[count].slot_hint = infer_slot_hint(name);
+        count++;
+
+        if (!comma) break;
+        cursor = comma + 1;
+    }
+
+    if (out && count > 0) {
+        for (size_t i = 0; i < count; i++) {
+            out[i] = parsed[i];
+        }
+    }
+    if (out_count) *out_count = count;
+    return 0;
+}
+
 int pabl_extract_sd_parent_name(const char *part_base, char *out_disk, size_t out_sz)
 {
     if (!part_base || !out_disk || out_sz == 0) {
@@ -79,11 +329,18 @@ int pabl_extract_sd_parent_name(const char *part_base, char *out_disk, size_t ou
     return 0;
 }
 
-int pabl_validate_lun4_gpt_fd(int fd, const char *dev_path, uint64_t *out_disk_sz,
-                              char *err, size_t err_sz)
+int pabl_validate_lun4_gpt_holes_fd(int fd, const char *dev_path,
+                                    const pabl_gpt_hole_def_t *holes, size_t hole_count,
+                                    uint64_t *out_disk_sz, char *err, size_t err_sz)
 {
     const char *label = (dev_path && dev_path[0]) ? dev_path : "<fd>";
     if (err && err_sz > 0) err[0] = '\0';
+    if (hole_count > 0 && !holes) {
+        if (err && err_sz > 0) {
+            snprintf(err, err_sz, "missing GPT hole definitions");
+        }
+        return -1;
+    }
 
     struct stat st;
     if (fstat(fd, &st) != 0) {
@@ -114,8 +371,16 @@ int pabl_validate_lun4_gpt_fd(int fd, const char *dev_path, uint64_t *out_disk_s
         return -1;
     }
 
-    for (size_t i = 0; i < PABL_GPT_HOLE_COUNT; i++) {
-        const pabl_gpt_hole_def_t *h = &PABL_GPT_HOLES[i];
+    for (size_t i = 0; i < hole_count; i++) {
+        const pabl_gpt_hole_def_t *h = &holes[i];
+        if (h->num_lbas == 0 ||
+            h->first_lba > UINT64_MAX / PABL_SECTOR_SIZE ||
+            h->num_lbas > (UINT64_MAX / PABL_SECTOR_SIZE) - h->first_lba) {
+            if (err && err_sz > 0) {
+                snprintf(err, err_sz, "invalid LBA geometry for GPT hole %s", h->name);
+            }
+            return -1;
+        }
         uint64_t end_lba = h->first_lba + h->num_lbas;
         uint64_t end_byte = end_lba * PABL_SECTOR_SIZE;
         if (disk_sz < end_byte) {
@@ -163,8 +428,8 @@ int pabl_validate_lun4_gpt_fd(int fd, const char *dev_path, uint64_t *out_disk_s
         return -1;
     }
 
-    for (size_t i = 0; i < PABL_GPT_HOLE_COUNT; i++) {
-        const pabl_gpt_hole_def_t *h = &PABL_GPT_HOLES[i];
+    for (size_t i = 0; i < hole_count; i++) {
+        const pabl_gpt_hole_def_t *h = &holes[i];
         uint64_t h_first = h->first_lba;
         uint64_t h_last = h->first_lba + h->num_lbas - 1ULL;
         if (h_first < first_usable || h_last > last_usable) {
@@ -193,6 +458,11 @@ int pabl_validate_lun4_gpt_fd(int fd, const char *dev_path, uint64_t *out_disk_s
                      (unsigned long long)arr_bytes, (unsigned long long)arr_off, label);
         }
         return -1;
+    }
+
+    if (hole_count == 0) {
+        if (out_disk_sz) *out_disk_sz = disk_sz;
+        return 0;
     }
 
     uint8_t *entries = malloc((size_t)arr_bytes);
@@ -227,8 +497,8 @@ int pabl_validate_lun4_gpt_fd(int fd, const char *dev_path, uint64_t *out_disk_s
         uint64_t e_last = read_le64(ent + 40);
         if (e_last < e_first) continue;
 
-        for (size_t i = 0; i < PABL_GPT_HOLE_COUNT; i++) {
-            const pabl_gpt_hole_def_t *h = &PABL_GPT_HOLES[i];
+        for (size_t i = 0; i < hole_count; i++) {
+            const pabl_gpt_hole_def_t *h = &holes[i];
             uint64_t h_first = h->first_lba;
             uint64_t h_last = h->first_lba + h->num_lbas - 1ULL;
             if (e_last < h_first || e_first > h_last) {
@@ -264,4 +534,12 @@ int pabl_validate_lun4_gpt_fd(int fd, const char *dev_path, uint64_t *out_disk_s
     free(entries);
     if (out_disk_sz) *out_disk_sz = disk_sz;
     return 0;
+}
+
+int pabl_validate_lun4_gpt_fd(int fd, const char *dev_path, uint64_t *out_disk_sz,
+                              char *err, size_t err_sz)
+{
+    return pabl_validate_lun4_gpt_holes_fd(fd, dev_path,
+                                           TB522_GPT_HOLES, TB522_GPT_HOLE_COUNT,
+                                           out_disk_sz, err, err_sz);
 }

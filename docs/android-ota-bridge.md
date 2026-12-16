@@ -4,12 +4,19 @@
 
 本文档说明如何在保留 NO_AVB 分区布局、PABL-FB 引导程序及可用 `abl` / `xbl` 启动链部件的前提下，使联想官方增量与全量 A/B OTA 在 Android 15/17（ZUXOS）上正常完成块级 diff 与写入，并在切槽生效前自动完成 PABL-FB 无损迁移与启动链回填。由于 PABL-FB 已将 KeyMint OEM RoT 与 FRS 上下文与原厂 `AVB2` 完全对齐，即便某次 OTA 意外覆盖或清除了 PABL-FB，在同系统版本/补丁级别的目标槽位还原原厂引导镜像与 GPT4 后仍可正常解密 `/data` 而不丢失用户数据；本桥接模块主要承担 OTA 流程留存与免手动回刷的增强职责，而非数据存亡的单一风险点。
 
-## 背景与统一三洞分区表
+## 背景与可配置 LUN4 洞分区表（默认仅针对 TB522FU 启用）
 
-早期方案为进入 `NO_AVB` 需要按当前活动槽位切换两套 LUN4 分区表（分别保留非活动槽的 `pvmfw`）。实测表明，原厂 ABL 仅检查当前活动槽位的 `pvmfw_<active>`；当在 LUN4 GPT（参见仓库预置的 `partition_table/Both_GPT_main4_A.bin`、`partition_table/Both_GPT_main4_B.bin`，或使用 `scripts/gpt_tool.py` 基于本机原厂备份现场生成）中同时移除 `vbmeta_a`（`idx 14`，LBA `137946..137961`）、`pvmfw_a`（`idx 29`，LBA `217754..218009`）与 `pvmfw_b`（`idx 62`，LBA `428308..428563`）且保持 `bak_lba=1048575`、`last_lba=1048570` 时，A/B 双槽均可直接稳定启动，且具备以下优势：
+早期 TB522FU 方案为进入 `NO_AVB` 需要按当前活动槽位切换两套 LUN4 分区表（分别保留非活动槽的 `pvmfw`）。实测表明，TB522FU 原厂 ABL 仅检查当前活动槽位的 `pvmfw_<active>`；当在 LUN4 GPT（参见仓库预置的 `partition_table/Both_GPT_main4_A.bin`、`partition_table/Both_GPT_main4_B.bin`，或使用 `scripts/gpt_tool.py` 基于本机原厂备份现场生成）中同时移除 `vbmeta_a`（`idx 14`，LBA `137946..137961`）、`pvmfw_a`（`idx 29`，LBA `217754..218009`）与 `pvmfw_b`（`idx 62`，LBA `428308..428563`）且保持 `bak_lba=1048575`、`last_lba=1048570` 时，A/B 双槽均可直接稳定启动，且具备以下优势：
 
 - OTA 全程无需改写磁盘上的 LUN4 GPT 分区表，消除改表掉电变砖风险。
 - 当新槽启动失败时，XBL / ABL 可直接按原生 A/B 重试机制自动回滚至旧槽，不会因旧槽残留 `pvmfw` 导致回滚死锁。
+
+从多设备重构后，上述三洞参数不再无条件全局硬编码，而是由 `/data/adb/pabl_ota/config.conf` 中的 `device_id` 与 `gpt_holes`（默认 `auto`）控制：
+
+- 当 `gpt_holes=auto` 时，`pabld` 仅在检测到 `mojito` / `TB522FU` / `lenovo-tb522`（来自 `device_id` 或 `ro.product.device` / `ro.product.model`）时自动启用 TB522 三洞方案；其他所有机型自动设为空洞表（`gpt_holes=0`），跳过 LUN4 整盘校验与洞 loop 创建。
+- 若非 TB522 机型确实存在自定义洞布局，可显式配置 `gpt_holes=name:first_lba:num_lbas[:selinux_ctx],...` 或 `gpt_holes=none`；语法校验失败时守护进程保持 fail-closed，禁止放行 `MIGRATE`。
+- 平台 `by-name` 路径亦不再假定 `1d84000.ufshc`，而是运行时优先解析 `/dev/block/bootdevice/by-name` 及 `/dev/block/platform/soc/*.ufshc/by-name`。
+- 若设备无需钉住无校验启动链分区，支持配置 `pinned_partitions=none`，此时跳过 `pinned/` 与 `stock/slot_*/abl,xbl` 的基线检查及写回。
 
 ## 系统侧架构与零残留瞬态注入机制
 
@@ -22,11 +29,11 @@
 ### 1. 免元模块瞬态注入、私有命名空间与影子块设备
 
 1. 在 `post-fs-data.sh` 阶段，脚本创建权限收紧为 `0700` 的纯内存运行目录 `/dev/pabl_ota`（普通应用无法探测），将 `pabl_ue_shim`、`libpabl_ue_hook.so`（放入 `/dev/pabl_ota/lib64_layer` 并设置对应 SELinux 标签）与 `pabld` 复制至 `tmpfs` 后启动守护进程；此阶段不执行任何全局挂载，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。
-2. `pabld` 启动后准备两类基于 `/dev/loop-control`（4096 字节块大小、匹配原厂 SELinux 标签）的本地影子设备：
-   - 3 个 GPT 洞可读写 loop 设备（`vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：通过活动槽锚点分区（`vbmeta_b`、`boot_a`、`boot_b`、`abl_a`、`abl_b`）在 sysfs 中动态解析共同所属的 LUN4 整盘块设备，并在校验 GPT 头、可用 LBA 范围与 3 个洞不与现有分区重叠后，从对应物理 LBA 预读内容做初始种子并记录初始 SHA-256。
-   - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；`abl_<active>`、`xbl_<active>`（通过配置 `pinned_partitions=abl,xbl` 控制）来自 `/data/adb/pabl_ota/stock/slot_<active>/` 归档的原厂基线；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，亦同步挂出 `init_boot_<active>` 只读影子，避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
+2. `pabld` 启动后准备本地影子设备（基于 `/dev/loop-control`，4096 字节块大小、匹配原厂 SELinux 标签）：
+   - GPT 洞可读写 loop 设备（仅在 `gpt_holes > 0` 时启用，例如 TB522 的 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：通过活动槽锚点分区（`vbmeta_b`、`boot_a`、`boot_b`、`abl_a`、`abl_b`）在 sysfs 中动态解析共同所属的 LUN4 整盘块设备，并在校验 GPT 头、可用 LBA 范围与配置的洞不与现有分区重叠后，从对应物理 LBA 预读内容做初始种子并记录初始 SHA-256；其余未配置洞表的机型自动跳过此步。
+   - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；当配置了 `pinned_partitions`（如 `abl,xbl`）时，仅在对应基线为 `CLEAN` 后挂出只读影子；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，亦同步挂出 `init_boot_<active>` 只读影子，避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
 3. 零冲突关机卸载：`pabld` 内部通过独立线程调用 Bionic `__system_property_wait()` 持续监听 `sys.powerctl`、`sys.shutdown.requested` 与 `init.svc.vold`（由 `running` 离开至 `stopping`/`stopped`），在系统重启或关机初期（先于 `sysrq: Terminate All Tasks` 与 `init` 首次尝试卸载 `/data`）立即置位退出状态、确保全局 `/system/bin/update_engine` 无任何残留挂载、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出。
-4. 零残留瞬态热切与私有命名空间接管：独立线程等待 `init.svc.update_engine=running` 且确认 `zygote`（含 `zygote_secondary`）已完成 `CLONE_NEWNS` 命名空间隔离后，执行一次毫秒级瞬态注入：`ctl.stop update_engine` -> 将 `/dev/pabl_ota/pabl_ue_shim` 临时 bind-mount 至 `/system/bin/update_engine` -> `ctl.start update_engine`。`pabl_ue_shim` 启动即调用 `unshare(CLONE_NEWNS)` 并发起 `PREPARE_NS <pid>`；`pabld` 通过 `setns()` 进入该私有命名空间，先调用 `umount2("/system/bin/update_engine", MNT_DETACH)` 揭掉顶层 shim 以露出底层原厂二进制，再以只读多 `lowerdir` OverlayFS（`lowerdir=/dev/pabl_ota/lib64_layer:/system/lib64`）将 `libpabl_ue_hook.so` 仅暴露给该私有命名空间，并用 `tmpfs` 接管 `/dev/block/by-name` 与 `/dev/block/platform/soc/1d84000.ufshc/by-name` 指向影子 loop（其余目标分区全部直通真实物理分区）。`PREPARE_NS` 返回或超时后，`pabld` 立即在全局命名空间无条件卸载 `/system/bin/update_engine` 临时挂载，从而做到全局 `/proc/self/mountinfo` 零残留（不依赖 `try_umount` 或 SUSFS，也不牵连 `modules.img` 与 `/data` 卸载耗时）；同时通过 `pidfd_open` 监控 `update_engine` 进程存活，运行期意外退出时自动重注。
+4. 零残留瞬态热切与私有命名空间接管：独立线程等待 `init.svc.update_engine=running` 且确认 `zygote`（含 `zygote_secondary`）已完成 `CLONE_NEWNS` 命名空间隔离后，执行一次毫秒级瞬态注入：`ctl.stop update_engine` -> 将 `/dev/pabl_ota/pabl_ue_shim` 临时 bind-mount 至 `/system/bin/update_engine` -> `ctl.start update_engine`。`pabl_ue_shim` 启动即调用 `unshare(CLONE_NEWNS)` 并发起 `PREPARE_NS <pid>`；`pabld` 通过 `setns()` 进入该私有命名空间，先调用 `umount2("/system/bin/update_engine", MNT_DETACH)` 揭掉顶层 shim 以露出底层原厂二进制，再以只读多 `lowerdir` OverlayFS（`lowerdir=/dev/pabl_ota/lib64_layer:/system/lib64`）将 `libpabl_ue_hook.so` 仅暴露给该私有命名空间，并用 `tmpfs` 接管 `/dev/block/by-name` 与动态探测到的平台 `*.ufshc/by-name`（如 `/dev/block/bootdevice/by-name` 目标目录）指向影子 loop（其余目标分区全部直通真实物理分区）。`PREPARE_NS` 返回或超时后，`pabld` 立即在全局命名空间无条件卸载 `/system/bin/update_engine` 临时挂载，从而做到全局 `/proc/self/mountinfo` 零残留（不依赖 `try_umount` 或 SUSFS，也不牵连 `modules.img` 与 `/data` 卸载耗时）；同时通过 `pidfd_open` 监控 `update_engine` 进程存活，运行期意外退出时自动重注。
 5. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
 
 ### 2. Fail-Closed 切槽拦截与自动迁移流水线
@@ -101,14 +108,15 @@ bash android_ota/build_module.sh
 - 手动刷新与错误清理：可执行 `pabld update-prop` 立即重新计算描述状态；若需清除持久化错误提示（`/data/adb/pabl_ota/last_error.txt`），可执行 `pabld clear-error`。
 - 启动与守护进程日志：`/data/adb/pabl_ota/logs/pabld.log`、`/data/adb/pabl_ota/logs/service.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`
 - 最近一次迁移与错误摘要：`/data/adb/pabl_ota/last_migration.txt`、`/data/adb/pabl_ota/last_error.txt`
-- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_patch_ota`、`ksud_kmi`、`update_manifest_url`）
+- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_patch_ota`、`ksud_kmi`、`update_manifest_url`、`device_id` 与 `gpt_holes`）
 
 ## 模块自更新、极简 WebUI 与 `misc+0x2000` 更新联动
 
 模块通过 `module.prop` 中的 `updateJson` 对接 KernelSU 原生更新检查，并内置极简单页 WebUI（`webroot/index.html`，无 `action.sh`），通过 `ksu.exec()` 调用 `pabld` 管理模块与 PABL-FB 的版本检测及状态同步：
 
-- 统一清单 `update.json`：仓库根目录 `update.json` 同时包含 KernelSU 标准字段（`version`、`versionCode`、`zipUrl`、`changelog`）与扩展对象 `pabl_fb`（`version`、`versionCode`、`imgUrl`、`sha256`、`changelog`）。模块与 PABL-FB 的整数版本号（`versionCode`）均由 `git rev-list --count HEAD` 生成，版本名读取根目录 `VERSION`（格式 `vx.y.z[-rc1|-rc2|-dev|-beta]`）。
+- 统一多设备清单 `update.json`（`schemaVersion: 2`）：仓库根目录 `update.json` 保留 KernelSU 标准字段（`version`、`versionCode`、`zipUrl`、`changelog`）及向后兼容的顶层 `pabl_fb` 对象，同时支持 `"devices"` 映射表（按 `<soc>/<device>` 键名存放各机型 `version`、`versionCode`、`imgUrl`、`sha256`、`changelog` 与 `"aliases"` 别名列表）。模块与 PABL-FB 的整数版本号（`versionCode`）均由 `git rev-list --count HEAD` 生成，版本名读取根目录 `VERSION`（格式 `vx.y.z[-rc1|-rc2|-dev|-beta]`）；`scripts/generate_update_json.py` 支持 `--device-spec` 与可重复 `--device-entry` 生成多设备清单。
 - WebUI 功能（KernelSU 管理器内打开）：
+  - 设备识别与防跨机型误刷：从 `pabld update-hint-get --json` 获取当前 `effective_device`、`device_model` 与 `gpt_hole_count`；当远端 `update.json` 携带 `"devices"` 映射时，WebUI 按设备标识与 `aliases` 精确匹配对应机型条目，若无匹配项则主动拦截在线刷入按钮并提示不匹配。
   - 支持多语言国际化与实时语言切换：由 `webroot/i18n.js` 按需加载拆分在 `webroot/locales/` 下的独立语言包（`en.js`、`zh-CN.js`），启动时按 `?lang=`、已保存偏好与浏览器语言自动选择默认语言，并支持通过页面右上角语言选择器实时切换及 `localStorage` 持久化。
   - 读取并展示当前模块版本、正在运行的 PABL-FB 版本（来自 `ro.boot.pabl_fb.ver_code` / `ro.boot.pabl_fb.ver_name`，或 `/proc/bootconfig` / `/proc/cmdline`）、当前 `Primary Boot OS`（`misc+0x1000`）以及 `misc` 分区偏移 `0x2000` 处保存的更新提示状态。
   - 提供一键 `Reboot to PABL-FB` 按钮（当活动槽位宿主有效 PABL-FB 时可用）：向 `misc+0x1000` 写入一次性停留菜单标志（`OneShotAction = 1`），保留用户原有的 `Primary Boot OS`、屏幕日志与早期内核日志设置不变，并立即重启进入 PABL-FB 菜单。

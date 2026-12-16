@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 2,
   "version": "v0.3.0-dev",
   "versionCode": 81,
   "zipUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/pabl_ota_bridge.zip",
@@ -9,5 +10,19 @@
     "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_tb522_nosb_v4.img",
     "sha256": "",
     "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases"
+  },
+  "devices": {
+    "sm8750/lenovo-tb522": {
+      "version": "v0.3.0-dev",
+      "versionCode": 81,
+      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_tb522_nosb_v4.img",
+      "sha256": "",
+      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
+      "aliases": [
+        "mojito",
+        "TB522FU",
+        "lenovo-tb522"
+      ]
+    }
   }
 }

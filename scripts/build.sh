@@ -494,6 +494,7 @@ GEN_UPDATE_JSON="${GENERATE_UPDATE_JSON:-${CFG_RELEASE_GEN_UPDATE_JSON}}"
 if [ "${GEN_UPDATE_JSON}" -eq 1 ]; then
     echo "[8/8] Generating ${PRODUCT_OUT}/update.json..."
     python3 "${REPO_WIN}/scripts/generate_update_json.py" \
+        --device-spec "${CFG_SOC}/${CFG_DEVICE}" \
         --pabl-img "${IMAGES_OUT}/${CFG_OUTPUT_IMG}" \
         --out "${PRODUCT_OUT}/update.json"
 fi

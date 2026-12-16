@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
@@ -48,13 +49,22 @@ typedef struct {
 } pinned_part_cfg_t;
 
 typedef struct {
-    pinned_part_cfg_t pinned[MAX_PINNED_PARTS];
-    size_t            pinned_count;
-    int               check_oem_pubkey;
-    int               use_pinned_pabl_fb;
-    int               ksud_patch_ota;
-    char              ksud_kmi[64];
-    char              update_manifest_url[512];
+    pinned_part_cfg_t   pinned[MAX_PINNED_PARTS];
+    size_t              pinned_count;
+    int                 check_oem_pubkey;
+    int                 use_pinned_pabl_fb;
+    int                 ksud_patch_ota;
+    char                ksud_kmi[64];
+    char                update_manifest_url[512];
+    char                device_id[64];
+    char                gpt_holes_spec[512];
+    pabl_gpt_hole_def_t gpt_holes[PABL_MAX_GPT_HOLES];
+    size_t              gpt_hole_count;
+    int                 gpt_holes_config_error;
+    char                gpt_holes_config_err[160];
+    char                detected_device[64];
+    char                device_model[64];
+    char                effective_device_key[64];
 } pabld_config_t;
 
 typedef struct {
@@ -198,6 +208,64 @@ static char *trim_ws(char *s)
     return s;
 }
 
+static void read_android_prop_or_fallback(const char *prop_name, char *out, size_t out_sz);
+
+static void resolve_device_and_holes_profile(void)
+{
+    char prop_dev[64] = {0};
+    read_android_prop_or_fallback("ro.product.device", prop_dev, sizeof(prop_dev));
+    if (!prop_dev[0]) {
+        read_android_prop_or_fallback("ro.product.vendor.device", prop_dev, sizeof(prop_dev));
+    }
+    if (!prop_dev[0]) {
+        read_android_prop_or_fallback("ro.build.product", prop_dev, sizeof(prop_dev));
+    }
+    snprintf(g_cfg.detected_device, sizeof(g_cfg.detected_device), "%s",
+             prop_dev[0] ? prop_dev : "unknown");
+
+    char prop_model[64] = {0};
+    read_android_prop_or_fallback("ro.product.model", prop_model, sizeof(prop_model));
+    if (!prop_model[0]) {
+        read_android_prop_or_fallback("ro.product.vendor.model", prop_model, sizeof(prop_model));
+    }
+    snprintf(g_cfg.device_model, sizeof(g_cfg.device_model), "%s",
+             prop_model[0] ? prop_model : "unknown");
+
+    if (g_cfg.device_id[0] && strcasecmp(g_cfg.device_id, "auto") != 0) {
+        snprintf(g_cfg.effective_device_key, sizeof(g_cfg.effective_device_key), "%s",
+                 g_cfg.device_id);
+    } else if (strcmp(g_cfg.detected_device, "unknown") != 0) {
+        snprintf(g_cfg.effective_device_key, sizeof(g_cfg.effective_device_key), "%s",
+                 g_cfg.detected_device);
+    } else {
+        snprintf(g_cfg.effective_device_key, sizeof(g_cfg.effective_device_key), "%s",
+                 g_cfg.device_model);
+    }
+
+    g_cfg.gpt_hole_count = 0;
+    g_cfg.gpt_holes_config_error = 0;
+    g_cfg.gpt_holes_config_err[0] = '\0';
+
+    if (!g_cfg.gpt_holes_spec[0] || strcasecmp(g_cfg.gpt_holes_spec, "auto") == 0) {
+        size_t n = pabl_builtin_gpt_holes_for_device(g_cfg.effective_device_key,
+                                                     g_cfg.gpt_holes, PABL_MAX_GPT_HOLES);
+        if (n == 0 && strcmp(g_cfg.device_model, "unknown") != 0) {
+            n = pabl_builtin_gpt_holes_for_device(g_cfg.device_model,
+                                                  g_cfg.gpt_holes, PABL_MAX_GPT_HOLES);
+        }
+        g_cfg.gpt_hole_count = n;
+    } else {
+        if (pabl_parse_gpt_holes_spec(g_cfg.gpt_holes_spec,
+                                      g_cfg.gpt_holes, PABL_MAX_GPT_HOLES,
+                                      &g_cfg.gpt_hole_count,
+                                      g_cfg.gpt_holes_config_err,
+                                      sizeof(g_cfg.gpt_holes_config_err)) != 0) {
+            g_cfg.gpt_holes_config_error = 1;
+            g_cfg.gpt_hole_count = 0;
+        }
+    }
+}
+
 static void load_config(void)
 {
     memset(&g_cfg, 0, sizeof(g_cfg));
@@ -212,9 +280,12 @@ static void load_config(void)
     snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "auto");
     snprintf(g_cfg.update_manifest_url, sizeof(g_cfg.update_manifest_url),
              "%s", PABL_DEFAULT_UPDATE_JSON_URL);
+    snprintf(g_cfg.device_id, sizeof(g_cfg.device_id), "auto");
+    snprintf(g_cfg.gpt_holes_spec, sizeof(g_cfg.gpt_holes_spec), "auto");
 
     FILE *fp = fopen(PABL_CONFIG_PATH, "r");
     if (!fp) {
+        resolve_device_and_holes_profile();
         return;
     }
 
@@ -230,17 +301,19 @@ static void load_config(void)
 
         if (strcmp(k, "pinned_partitions") == 0) {
             g_cfg.pinned_count = 0;
-            char *tok = strtok(v, ",");
-            while (tok && g_cfg.pinned_count < MAX_PINNED_PARTS) {
-                char *p = trim_ws(tok);
-                if (*p) {
-                    snprintf(g_cfg.pinned[g_cfg.pinned_count].part_base,
-                             sizeof(g_cfg.pinned[0].part_base), "%s", p);
-                    snprintf(g_cfg.pinned[g_cfg.pinned_count].selinux_ctx,
-                             sizeof(g_cfg.pinned[0].selinux_ctx), "%s", default_ctx_for_part(p));
-                    g_cfg.pinned_count++;
+            if (strcasecmp(v, "none") != 0 && *v != '\0') {
+                char *tok = strtok(v, ",");
+                while (tok && g_cfg.pinned_count < MAX_PINNED_PARTS) {
+                    char *p = trim_ws(tok);
+                    if (*p) {
+                        snprintf(g_cfg.pinned[g_cfg.pinned_count].part_base,
+                                 sizeof(g_cfg.pinned[0].part_base), "%s", p);
+                        snprintf(g_cfg.pinned[g_cfg.pinned_count].selinux_ctx,
+                                 sizeof(g_cfg.pinned[0].selinux_ctx), "%s", default_ctx_for_part(p));
+                        g_cfg.pinned_count++;
+                    }
+                    tok = strtok(NULL, ",");
                 }
-                tok = strtok(NULL, ",");
             }
         } else if (strcmp(k, "check_oem_pubkey") == 0) {
             g_cfg.check_oem_pubkey = (atoi(v) != 0);
@@ -256,9 +329,17 @@ static void load_config(void)
             if (*v) {
                 snprintf(g_cfg.update_manifest_url, sizeof(g_cfg.update_manifest_url), "%s", v);
             }
+        } else if (strcmp(k, "device_id") == 0) {
+            if (*v) {
+                snprintf(g_cfg.device_id, sizeof(g_cfg.device_id), "%s", v);
+            }
+        } else if (strcmp(k, "gpt_holes") == 0) {
+            snprintf(g_cfg.gpt_holes_spec, sizeof(g_cfg.gpt_holes_spec), "%s",
+                     *v ? v : "none");
         }
     }
     fclose(fp);
+    resolve_device_and_holes_profile();
 }
 
 static int detect_active_slot(void)
@@ -411,6 +492,64 @@ static int get_fd_byte_size(int fd, uint64_t *out_sz)
     return 0;
 }
 
+static int resolve_platform_byname_dir(char *out_dir, size_t out_sz)
+{
+    if (!out_dir || out_sz == 0) return -1;
+    out_dir[0] = '\0';
+
+    char resolved[PATH_MAX];
+    if (realpath("/dev/block/bootdevice/by-name", resolved) != NULL) {
+        struct stat st;
+        if (stat(resolved, &st) == 0 && S_ISDIR(st.st_mode)) {
+            snprintf(out_dir, out_sz, "%s", resolved);
+            return 0;
+        }
+    }
+
+    DIR *d = opendir("/dev/block/platform/soc");
+    if (d) {
+        char first_cand[PATH_MAX] = {0};
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+            if (strstr(de->d_name, "ufshc") == NULL) continue;
+            char cand[PATH_MAX];
+            int n = snprintf(cand, sizeof(cand), "/dev/block/platform/soc/%s/by-name", de->d_name);
+            if (n <= 0 || (size_t)n >= sizeof(cand)) continue;
+            struct stat st;
+            if (stat(cand, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+            if (!first_cand[0]) {
+                snprintf(first_cand, sizeof(first_cand), "%s", cand);
+            }
+            char probe[PATH_MAX];
+            snprintf(probe, sizeof(probe), "%s/boot_a", cand);
+            if (access(probe, F_OK) == 0) {
+                snprintf(out_dir, out_sz, "%s", cand);
+                closedir(d);
+                return 0;
+            }
+            snprintf(probe, sizeof(probe), "%s/boot_b", cand);
+            if (access(probe, F_OK) == 0) {
+                snprintf(out_dir, out_sz, "%s", cand);
+                closedir(d);
+                return 0;
+            }
+        }
+        closedir(d);
+        if (first_cand[0]) {
+            snprintf(out_dir, out_sz, "%s", first_cand);
+            return 0;
+        }
+    }
+
+    struct stat st_fb;
+    if (stat(PABL_BYNAME_DIR_B, &st_fb) == 0 && S_ISDIR(st_fb.st_mode)) {
+        snprintf(out_dir, out_sz, "%s", PABL_BYNAME_DIR_B);
+        return 0;
+    }
+    return -1;
+}
+
 static int resolve_real_part_dev(const char *part_name, char *out_dev, size_t out_sz)
 {
     char link_path[PATH_MAX];
@@ -421,11 +560,14 @@ static int resolve_real_part_dev(const char *part_name, char *out_dev, size_t ou
         snprintf(out_dev, out_sz, "%s", resolved);
         return 0;
     }
-    snprintf(link_path, sizeof(link_path), "%s/%s", PABL_BYNAME_DIR_B, part_name);
-    if (realpath(link_path, resolved) != NULL) {
-        if (strlen(resolved) >= out_sz) return -1;
-        snprintf(out_dev, out_sz, "%s", resolved);
-        return 0;
+    char plat_byname[PATH_MAX];
+    if (resolve_platform_byname_dir(plat_byname, sizeof(plat_byname)) == 0) {
+        int n = snprintf(link_path, sizeof(link_path), "%s/%s", plat_byname, part_name);
+        if (n > 0 && (size_t)n < sizeof(link_path) && realpath(link_path, resolved) != NULL) {
+            if (strlen(resolved) >= out_sz) return -1;
+            snprintf(out_dev, out_sz, "%s", resolved);
+            return 0;
+        }
     }
     return -1;
 }
@@ -555,7 +697,9 @@ static int resolve_lun4_dev(char *out_dev, size_t out_sz, uint64_t *out_disk_sz,
         return -1;
     }
     uint64_t disk_sz = 0;
-    int vrc = pabl_validate_lun4_gpt_fd(fd, resolved_disk, &disk_sz, err, err_sz);
+    int vrc = pabl_validate_lun4_gpt_holes_fd(fd, resolved_disk,
+                                             g_cfg.gpt_holes, g_cfg.gpt_hole_count,
+                                             &disk_sz, err, err_sz);
     close(fd);
     if (vrc != 0) {
         return -1;
@@ -892,6 +1036,10 @@ static int is_stock_baseline_clean(int slot, char *reason_buf, size_t reason_sz)
     }
 
     if (!has_meta) {
+        if (g_cfg.pinned_count == 0) {
+            snprintf(reason_buf, reason_sz, "CLEAN (no pinned partitions)");
+            return 1;
+        }
         snprintf(reason_buf, reason_sz, "UNVERIFIED (missing baseline.meta)");
         return 0;
     }
@@ -1240,85 +1388,98 @@ static int setup_shadow_devices(void)
     detach_stale_loops();
     g_loop_count = 0;
 
-    char lun4_dev[PATH_MAX] = {0};
-    uint64_t lun4_sz = 0;
-    char lun4_err[256] = {0};
-    if (resolve_lun4_dev(lun4_dev, sizeof(lun4_dev), &lun4_sz, lun4_err, sizeof(lun4_err)) != 0) {
-        log_msg("ERROR", "resolve LUN4 failed: %s", lun4_err);
-        return -1;
-    }
-    pthread_mutex_lock(&g_ue_lock);
-    snprintf(g_lun4_dev, sizeof(g_lun4_dev), "%s", lun4_dev);
-    pthread_mutex_unlock(&g_ue_lock);
-    log_msg("INFO", "Resolved LUN4 whole-disk device: %s (%llu B)",
-            lun4_dev, (unsigned long long)lun4_sz);
-
-    int sde_fd = open(lun4_dev, O_RDONLY | O_CLOEXEC);
-    if (sde_fd < 0) {
-        log_msg("ERROR", "open %s failed: %s", lun4_dev, strerror(errno));
+    if (g_cfg.gpt_holes_config_error) {
+        log_msg("ERROR", "invalid gpt_holes config: %s", g_cfg.gpt_holes_config_err);
         return -1;
     }
 
-    /* 1. Setup RW loops for the 3 GPT hole partitions */
-    for (size_t i = 0; i < PABL_GPT_HOLE_COUNT; i++) {
-        const pabl_gpt_hole_def_t *h = &PABL_GPT_HOLES[i];
-        shadow_loop_t *sl = &g_loops[g_loop_count];
-        memset(sl, 0, sizeof(*sl));
-        snprintf(sl->byname_name, sizeof(sl->byname_name), "%s", h->name);
-        snprintf(sl->backing_path, sizeof(sl->backing_path), "%s/hole_%s.img", PABL_WORK_DIR, h->name);
-        snprintf(sl->selinux_ctx, sizeof(sl->selinux_ctx), "%s", h->selinux_ctx);
-        sl->is_hole = 1;
-        sl->hole_index = i;
+    if (g_cfg.gpt_hole_count > 0) {
+        char lun4_dev[PATH_MAX] = {0};
+        uint64_t lun4_sz = 0;
+        char lun4_err[256] = {0};
+        if (resolve_lun4_dev(lun4_dev, sizeof(lun4_dev), &lun4_sz, lun4_err, sizeof(lun4_err)) != 0) {
+            log_msg("ERROR", "resolve LUN4 failed: %s", lun4_err);
+            return -1;
+        }
+        pthread_mutex_lock(&g_ue_lock);
+        snprintf(g_lun4_dev, sizeof(g_lun4_dev), "%s", lun4_dev);
+        pthread_mutex_unlock(&g_ue_lock);
+        log_msg("INFO", "Resolved LUN4 whole-disk device: %s (%llu B, holes=%zu)",
+                lun4_dev, (unsigned long long)lun4_sz, g_cfg.gpt_hole_count);
 
-        int bfd = open(sl->backing_path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-        if (bfd < 0) {
-            close(sde_fd);
-            log_msg("ERROR", "create %s failed: %s", sl->backing_path, strerror(errno));
+        int sde_fd = open(lun4_dev, O_RDONLY | O_CLOEXEC);
+        if (sde_fd < 0) {
+            log_msg("ERROR", "open %s failed: %s", lun4_dev, strerror(errno));
             return -1;
         }
-        uint64_t off = h->first_lba * PABL_SECTOR_SIZE;
-        uint64_t byte_len = h->num_lbas * PABL_SECTOR_SIZE;
-        if (copy_fd_region(sde_fd, off, bfd, 0, byte_len) != 0) {
-            int cerr = errno;
-            close(bfd);
-            close(sde_fd);
-            log_msg("ERROR",
-                    "failed seeding GPT hole %s: copy from %s (off=%llu len=%llu disk_sz=%llu) failed: %s",
-                    h->name, lun4_dev, (unsigned long long)off,
-                    (unsigned long long)byte_len, (unsigned long long)lun4_sz,
-                    (cerr == ENODATA) ? "unexpected EOF" : strerror(cerr));
-            return -1;
-        }
-        if (fsync(bfd) != 0) {
-            int ferr = errno;
-            close(bfd);
-            close(sde_fd);
-            log_msg("ERROR", "failed seeding GPT hole %s: fsync %s failed: %s",
-                    h->name, sl->backing_path, strerror(ferr));
-            return -1;
-        }
-        if (pabl_sha256_fd(bfd, 0, byte_len, sl->init_sha256) != 0) {
-            int herr = errno;
-            close(bfd);
-            close(sde_fd);
-            log_msg("ERROR", "failed seeding GPT hole %s: sha256 %s failed: %s",
-                    h->name, sl->backing_path, strerror(herr));
-            return -1;
-        }
-        close(bfd);
 
-        if (attach_loop_device(sl->backing_path, 0, sl->selinux_ctx,
-                               &sl->loop_nr, sl->loop_dev, sizeof(sl->loop_dev)) != 0) {
-            close(sde_fd);
-            return -1;
+        /* 1. Setup RW loops for configured GPT hole partitions */
+        for (size_t i = 0; i < g_cfg.gpt_hole_count && g_loop_count < MAX_SHADOW_LOOPS; i++) {
+            const pabl_gpt_hole_def_t *h = &g_cfg.gpt_holes[i];
+            shadow_loop_t *sl = &g_loops[g_loop_count];
+            memset(sl, 0, sizeof(*sl));
+            snprintf(sl->byname_name, sizeof(sl->byname_name), "%s", h->name);
+            snprintf(sl->backing_path, sizeof(sl->backing_path), "%s/hole_%s.img", PABL_WORK_DIR, h->name);
+            snprintf(sl->selinux_ctx, sizeof(sl->selinux_ctx), "%s", h->selinux_ctx);
+            sl->is_hole = 1;
+            sl->hole_index = i;
+
+            int bfd = open(sl->backing_path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+            if (bfd < 0) {
+                close(sde_fd);
+                log_msg("ERROR", "create %s failed: %s", sl->backing_path, strerror(errno));
+                return -1;
+            }
+            uint64_t off = h->first_lba * PABL_SECTOR_SIZE;
+            uint64_t byte_len = h->num_lbas * PABL_SECTOR_SIZE;
+            if (copy_fd_region(sde_fd, off, bfd, 0, byte_len) != 0) {
+                int cerr = errno;
+                close(bfd);
+                close(sde_fd);
+                log_msg("ERROR",
+                        "failed seeding GPT hole %s: copy from %s (off=%llu len=%llu disk_sz=%llu) failed: %s",
+                        h->name, lun4_dev, (unsigned long long)off,
+                        (unsigned long long)byte_len, (unsigned long long)lun4_sz,
+                        (cerr == ENODATA) ? "unexpected EOF" : strerror(cerr));
+                return -1;
+            }
+            if (fsync(bfd) != 0) {
+                int ferr = errno;
+                close(bfd);
+                close(sde_fd);
+                log_msg("ERROR", "failed seeding GPT hole %s: fsync %s failed: %s",
+                        h->name, sl->backing_path, strerror(ferr));
+                return -1;
+            }
+            if (pabl_sha256_fd(bfd, 0, byte_len, sl->init_sha256) != 0) {
+                int herr = errno;
+                close(bfd);
+                close(sde_fd);
+                log_msg("ERROR", "failed seeding GPT hole %s: sha256 %s failed: %s",
+                        h->name, sl->backing_path, strerror(herr));
+                return -1;
+            }
+            close(bfd);
+
+            if (attach_loop_device(sl->backing_path, 0, sl->selinux_ctx,
+                                   &sl->loop_nr, sl->loop_dev, sizeof(sl->loop_dev)) != 0) {
+                close(sde_fd);
+                return -1;
+            }
+            log_msg("INFO", "GPT hole shadow: %s -> %s (LBA %llu..%llu)",
+                    sl->byname_name, sl->loop_dev,
+                    (unsigned long long)h->first_lba,
+                    (unsigned long long)(h->first_lba + h->num_lbas - 1));
+            g_loop_count++;
         }
-        log_msg("INFO", "GPT hole shadow: %s -> %s (LBA %llu..%llu)",
-                sl->byname_name, sl->loop_dev,
-                (unsigned long long)h->first_lba,
-                (unsigned long long)(h->first_lba + h->num_lbas - 1));
-        g_loop_count++;
+        close(sde_fd);
+    } else {
+        pthread_mutex_lock(&g_ue_lock);
+        snprintf(g_lun4_dev, sizeof(g_lun4_dev), "none");
+        pthread_mutex_unlock(&g_ue_lock);
+        log_msg("INFO", "No GPT holes configured (device=%s, spec=%s); skipping LUN4 hole shadow loops",
+                g_cfg.effective_device_key, g_cfg.gpt_holes_spec);
     }
-    close(sde_fd);
 
     /* 2. Setup RO shadow for active slot boot_<active> */
     {
@@ -1568,8 +1729,14 @@ static int handle_prepare_ns(pid_t target_pid)
         return -1;
     }
 
+    char plat_byname[PATH_MAX];
+    int has_plat_byname = (resolve_platform_byname_dir(plat_byname, sizeof(plat_byname)) == 0 &&
+                           strcmp(plat_byname, PABL_BYNAME_DIR_A) != 0);
+
     size_t cnt_a = snapshot_byname_symlinks(PABL_BYNAME_DIR_A, ents_a, MAX_SYMLINK_ENTS);
-    size_t cnt_b = snapshot_byname_symlinks(PABL_BYNAME_DIR_B, ents_b, MAX_SYMLINK_ENTS);
+    size_t cnt_b = has_plat_byname
+                       ? snapshot_byname_symlinks(plat_byname, ents_b, MAX_SYMLINK_ENTS)
+                       : 0;
 
     char ns_path[64];
     snprintf(ns_path, sizeof(ns_path), "/proc/%d/ns/mnt", (int)target_pid);
@@ -1617,7 +1784,7 @@ static int handle_prepare_ns(pid_t target_pid)
             _exit(7);
         }
         if (inject_ns_mount(PABL_BYNAME_DIR_A, ents_a, cnt_a) != 0) _exit(3);
-        if (inject_ns_mount(PABL_BYNAME_DIR_B, ents_b, cnt_b) != 0) _exit(4);
+        if (has_plat_byname && inject_ns_mount(plat_byname, ents_b, cnt_b) != 0) _exit(4);
         _exit(0);
     }
 
@@ -2208,8 +2375,8 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         close(pfd);
     }
 
-    /* 3. Flush modified GPT holes to validated LUN4 whole-disk */
-    {
+    /* 3. Flush modified GPT holes to validated LUN4 whole-disk (if configured) */
+    if (g_cfg.gpt_hole_count > 0) {
         char lun4_dev[PATH_MAX] = {0};
         uint64_t lun4_sz = 0;
         if (resolve_lun4_dev(lun4_dev, sizeof(lun4_dev), &lun4_sz, err, err_sz) != 0) {
@@ -2220,7 +2387,8 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         char initial_lun4[PATH_MAX];
         snprintf(initial_lun4, sizeof(initial_lun4), "%s", g_lun4_dev);
         pthread_mutex_unlock(&g_ue_lock);
-        if (initial_lun4[0] != '\0' && strcmp(lun4_dev, initial_lun4) != 0) {
+        if (initial_lun4[0] != '\0' && strcmp(initial_lun4, "none") != 0 &&
+            strcmp(lun4_dev, initial_lun4) != 0) {
             free(front_buf);
             snprintf(err, err_sz, "LUN4 device changed unexpectedly (%s -> %s)",
                      initial_lun4, lun4_dev);
@@ -2239,7 +2407,8 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         for (size_t i = 0; i < g_loop_count; i++) {
             shadow_loop_t *sl = &g_loops[i];
             if (!sl->is_hole) continue;
-            const pabl_gpt_hole_def_t *h = &PABL_GPT_HOLES[sl->hole_index];
+            if (sl->hole_index >= g_cfg.gpt_hole_count) continue;
+            const pabl_gpt_hole_def_t *h = &g_cfg.gpt_holes[sl->hole_index];
             uint64_t byte_len = h->num_lbas * PABL_SECTOR_SIZE;
 
             int lfd = open(sl->loop_dev, O_RDONLY | O_CLOEXEC);
@@ -2294,6 +2463,8 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         }
         close(sde_fd);
         restore_block_ro(lun4_dev, sde_had_fro, sde_old_fro, sde_old_blkro);
+    } else {
+        log_msg("INFO", "No GPT holes configured; skipping LUN4 hole flush");
     }
 
     /* 4. Archive pure stock target pinned partitions (abl, xbl) before overwriting */
@@ -4364,6 +4535,11 @@ static int cmd_update_hint_get(int argc, char **argv)
         printf("\"update_active\":%s,", update_active ? "true" : "false");
         printf("\"error\":"); print_json_escaped(err); printf(",");
         printf("\"manifest_url\":"); print_json_escaped(g_cfg.update_manifest_url); printf(",");
+        printf("\"device_id\":"); print_json_escaped(g_cfg.device_id); printf(",");
+        printf("\"detected_device\":"); print_json_escaped(g_cfg.detected_device); printf(",");
+        printf("\"device_model\":"); print_json_escaped(g_cfg.device_model); printf(",");
+        printf("\"effective_device\":"); print_json_escaped(g_cfg.effective_device_key); printf(",");
+        printf("\"gpt_hole_count\":%zu,", g_cfg.gpt_hole_count);
         printf("\"active_slot\":"); print_json_escaped((slot >= 0) ? slot_suffix(slot) : "unknown"); printf(",");
         printf("\"boot_a_has_pabl\":%s,", boot_a_pabl ? "true" : "false");
         printf("\"boot_b_has_pabl\":%s,", boot_b_pabl ? "true" : "false");
@@ -4391,6 +4567,8 @@ static int cmd_update_hint_get(int argc, char **argv)
     printf("Running PABL-FB   : %s (#%u)\n", run_pabl_name, run_pabl_code);
     printf("Primary Boot OS   : %s%s\n", primary_os_str,
            (oneshot_action == PABL_ONESHOT_FASTBOOT_MENU) ? " [one-shot PABL-FB armed]" : "");
+    printf("Device Profile    : %s (model=%s, device_id=%s, gpt_holes=%zu)\n",
+           g_cfg.effective_device_key, g_cfg.device_model, g_cfg.device_id, g_cfg.gpt_hole_count);
     printf("Manifest URL      : %s\n", g_cfg.update_manifest_url);
     if (io_rc != 0) {
         fprintf(stderr, "misc+0x2000 Error : %s\n", err);
@@ -4827,11 +5005,18 @@ static int cmd_status(void)
     int slot = detect_active_slot();
     char fp[256] = {0};
     get_build_fingerprint(fp, sizeof(fp));
+    printf("Device Profile    : %s (model=%s, device_id=%s, gpt_holes=%zu, spec=%s)\n",
+           g_cfg.effective_device_key, g_cfg.device_model, g_cfg.device_id,
+           g_cfg.gpt_hole_count, g_cfg.gpt_holes_spec);
     printf("Active Slot       : %s\n", (slot >= 0) ? slot_suffix(slot) : "unknown");
     printf("Build Fingerprint : %s\n", fp);
     printf("Pinned Partitions :");
-    for (size_t i = 0; i < g_cfg.pinned_count; i++) {
-        printf(" %s", g_cfg.pinned[i].part_base);
+    if (g_cfg.pinned_count == 0) {
+        printf(" (none)");
+    } else {
+        for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+            printf(" %s", g_cfg.pinned[i].part_base);
+        }
     }
     printf("\n");
 
@@ -5015,6 +5200,8 @@ static int cmd_status(void)
 
     if (!alive) {
         printf("Shadow Devices    : UNKNOWN (daemon offline)\n");
+    } else if (holes_ready == 1 && strcmp(lun4, "none") == 0) {
+        printf("Shadow Devices    : READY (loops=%lu, gpt_holes=none)\n", loops);
     } else if (holes_ready == 1) {
         printf("Shadow Devices    : READY (loops=%lu, lun4=%s)\n", loops, lun4);
     } else if (holes_ready == 0) {

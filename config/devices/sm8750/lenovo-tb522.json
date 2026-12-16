@@ -3,6 +3,7 @@
   "silicon": "Sm8750",
   "device": "lenovo-tb522",
   "product_tag": "TB522",
+  "aliases": ["mojito", "TB522FU", "lenovo-tb522"],
   "package": "PakalaPkg",
   "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
   "fd_filename": "SM8750_EFI.fd",

@@ -3,6 +3,7 @@
   "silicon": "Sm8750",
   "device": "nubia-rm10",
   "product_tag": "RM10",
+  "aliases": ["NX789S", "nubia-rm10"],
   "package": "PakalaPkg",
   "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
   "fd_filename": "SM8750_EFI.fd",

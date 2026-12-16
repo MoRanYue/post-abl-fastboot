@@ -50,6 +50,7 @@
 <div class="box">
   <h2 data-i18n="sec1.title">1. Current Versions &amp; Slot Status</h2>
   <table>
+    <tr><th data-i18n="sec1.device">Device Profile</th><td id="v_device">-</td></tr>
     <tr><th data-i18n="sec1.moduleVersion">Module Version</th><td id="v_mod">-</td></tr>
     <tr><th data-i18n="sec1.runningPabl">Running PABL-FB</th><td id="v_pabl">-</td></tr>
     <tr><th data-i18n="sec1.activeSlot">Active Slot</th><td id="v_slot">-</td></tr>
@@ -80,6 +81,7 @@
     <button onclick="checkUpdates()" data-i18n="sec2.checkUpdatesBtn">Check Updates &amp; Sync misc+0x2000</button>
   </div>
   <table id="upd_tbl" style="display:none;">
+    <tr><th data-i18n="sec2.matchedDevice">Matched Device</th><td id="r_dev">-</td></tr>
     <tr><th data-i18n="sec2.remoteModule">Remote Module</th><td id="r_mod">-</td></tr>
     <tr><th data-i18n="sec2.remotePabl">Remote PABL-FB</th><td id="r_pabl">-</td></tr>
     <tr><th data-i18n="sec2.pablSha256">PABL-FB SHA-256</th><td id="r_sha">-</td></tr>
@@ -104,7 +106,7 @@
   </div>
   <div class="row sub">
     <b data-i18n="sec3.localPathTitle">Local Device Path (BootImg + BootShim/UEFI magic check):</b><br>
-    <input id="local_pabl_path" type="text" style="width:100%;" placeholder="/sdcard/Download/uefi_tb522_nosb_v4.img">
+    <input id="local_pabl_path" type="text" style="width:100%;" placeholder="/sdcard/Download/pabl_fb_v4.img">
     <div class="row">
       <button id="btn_flash_path" onclick="flashLocalPath()" data-i18n="sec3.flashPathBtn">Flash Local Path</button>
     </div>
@@ -268,9 +270,68 @@ function updateRebootButton() {
   }
 }
 
+function resolveRemotePabl(data, st) {
+  var devices = (data && data.devices && typeof data.devices === "object" && !Array.isArray(data.devices))
+    ? data.devices
+    : null;
+  var keys = devices ? Object.keys(devices) : [];
+  if (keys.length === 0) {
+    return {
+      entry: (data && data.pabl_fb && typeof data.pabl_fb === "object") ? data.pabl_fb : {},
+      matchedKey: "(legacy)",
+      mismatch: false
+    };
+  }
+
+  var candidates = [];
+  function pushCand(v) {
+    if (!v) return;
+    var s = String(v).trim().toLowerCase();
+    if (!s || s === "unknown" || s === "auto") return;
+    if (candidates.indexOf(s) === -1) candidates.push(s);
+  }
+  if (st) {
+    pushCand(st.device_id);
+    pushCand(st.effective_device);
+    pushCand(st.detected_device);
+    pushCand(st.device_model);
+  }
+
+  for (var ci = 0; ci < candidates.length; ci++) {
+    var cand = candidates[ci];
+    for (var ki = 0; ki < keys.length; ki++) {
+      var k = keys[ki];
+      var ent = devices[k];
+      if (!ent || typeof ent !== "object") continue;
+      if (k.toLowerCase() === cand) {
+        return { entry: ent, matchedKey: k, mismatch: false };
+      }
+      var slashIdx = k.lastIndexOf("/");
+      if (slashIdx >= 0 && k.slice(slashIdx + 1).toLowerCase() === cand) {
+        return { entry: ent, matchedKey: k, mismatch: false };
+      }
+      if (Array.isArray(ent.aliases)) {
+        for (var ai = 0; ai < ent.aliases.length; ai++) {
+          if (String(ent.aliases[ai] || "").trim().toLowerCase() === cand) {
+            return { entry: ent, matchedKey: k, mismatch: false };
+          }
+        }
+      }
+    }
+  }
+
+  return { entry: null, matchedKey: "", mismatch: true };
+}
+
 function updateOnlineFlashButton() {
   var btn = document.getElementById("btn_flash_online");
   var hint = document.getElementById("online_flash_hint");
+  if (gRemoteData && gRemoteData.deviceMismatch) {
+    btn.disabled = true;
+    hint.className = "err";
+    hint.textContent = t("sec3.onlineHintDeviceMismatch");
+    return;
+  }
   if (!gRemotePabl || !gRemotePabl.imgUrl) {
     btn.disabled = true;
     hint.className = "warn";
@@ -341,6 +402,10 @@ function renderState() {
     updateRebootButton();
     return;
   }
+  document.getElementById("v_device").textContent =
+    (st.effective_device || t("val.unknown")) +
+    " (model=" + (st.device_model || t("val.unknown")) +
+    ", gpt_holes=" + (typeof st.gpt_hole_count === "number" ? st.gpt_hole_count : 0) + ")";
   document.getElementById("v_mod").textContent = st.module_version + " (#" + st.module_version_code + ")";
   document.getElementById("v_pabl").textContent = st.running_pabl_name + " (#" + st.running_pabl_code + ")";
   document.getElementById("v_slot").textContent = st.active_slot || t("val.unknown");
@@ -382,11 +447,15 @@ function renderRemoteUpdates() {
   var pablNew = d.rPablCode > localPabl;
 
   document.getElementById("upd_tbl").style.display = "table";
+  document.getElementById("r_dev").textContent = d.deviceMismatch
+    ? t("sec2.deviceUnmatched", { device: d.localDevice || t("val.unknown") })
+    : (d.matchedDevice || "(legacy)");
   document.getElementById("r_mod").textContent =
     d.rModVer + " (#" + d.rModCode + ") — " + (modNew ? t("sec2.updateAvailable") : t("sec2.upToDate"));
-  document.getElementById("r_pabl").textContent =
-    d.rPablVer + " (#" + d.rPablCode + ") — " + (pablNew ? t("sec2.updateAvailable") : t("sec2.upToDate"));
-  document.getElementById("r_sha").textContent = d.rSha || t("val.notPublished");
+  document.getElementById("r_pabl").textContent = d.deviceMismatch
+    ? t("sec2.deviceUnmatched", { device: d.localDevice || t("val.unknown") })
+    : (d.rPablVer + " (#" + d.rPablCode + ") — " + (pablNew ? t("sec2.updateAvailable") : t("sec2.upToDate")));
+  document.getElementById("r_sha").textContent = d.deviceMismatch ? "-" : (d.rSha || t("val.notPublished"));
 
   var links = [];
   if (d.zipUrl) links.push('<a href="' + escapeAttr(d.zipUrl) + '">' + escapeHtml(t("sec2.linkModuleZip")) + '</a>');
@@ -457,26 +526,33 @@ async function checkUpdates() {
 
     var rModCode = Number(data.versionCode || 0);
     var rModVer = String(data.version || t("val.unknown"));
-    var pf = data.pabl_fb || {};
-    var rPablCode = Number(pf.versionCode || 0);
-    var rPablVer = String(pf.version || t("val.unknown"));
-    var rSha = String(pf.sha256 || "").trim();
+    var resolved = resolveRemotePabl(data, gState);
+    var pf = resolved.entry || {};
+    var rPablCode = resolved.mismatch ? 0 : Number(pf.versionCode || 0);
+    var rPablVer = resolved.mismatch ? t("val.none") : String(pf.version || t("val.unknown"));
+    var rSha = resolved.mismatch ? "" : String(pf.sha256 || "").trim();
+    var localDevLabel = gState ? (gState.effective_device || gState.detected_device || t("val.unknown")) : t("val.unknown");
 
-    gRemotePabl = {
-      version: rPablVer,
-      versionCode: rPablCode,
-      imgUrl: String(pf.imgUrl || "").trim(),
-      sha256: rSha
-    };
+    gRemotePabl = resolved.mismatch
+      ? null
+      : {
+          version: rPablVer,
+          versionCode: rPablCode,
+          imgUrl: String(pf.imgUrl || "").trim(),
+          sha256: rSha
+        };
     gRemoteData = {
+      matchedDevice: resolved.matchedKey,
+      deviceMismatch: resolved.mismatch,
+      localDevice: localDevLabel,
       rModCode: rModCode,
       rModVer: rModVer,
       rPablCode: rPablCode,
       rPablVer: rPablVer,
       rSha: rSha,
       zipUrl: String(data.zipUrl || "").trim(),
-      imgUrl: String(pf.imgUrl || "").trim(),
-      changelog: String(pf.changelog || "").trim()
+      imgUrl: resolved.mismatch ? "" : String(pf.imgUrl || "").trim(),
+      changelog: resolved.mismatch ? "" : String(pf.changelog || "").trim()
     };
     updateOnlineFlashButton();
     renderRemoteUpdates();
@@ -484,9 +560,9 @@ async function checkUpdates() {
     var localMod = gState ? Number(gState.module_version_code || 0) : 0;
     var localPabl = gState ? Number(gState.running_pabl_code || 0) : 0;
     var modNew = rModCode > localMod;
-    var pablNew = rPablCode > localPabl;
+    var pablNew = (!resolved.mismatch) && (rPablCode > localPabl);
 
-    if (rPablCode > 0 && rPablVer) {
+    if (!resolved.mismatch && rPablCode > 0 && rPablVer) {
       var cmd = "update-hint-set --pabl-code " + shQuote(rPablCode) +
                 " --pabl-name " + shQuote(rPablVer) +
                 " --mod-code " + shQuote(rModCode) +
@@ -496,7 +572,11 @@ async function checkUpdates() {
       await runPabld(cmd);
     }
     await loadState();
-    setMsgKey("msg.checkUpdatesDone", null, (modNew || pablNew) ? "warn" : "ok");
+    if (resolved.mismatch) {
+      setMsgKey("msg.remoteDeviceMismatch", { device: localDevLabel }, "warn");
+    } else {
+      setMsgKey("msg.checkUpdatesDone", null, (modNew || pablNew) ? "warn" : "ok");
+    }
   } catch (e) {
     setMsgKey("msg.checkUpdatesFailed", { error: e.message }, "err");
   }
