@@ -11,6 +11,7 @@
   gAndromedaPkgTokenSpaceGuid.PcdSmbiosBoardModel|"RM10"
 
   gAndromedaPkgTokenSpaceGuid.PcdABLProduct|"Pakala"
+  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard|FALSE
 
 [PcdsDynamicDefault.common]
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution|1216

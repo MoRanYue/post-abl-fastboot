@@ -88,6 +88,7 @@
 #include <Library/DevicePathLib.h>
 #include <Library/FastbootMenu.h>
 #include <Library/OemPlatformLib.h>
+#include <Library/PablHwWdog.h>
 #include <Library/TrailingBoot.h>
 #include <Library/UefiLib.h>
 
@@ -217,6 +218,11 @@ BootFromEsp (IN EFI_HANDLE ParentImageHandle)
   UINTN Index;
   CONST CHAR16 *EspPath = L"\\EFI\\BOOT\\BOOTAA64.EFI";
 
+  if (PablGhWdogIsEnabled ()) {
+    PablGhWdogDisarm ();
+    DEBUG ((EFI_D_WARN, "BootFromEsp: HW WDOG guard disarmed\n"));
+  }
+
   DEBUG ((EFI_D_WARN, "\f"));
   gST->ConOut->ClearScreen (gST->ConOut);
   Print (L"PABL-FB UEFI: Connecting block & filesystem devices...\r\n");
@@ -343,6 +349,10 @@ BootFromTrailingKernel (
           "BootFromTrailingKernel: loaded %u bytes (hv=%u) from %s @ 0x%lx\n",
           ImageSize, Meta.HeaderVersion, BootPartName, Meta.PayloadOffset));
 
+  if (IsBootHwWdogEnabled ()) {
+    PablGhWdogArm (FixedPcdGet32 (PcdBootHwWdogTimeoutMs), NULL, NULL);
+  }
+
   ResetBootDevImage ();
   Info.Images[0].ImageBuffer = ImageBuf;
   Info.Images[0].ImageSize = ImageSize;
@@ -383,12 +393,19 @@ BootFromTrailingKernel (
     goto out;
   }
 
+  if (PablGhWdogIsEnabled ()) {
+    PablGhWdogPet ();
+  }
+
   Status = BootLinux (&Info);
   DEBUG ((EFI_D_ERROR,
           "BootFromTrailingKernel: BootLinux returned %r\n",
           Status));
 
 out:
+  if (PablGhWdogIsEnabled ()) {
+    PablGhWdogDisarm ();
+  }
   FreePages (ImageBuf,
              EFI_SIZE_TO_PAGES (ALIGN_VALUE (ImageSize, BOOT_IMG_MAX_PAGE_SIZE)));
   return Status;
@@ -426,6 +443,10 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 
   DEBUG ((EFI_D_WARN, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
 
+  if (PablGhWdogIsEnabled ()) {
+    PablGhWdogPet ();
+  }
+
   BootStatsSetInitTimeStamp ();
 
   Status = InitThreadUnsafeStack ();
@@ -443,6 +464,22 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   ConnectAllBlockDevices ();
 
   ConsumePostAblOneShotAndInitCfg (&OneShotAction);
+  if (IsBootHwWdogEnabled ()) {
+    UINT32 WdogMs = FixedPcdGet32 (PcdBootHwWdogTimeoutMs);
+    UINT64 SetRet = 0;
+    UINT64 EnRet  = 0;
+
+    PablGhWdogArm (WdogMs, &SetRet, &EnRet);
+    DEBUG ((EFI_D_WARN,
+            "LinuxLoader: HW WDOG guard active (%u ms, set=0x%x en=0x%x)\n",
+            WdogMs,
+            (UINT32)SetRet,
+            (UINT32)EnRet));
+  } else if (PablGhWdogIsEnabled ()) {
+    PablGhWdogDisarm ();
+    DEBUG ((EFI_D_WARN,
+            "LinuxLoader: HW WDOG guard disarmed (misc override off)\n"));
+  }
   DisplayBootExecutingOverlay ();
 
   // Initialize verified boot & Read Device Info (non-fatal)
@@ -638,6 +675,10 @@ fastboot:
       ClearBootToRecoveryRequest ();
 
       DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
+      if (PablGhWdogIsEnabled ()) {
+        PablGhWdogDisarm ();
+        DEBUG ((EFI_D_WARN, "LinuxLoader: HW WDOG guard disarmed for Fastboot UI\n"));
+      }
       if (!FastbootLogFlushed) {
         FlushMuRingLogToLogFs ("fastboot-init");
         FastbootLogFlushed = TRUE;

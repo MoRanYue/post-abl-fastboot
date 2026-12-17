@@ -143,3 +143,5 @@
   gQcomTokenSpaceGuid.EnableDisplayMenu
   gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei
   gAndromedaPkgTokenSpaceGuid.PcdABLProduct
+  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
+  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs

@@ -1,6 +1,6 @@
 --- a/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
 +++ b/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
-@@ -83,6 +83,13 @@
+@@ -83,6 +83,14 @@
  #include <Library/HypervisorMvCalls.h>
  #include <Library/UpdateCmdLine.h>
  #include <Protocol/EFICardInfo.h>
@@ -9,12 +9,13 @@
 +#include <Library/DevicePathLib.h>
 +#include <Library/FastbootMenu.h>
 +#include <Library/OemPlatformLib.h>
++#include <Library/PablHwWdog.h>
 +#include <Library/TrailingBoot.h>
 +#include <Library/UefiLib.h>
  
  #define MAX_APP_STR_LEN 64
  #define MAX_NUM_FS 10
-@@ -93,12 +100,13 @@
+@@ -93,12 +101,13 @@
                                 BOOLEAN *SetRotAndBootStateAndVBH);
  #endif
  
@@ -29,7 +30,7 @@
  STATIC UINT32 BootDeviceType = EFI_MAX_FLASH_TYPE;
  
  // This function is used to Deactivate MDTP by entering recovery UI
-@@ -149,54 +157,6 @@
+@@ -149,54 +158,6 @@
    return Status;
  }
  
@@ -84,7 +85,7 @@
  BOOLEAN IsABRetryCountUpdateRequired (VOID)
  {
   BOOLEAN BatteryStatus;
-@@ -248,28 +208,223 @@
+@@ -248,28 +209,243 @@
  
   **/
  
@@ -96,6 +97,11 @@
 +  EFI_HANDLE *Handles = NULL;
 +  UINTN Index;
 +  CONST CHAR16 *EspPath = L"\\EFI\\BOOT\\BOOTAA64.EFI";
++
++  if (PablGhWdogIsEnabled ()) {
++    PablGhWdogDisarm ();
++    DEBUG ((EFI_D_WARN, "BootFromEsp: HW WDOG guard disarmed\n"));
++  }
 +
 +  DEBUG ((EFI_D_WARN, "\f"));
 +  gST->ConOut->ClearScreen (gST->ConOut);
@@ -223,6 +229,10 @@
 +          "BootFromTrailingKernel: loaded %u bytes (hv=%u) from %s @ 0x%lx\n",
 +          ImageSize, Meta.HeaderVersion, BootPartName, Meta.PayloadOffset));
 +
++  if (IsBootHwWdogEnabled ()) {
++    PablGhWdogArm (FixedPcdGet32 (PcdBootHwWdogTimeoutMs), NULL, NULL);
++  }
++
 +  ResetBootDevImage ();
 +  Info.Images[0].ImageBuffer = ImageBuf;
 +  Info.Images[0].ImageSize = ImageSize;
@@ -263,12 +273,19 @@
 +    goto out;
 +  }
 +
++  if (PablGhWdogIsEnabled ()) {
++    PablGhWdogPet ();
++  }
++
 +  Status = BootLinux (&Info);
 +  DEBUG ((EFI_D_ERROR,
 +          "BootFromTrailingKernel: BootLinux returned %r\n",
 +          Status));
 +
 +out:
++  if (PablGhWdogIsEnabled ()) {
++    PablGhWdogDisarm ();
++  }
 +  FreePages (ImageBuf,
 +             EFI_SIZE_TO_PAGES (ALIGN_VALUE (ImageSize, BOOT_IMG_MAX_PAGE_SIZE)));
 +  return Status;
@@ -318,10 +335,14 @@
 -         (UINTN)LinuxLoaderEntry));
 +
 +  DEBUG ((EFI_D_WARN, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
++
++  if (PablGhWdogIsEnabled ()) {
++    PablGhWdogPet ();
++  }
  
    BootStatsSetInitTimeStamp ();
  
-@@ -278,66 +433,76 @@
+@@ -278,66 +454,92 @@
    if (Status != EFI_SUCCESS) {
      DEBUG ((EFI_D_ERROR, "Unable to Allocate memory for Unsafe Stack: %r\n",
              Status));
@@ -341,10 +362,25 @@
 -    FlashlessBoot = TRUE;
 -    /* In flashless boot avoid all access to secondary storage during boot */
 -    goto flashless_boot;
--  }
 +  ConnectAllBlockDevices ();
 +
 +  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
++  if (IsBootHwWdogEnabled ()) {
++    UINT32 WdogMs = FixedPcdGet32 (PcdBootHwWdogTimeoutMs);
++    UINT64 SetRet = 0;
++    UINT64 EnRet  = 0;
++
++    PablGhWdogArm (WdogMs, &SetRet, &EnRet);
++    DEBUG ((EFI_D_WARN,
++            "LinuxLoader: HW WDOG guard active (%u ms, set=0x%x en=0x%x)\n",
++            WdogMs,
++            (UINT32)SetRet,
++            (UINT32)EnRet));
++  } else if (PablGhWdogIsEnabled ()) {
++    PablGhWdogDisarm ();
++    DEBUG ((EFI_D_WARN,
++            "LinuxLoader: HW WDOG guard disarmed (misc override off)\n"));
+   }
 +  DisplayBootExecutingOverlay ();
  
 -  // Initialize verified boot & Read Device Info
@@ -401,13 +437,6 @@
 +            OneShotAction));
 +    Status = GetKeyPress (&KeyPressed);
 +    if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
-+      BootIntoFastboot = TRUE;
-+    } else {
-+      BootIntoFastboot = FALSE;
-+    }
-+  } else if (GetPrimaryBootTarget () != POST_ABL_PRIMARY_BOOT_FASTBOOT) {
-+    Status = GetKeyPress (&KeyPressed);
-+    if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
        BootIntoFastboot = TRUE;
 -    if (KeyPressed == SCAN_UP)
 -      BootIntoRecovery = TRUE;
@@ -416,6 +445,13 @@
 -  } else if (Status == EFI_DEVICE_ERROR) {
 -    DEBUG ((EFI_D_ERROR, "Error reading key status: %r\n", Status));
 -    goto stack_guard_update_default;
++    } else {
++      BootIntoFastboot = FALSE;
++    }
++  } else if (GetPrimaryBootTarget () != POST_ABL_PRIMARY_BOOT_FASTBOOT) {
++    Status = GetKeyPress (&KeyPressed);
++    if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
++      BootIntoFastboot = TRUE;
 +    } else {
 +      BootIntoFastboot = FALSE;
 +    }
@@ -436,7 +472,7 @@
    }
  
    switch (BootReason) {
-@@ -346,34 +511,38 @@
+@@ -346,34 +548,38 @@
      break;
    case RECOVERY_MODE:
      BootIntoRecovery = TRUE;
@@ -485,7 +521,7 @@
      }
      break;
    case SILENT_MODE:
-@@ -391,7 +560,7 @@
+@@ -391,7 +597,7 @@
    default:
      if (BootReason != NORMAL_MODE) {
        DEBUG ((EFI_D_ERROR,
@@ -494,7 +530,7 @@
               BootReason));
      }
      break;
-@@ -401,84 +570,114 @@
+@@ -401,84 +607,118 @@
    if (Status != EFI_SUCCESS)
      DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
  
@@ -628,6 +664,10 @@
 +      ClearBootToRecoveryRequest ();
 +
 +      DEBUG ((EFI_D_WARN, "Launching fastboot UI...\n"));
++      if (PablGhWdogIsEnabled ()) {
++        PablGhWdogDisarm ();
++        DEBUG ((EFI_D_WARN, "LinuxLoader: HW WDOG guard disarmed for Fastboot UI\n"));
++      }
 +      if (!FastbootLogFlushed) {
 +        FlushMuRingLogToLogFs ("fastboot-init");
 +        FastbootLogFlushed = TRUE;
@@ -747,7 +787,15 @@
  
  [Packages]
  	ArmPkg/ArmPkg.dec
-@@ -102,12 +127,7 @@
+@@ -80,6 +105,7 @@
+ 	ArmPlatformPkg/ArmPlatformPkg.dec
+ 	MdeModulePkg/MdeModulePkg.dec
+ 	QcomModulePkg/QcomModulePkg.dec
++	AndromedaPkg/AndromedaPkg.dec
+ 
+ [LibraryClasses]
+ 	DxeServicesTableLib
+@@ -102,12 +128,7 @@
  	StackCanary
  	FastbootLib
  	UbsanLib
@@ -761,7 +809,7 @@
  
  [Guids]
  	gEfiFileInfoGuid
-@@ -135,7 +155,7 @@
+@@ -135,7 +156,7 @@
  	gEfiUfsLU5Guid
  	gEfiUfsLU6Guid
  	gEfiUfsLU7Guid
@@ -770,12 +818,13 @@
  
  [Protocols]
  	gEfiSimpleTextInputExProtocolGuid
-@@ -158,7 +178,7 @@
+@@ -158,7 +179,8 @@
  	gQcomRngProtocolGuid
  
  [FixedPcd]
 -        gQcomTokenSpaceGuid.EnableMdtpSupport
 +	gQcomTokenSpaceGuid.EnableMdtpSupport
++	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
  
  [Depex]
  	TRUE
@@ -1107,7 +1156,7 @@
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,121 @@
+@@ -29,7 +29,128 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -1130,6 +1179,10 @@
 +#define POST_ABL_PRIMARY_BOOT_FASTBOOT  0U
 +#define POST_ABL_PRIMARY_BOOT_ESP       1U
 +#define POST_ABL_PRIMARY_BOOT_ANDROID   2U
++
++#define POST_ABL_BOOT_WDOG_DEFAULT      0U
++#define POST_ABL_BOOT_WDOG_OFF          1U
++#define POST_ABL_BOOT_WDOG_ON           2U
 +
 +#define PABL_UPD_MISC_OFFSET            0x2000U
 +#define PABL_UPD_MISC_MAGIC             0x55424150U /* 'PABU' */
@@ -1214,6 +1267,9 @@
 +EFI_STATUS SetScreenLogDisplayEnabled (IN BOOLEAN Enabled);
 +BOOLEAN IsRecordEarlyKlogEnabled (VOID);
 +EFI_STATUS SetRecordEarlyKlogEnabled (IN BOOLEAN Enabled);
++UINT8 GetBootHwWdogMode (VOID);
++BOOLEAN IsBootHwWdogEnabled (VOID);
++EFI_STATUS SetBootHwWdogMode (IN UINT8 Mode);
 +EFI_STATUS RequestPostAblOneShotAction (IN UINT8 OneShotAction);
 +EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 +VOID RebootToPostAblFastboot (VOID);
@@ -2605,7 +2661,7 @@
  	gChargerExProtocolGuid
  	gEfiLimitsProtocolGuid
  	gEfiQcomVerifiedBootProtocolGuid
-@@ -219,7 +156,9 @@
+@@ -219,7 +156,11 @@
  	gQcomTokenSpaceGuid.EnableNewNodeSearchFuc
  	gQcomTokenSpaceGuid.EnableDdrRegion
  	gQcomTokenSpaceGuid.EnableUpdateRankChannel
@@ -2613,6 +2669,8 @@
 +	gQcomTokenSpaceGuid.EnableForceBootAlternateSlot
 +	gAndromedaPkgTokenSpaceGuid.PcdABLProduct
 +	gAndromedaPkgTokenSpaceGuid.PcdSmbiosSystemModel
++	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
++	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
  
  [Depex]
  	TRUE
@@ -8559,12 +8617,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     119U
-+#define PABL_FB_VERSION_CODE_STR "119"
++#define PABL_FB_VERSION_CODE     120U
++#define PABL_FB_VERSION_CODE_STR "120"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "adf8fff"
++#define PABL_FB_GIT_SHA1         "7e2e09f"
 +#define PABL_FB_BUILD_DATE       "2026-12-18"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#119, adf8fff, 2026-12-18)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#120, 7e2e09f, 2026-12-18)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -9910,7 +9968,7 @@
  #include <Library/Recovery.h>
  #include <Library/ShutdownServices.h>
  #include <Library/UefiBootServicesTableLib.h>
-@@ -79,12 +89,978 @@
+@@ -79,12 +89,1054 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
@@ -9933,6 +9991,7 @@
 +STATIC BOOLEAN mScreenLogDisplayCached = TRUE;
 +STATIC BOOLEAN mRecordEarlyKlogCached = FALSE;
 +STATIC UINT8   mUiLanguageCached = PABL_UI_LANG_EN;
++STATIC UINT8   mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
 +
 +#define POST_ABL_MISC_OFFSET   0x1000U
 +#define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
@@ -9946,7 +10005,8 @@
 +  UINT8  DisableScreenLog;
 +  UINT8  RecordEarlyKlog;
 +  UINT8  UiLanguage;
-+  UINT8  Reserved[17];
++  UINT8  BootWdogMode;
++  UINT8  Reserved[16];
 +  UINT32 Crc32;
 +} POST_ABL_MISC_CFG;
 +
@@ -10021,7 +10081,8 @@
 +  OUT UINT8   *OutOneShotAction,
 +  OUT BOOLEAN *OutScreenLogDisplay,
 +  OUT BOOLEAN *OutRecordEarlyKlog,
-+  OUT UINT8   *OutUiLanguage
++  OUT UINT8   *OutUiLanguage,
++  OUT UINT8   *OutBootWdogMode
 +  )
 +{
 +  EFI_STATUS            Status;
@@ -10047,6 +10108,9 @@
 +  }
 +  if (OutUiLanguage != NULL) {
 +    *OutUiLanguage = PABL_UI_LANG_EN;
++  }
++  if (OutBootWdogMode != NULL) {
++    *OutBootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
 +  }
 +
 +  Status = LocateMiscPartitionBlkIo (&BlkIo);
@@ -10109,6 +10173,11 @@
 +                         ? Cfg.UiLanguage
 +                         : PABL_UI_LANG_EN;
 +  }
++  if (OutBootWdogMode != NULL) {
++    *OutBootWdogMode = (Cfg.BootWdogMode <= POST_ABL_BOOT_WDOG_ON)
++                           ? Cfg.BootWdogMode
++                           : POST_ABL_BOOT_WDOG_DEFAULT;
++  }
 +  return EFI_SUCCESS;
 +}
 +
@@ -10118,7 +10187,8 @@
 +  IN UINT8   OneShotAction,
 +  IN BOOLEAN ScreenLogDisplay,
 +  IN BOOLEAN RecordEarlyKlog,
-+  IN UINT8   UiLanguage
++  IN UINT8   UiLanguage,
++  IN UINT8   BootWdogMode
 +  )
 +{
 +  EFI_STATUS            Status;
@@ -10130,6 +10200,7 @@
 +  POST_ABL_MISC_CFG     Cfg;
 +  UINT8                 ClampedTarget;
 +  UINT8                 ClampedLang;
++  UINT8                 ClampedWdogMode;
 +
 +  ClampedTarget = (PrimaryBootTarget <= POST_ABL_PRIMARY_BOOT_ANDROID)
 +                      ? PrimaryBootTarget
@@ -10137,6 +10208,9 @@
 +  ClampedLang = (UiLanguage < PABL_UI_LANG_MAX)
 +                    ? UiLanguage
 +                    : PABL_UI_LANG_EN;
++  ClampedWdogMode = (BootWdogMode <= POST_ABL_BOOT_WDOG_ON)
++                        ? BootWdogMode
++                        : POST_ABL_BOOT_WDOG_DEFAULT;
 +
 +  Status = LocateMiscPartitionBlkIo (&BlkIo);
 +  if (EFI_ERROR (Status)) {
@@ -10170,6 +10244,7 @@
 +  Cfg.DisableScreenLog = ScreenLogDisplay ? 0U : 1U;
 +  Cfg.RecordEarlyKlog = RecordEarlyKlog ? 1U : 0U;
 +  Cfg.UiLanguage = ClampedLang;
++  Cfg.BootWdogMode = ClampedWdogMode;
 +  Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
 +  if (EFI_ERROR (Status)) {
 +    FreePool (Buf);
@@ -10192,6 +10267,7 @@
 +  mScreenLogDisplayCached = ScreenLogDisplay;
 +  mRecordEarlyKlogCached = RecordEarlyKlog;
 +  mUiLanguageCached = ClampedLang;
++  mBootWdogModeCached = ClampedWdogMode;
 +  PablI18nSetLanguage (ClampedLang);
 +  mPostAblCfgLoaded = TRUE;
 +  return EFI_SUCCESS;
@@ -10253,17 +10329,20 @@
 +  BOOLEAN    ScreenLogDisplay = TRUE;
 +  BOOLEAN    RecordEarlyKlog = FALSE;
 +  UINT8      UiLanguage = PABL_UI_LANG_EN;
++  UINT8      BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
 +
 +  Status = ReadPostAblMiscCfg (&PrimaryBootTarget,
 +                               &OneShotAction,
 +                               &ScreenLogDisplay,
 +                               &RecordEarlyKlog,
-+                               &UiLanguage);
++                               &UiLanguage,
++                               &BootWdogMode);
 +  if (EFI_ERROR (Status)) {
 +    mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
 +    mScreenLogDisplayCached = TRUE;
 +    mRecordEarlyKlogCached = FALSE;
 +    mUiLanguageCached = PABL_UI_LANG_EN;
++    mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
 +    PablI18nSetLanguage (PABL_UI_LANG_EN);
 +    mPostAblCfgLoaded = TRUE;
 +    BackUpBootLogoBltBuffer ();
@@ -10278,6 +10357,7 @@
 +  mScreenLogDisplayCached = ScreenLogDisplay;
 +  mRecordEarlyKlogCached = RecordEarlyKlog;
 +  mUiLanguageCached = UiLanguage;
++  mBootWdogModeCached = BootWdogMode;
 +  PablI18nSetLanguage (UiLanguage);
 +  mPostAblCfgLoaded = TRUE;
 +  BackUpBootLogoBltBuffer ();
@@ -10288,7 +10368,8 @@
 +                                  POST_ABL_ONESHOT_NONE,
 +                                  ScreenLogDisplay,
 +                                  RecordEarlyKlog,
-+                                  UiLanguage);
++                                  UiLanguage,
++                                  BootWdogMode);
 +    if (EFI_ERROR (Status)) {
 +      DEBUG ((EFI_D_ERROR,
 +              "Failed to clear Post-ABL one-shot flag (%u): %r\n",
@@ -10310,20 +10391,24 @@
 +    BOOLEAN ScreenLogDisplay = TRUE;
 +    BOOLEAN RecordEarlyKlog = FALSE;
 +    UINT8   UiLanguage = PABL_UI_LANG_EN;
++    UINT8   BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
 +    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget,
 +                                         NULL,
 +                                         &ScreenLogDisplay,
 +                                         &RecordEarlyKlog,
-+                                         &UiLanguage))) {
++                                         &UiLanguage,
++                                         &BootWdogMode))) {
 +      mPrimaryBootTargetCached = PrimaryBootTarget;
 +      mScreenLogDisplayCached = ScreenLogDisplay;
 +      mRecordEarlyKlogCached = RecordEarlyKlog;
 +      mUiLanguageCached = UiLanguage;
++      mBootWdogModeCached = BootWdogMode;
 +    } else {
 +      mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
 +      mScreenLogDisplayCached = TRUE;
 +      mRecordEarlyKlogCached = FALSE;
 +      mUiLanguageCached = PABL_UI_LANG_EN;
++      mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
 +    }
 +    PablI18nSetLanguage (mUiLanguageCached);
 +    mPostAblCfgLoaded = TRUE;
@@ -10393,6 +10478,24 @@
 +  return mUiLanguageCached;
 +}
 +
++UINT8 GetBootHwWdogMode (VOID)
++{
++  EnsurePostAblMiscCfgLoaded ();
++  return mBootWdogModeCached;
++}
++
++BOOLEAN IsBootHwWdogEnabled (VOID)
++{
++  UINT8 Mode = GetBootHwWdogMode ();
++  if (Mode == POST_ABL_BOOT_WDOG_OFF) {
++    return FALSE;
++  }
++  if (Mode == POST_ABL_BOOT_WDOG_ON) {
++    return TRUE;
++  }
++  return FixedPcdGetBool (PcdBootHwWdogGuard);
++}
++
 +EFI_STATUS
 +SetPrimaryBootTarget (
 +  IN UINT8 Target
@@ -10402,12 +10505,13 @@
 +  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
 +  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
 +  UINT8      UiLanguage = GetUiLanguage ();
++  UINT8      BootWdogMode = GetBootHwWdogMode ();
 +
 +  if (Target > POST_ABL_PRIMARY_BOOT_ANDROID) {
 +    return EFI_INVALID_PARAMETER;
 +  }
 +
-+  Status = WritePostAblMiscCfg (Target, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, UiLanguage);
++  Status = WritePostAblMiscCfg (Target, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, UiLanguage, BootWdogMode);
 +  if (EFI_ERROR (Status)) {
 +    DEBUG ((EFI_D_ERROR,
 +            "SetPrimaryBootTarget: persist to misc failed: %r\n",
@@ -10427,8 +10531,9 @@
 +  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
 +  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
 +  UINT8      UiLanguage = GetUiLanguage ();
++  UINT8      BootWdogMode = GetBootHwWdogMode ();
 +
-+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled, RecordEarlyKlog, UiLanguage);
++  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled, RecordEarlyKlog, UiLanguage, BootWdogMode);
 +  if (EFI_ERROR (Status)) {
 +    DEBUG ((EFI_D_ERROR,
 +            "SetScreenLogDisplayEnabled: persist to misc failed: %r\n",
@@ -10449,8 +10554,9 @@
 +  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
 +  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
 +  UINT8      UiLanguage = GetUiLanguage ();
++  UINT8      BootWdogMode = GetBootHwWdogMode ();
 +
-+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, Enabled, UiLanguage);
++  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, Enabled, UiLanguage, BootWdogMode);
 +  if (EFI_ERROR (Status)) {
 +    DEBUG ((EFI_D_ERROR,
 +            "SetRecordEarlyKlogEnabled: persist to misc failed: %r\n",
@@ -10470,15 +10576,42 @@
 +  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
 +  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
 +  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
++  UINT8      BootWdogMode = GetBootHwWdogMode ();
 +
 +  if (Lang >= PABL_UI_LANG_MAX) {
 +    return EFI_INVALID_PARAMETER;
 +  }
 +
-+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, Lang);
++  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, Lang, BootWdogMode);
 +  if (EFI_ERROR (Status)) {
 +    DEBUG ((EFI_D_ERROR,
 +            "SetUiLanguage: persist to misc failed: %r\n",
++            Status));
++    return Status;
++  }
++
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
++SetBootHwWdogMode (
++  IN UINT8 Mode
++  )
++{
++  EFI_STATUS Status;
++  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
++  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
++  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
++  UINT8      UiLanguage = GetUiLanguage ();
++
++  if (Mode > POST_ABL_BOOT_WDOG_ON) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, UiLanguage, Mode);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "SetBootHwWdogMode: persist to misc failed: %r\n",
 +            Status));
 +    return Status;
 +  }
@@ -10782,7 +10915,8 @@
 +                              OneShotAction,
 +                              IsScreenLogDisplayEnabled (),
 +                              IsRecordEarlyKlogEnabled (),
-+                              GetUiLanguage ());
++                              GetUiLanguage (),
++                              GetBootHwWdogMode ());
 +}
 +
 +EFI_STATUS
@@ -10889,7 +11023,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -137,6 +1113,143 @@
+@@ -137,6 +1189,143 @@
  }
  
  STATIC VOID
@@ -11033,7 +11167,7 @@
  UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
  {
    CHAR8 FfbmPageBuffer[FFBM_MODE_BUF_SIZE] = "";
-@@ -144,6 +1257,112 @@
+@@ -144,6 +1333,112 @@
    EFI_GUID Ptype = gEfiMiscPartitionGuid;
    MemCardType CardType = UNKNOWN;
  
@@ -11146,7 +11280,7 @@
    /* Clear the screen */
    gST->ConOut->ClearScreen (gST->ConOut);
  
-@@ -154,13 +1373,37 @@
+@@ -154,13 +1449,37 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -11188,7 +11322,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +1411,12 @@
+@@ -168,6 +1487,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -11201,7 +11335,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +1451,21 @@
+@@ -202,6 +1527,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -11223,7 +11357,7 @@
    }
  }
  
-@@ -313,6 +1577,8 @@
+@@ -313,6 +1653,8 @@
    case DISPLAY_MENU_UNLOCK_CRITICAL:
    case DISPLAY_MENU_LOCK:
    case DISPLAY_MENU_LOCK_CRITICAL:
@@ -11232,7 +11366,7 @@
    case DISPLAY_MENU_FASTBOOT:
      if (OptionIndex < MenuInfo->Info.OptionNum) {
        OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
-@@ -366,6 +1632,14 @@
+@@ -366,6 +1708,14 @@
              {
                  MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
              },
@@ -11247,7 +11381,7 @@
  };
  
  /* Start key detection timer
-@@ -420,6 +1694,16 @@
+@@ -420,6 +1770,16 @@
      goto Exit;
    }
  
@@ -11264,7 +11398,7 @@
    /* Initialize the key press start time when the key is pressed or released */
    if (LastKey != CurrentKey)
      KeyPressStartTime = GetTimerCountms ();
-@@ -449,6 +1733,9 @@
+@@ -449,6 +1809,9 @@
      default:
        break;
      }
@@ -11274,7 +11408,7 @@
      KeyPressStartTime = GetTimerCountms ();
    }
  
-@@ -475,6 +1762,7 @@
+@@ -475,6 +1838,7 @@
  
    if (IsEnableDisplayMenuFlagSupported ()) {
      StartTimer = GetTimerCountms ();
@@ -12863,7 +12997,13 @@
  {
 --- a/QcomModulePkg/Library/BootLib/ShutdownServices.c
 +++ b/QcomModulePkg/Library/BootLib/ShutdownServices.c
-@@ -65,9 +65,117 @@
+@@ -60,14 +60,123 @@
+ #include <Library/DxeServicesTableLib.h>
+ #include <Library/HobLib.h>
+ #include <Library/LinuxLoaderLib.h>
++#include <Library/PablHwWdog.h>
+ #include <Library/PrintLib.h>
+ #include <Library/SerialPortLib.h>
  #include <Library/TimerLib.h>
  #include <Library/UefiRuntimeServicesTableLib.h>
  
@@ -12981,16 +13121,22 @@
    UINTN MemoryMapSize;
    EFI_MEMORY_DESCRIPTOR *MemoryMap;
    UINTN MapKey;
-@@ -76,6 +184,8 @@
+@@ -76,6 +185,14 @@
    UINTN Pages;
  
    WaitForFlashFinished ();
++  if (PablGhWdogIsEnabled ()) {
++    UINT64 DisRet = PablGhWdogDisarm ();
++    DEBUG ((EFI_D_WARN,
++            "ShutdownUefiBootServices: HW WDOG guard disarmed (ret=0x%x)\n",
++            (UINT32)DisRet));
++  }
 +  FlushMuRingLogToLogFs ("exit-bs");
 +  LiveRingAddr = GetLiveMuRingLogAddress ();
  
    MemoryMap = NULL;
    MemoryMapSize = 0;
-@@ -111,26 +221,35 @@
+@@ -111,26 +228,35 @@
      }
    } while (EFI_ERROR (Status));
  
@@ -13028,7 +13174,7 @@
    return EFI_SUCCESS;
  }
  #else
-@@ -139,14 +258,22 @@
+@@ -139,14 +265,22 @@
      UINTN RamdiskSizeActual, VOID *DeviceTreeLoadAddr,
      UINTN DeviceTreeSizeActual, VOID *CallerStackCurrent, UINTN CallerStackBase)
  {
@@ -13058,7 +13204,7 @@
    }
  
    ArmDisableBranchPrediction ();
-@@ -156,23 +283,42 @@
+@@ -156,23 +290,42 @@
    ArmDisableAsynchronousAbort ();
  
    // Clean, invalidate, disable data cache
@@ -13108,22 +13254,28 @@
    return EFI_SUCCESS;
  }
  #endif
-@@ -185,6 +331,11 @@
+@@ -184,6 +337,14 @@
+   EFI_STATUS Status = EFI_INVALID_PARAMETER;
  
    WaitForFlashFinished ();
- 
++  if (PablGhWdogIsEnabled ()) {
++    PablGhWdogDisarm ();
++  }
++
 +  if (RebootReason != EMERGENCY_DLOAD) {
 +    SyncPmicSoftSpareRebootReason (RebootReason);
 +  }
 +  FlushMuRingLogToLogFs ("reboot");
-+
+ 
    StrnCpyS (ResetData.DataBuffer, ARRAY_SIZE (ResetData.DataBuffer),
              (CONST CHAR16 *)STR_RESET_PARAM, ARRAY_SIZE (STR_RESET_PARAM) - 1);
-   ResetData.Bdata = RebootReason;
-@@ -205,6 +356,7 @@
+@@ -205,6 +366,10 @@
    EFI_STATUS Status = EFI_INVALID_PARAMETER;
  
    WaitForFlashFinished ();
++  if (PablGhWdogIsEnabled ()) {
++    PablGhWdogDisarm ();
++  }
 +  FlushMuRingLogToLogFs ("shutdown");
  
    gRT->ResetSystem (EfiResetShutdown, Status, 0, NULL);
@@ -17002,15 +17154,16 @@
      if (Status != EFI_SUCCESS)
 --- a/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
 +++ b/QcomModulePkg/Library/FastbootLib/FastbootCmds.c
-@@ -91,6 +91,7 @@
+@@ -91,6 +91,8 @@
  #include <Library/DevicePathLib.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
++#include <Library/PablHwWdog.h>
 +#include <Library/PablI18n.h>
  #include <Library/PartitionTableUpdate.h>
  #include <Library/PcdLib.h>
  #include <Library/PrintLib.h>
-@@ -98,9 +99,17 @@
+@@ -98,9 +100,17 @@
  #include <Library/UefiApplicationEntryPoint.h>
  #include <Library/UefiBootServicesTableLib.h>
  #include <Library/UefiLib.h>
@@ -17028,7 +17181,7 @@
  #include <Uefi.h>
  
  #include <Guid/EventGroup.h>
-@@ -119,6 +128,9 @@
+@@ -119,6 +129,9 @@
  #include "BootStats.h"
  #include "FastbootCmds.h"
  #include "FastbootMain.h"
@@ -17038,7 +17191,7 @@
  #include "LinuxLoaderLib.h"
  #include "MetaFormat.h"
  #include "SparseFormat.h"
-@@ -126,7 +138,7 @@
+@@ -126,7 +139,7 @@
  
  STATIC struct GetVarPartitionInfo part_info[] = {
      {"system", "partition-size:", "partition-type:", "", "ext4"},
@@ -17047,7 +17200,7 @@
      {"cache", "partition-size:", "partition-type:", "", "ext4"},
  };
  
-@@ -134,10 +146,13 @@
+@@ -134,10 +147,13 @@
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
  STATIC CONST CHAR16 *CriticalPartitions[] = {
@@ -17065,7 +17218,7 @@
  
  STATIC BOOLEAN
  IsCriticalPartition (CHAR16 *PartitionName);
-@@ -149,6 +164,8 @@
+@@ -149,6 +165,8 @@
  CheckVirtualAbCriticalPartition (CHAR16 *PartitionName);
  #endif
  
@@ -17074,7 +17227,7 @@
  STATIC FASTBOOT_VAR *Varlist;
  STATIC BOOLEAN Finished = FALSE;
  STATIC CHAR8 StrSerialNum[MAX_RSP_SIZE];
-@@ -162,6 +179,21 @@
+@@ -162,6 +180,22 @@
  STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
@@ -17082,6 +17235,7 @@
 +STATIC CHAR8 AllowRpmbOpsStr[MAX_RSP_SIZE] = "no";
 +STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
 +STATIC CHAR8 RecordEarlyKlogStr[8] = "no";
++STATIC CHAR8 BootWdogVarStr[24] = "off (default)";
 +STATIC CHAR8 UiLangVarStr[8] = "en";
 +STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
 +STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
@@ -17096,7 +17250,7 @@
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -229,13 +261,53 @@
+@@ -229,13 +263,53 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -17150,7 +17304,7 @@
  
  #define NAND_PAGES_PER_BLOCK 64
  
-@@ -351,8 +423,8 @@
+@@ -351,8 +425,8 @@
    if (Reason == NULL)
      Reason = "";
  
@@ -17161,7 +17315,7 @@
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
        ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
        GetFastbootDeviceData ()->gTxBuffer);
-@@ -465,8 +537,8 @@
+@@ -465,8 +539,8 @@
    GetPartitionCount (&PartitionCount);
    /*Scan through partition entries, populate the attributes*/
    for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
@@ -17172,7 +17326,7 @@
  
      if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
        Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
-@@ -514,7 +586,7 @@
+@@ -514,7 +588,7 @@
      }
    }
    FastbootPublishVar ("has-slot:boot", "yes");
@@ -17181,7 +17335,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -546,8 +618,8 @@
+@@ -546,8 +620,8 @@
    if (!InitialPopulate) {
      /*Traverse through partition entries,count matching slots with boot */
      for (i = 0; i < PartitionCount; i++) {
@@ -17192,7 +17346,7 @@
        if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
          SlotCount++;
          Suffix = PartitionNameAscii + AsciiStrLen ("boot");
-@@ -701,7 +773,11 @@
+@@ -701,7 +775,11 @@
    UINT32 *FillBuf = NULL;
    UINT32 FillVal;
    EFI_STATUS Status = EFI_SUCCESS;
@@ -17205,7 +17359,7 @@
  
    if (sparse_header == NULL ||
        chunk_header == NULL ||
-@@ -717,40 +793,54 @@
+@@ -717,40 +795,54 @@
      return EFI_INVALID_PARAMETER;
    }
  
@@ -17245,8 +17399,9 @@
 +  BatchBlocks = MIN (chunk_header->chunk_sz, MaxBatchBlocks);
 +  if (BatchBlocks == 0U) {
 +    return EFI_SUCCESS;
-+  }
-+
+   }
+ 
+-  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
 +  FillBuf = AllocateZeroPool ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz);
 +  if (!FillBuf && (BatchBlocks > 1U)) {
 +    BatchBlocks = 1U;
@@ -17260,9 +17415,8 @@
 +  WordsPerBatch = ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz) / sizeof (FillVal);
 +  for (WordIdx = 0; WordIdx < WordsPerBatch; WordIdx++) {
 +    FillBuf[WordIdx] = FillVal;
-   }
- 
--  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
++  }
++
 +  Remaining = chunk_header->chunk_sz;
 +  while (Remaining > 0U) {
 +    UINT32 WriteBlocks = MIN (Remaining, BatchBlocks);
@@ -17276,7 +17430,7 @@
           SparseImgData->PartitionSize) {
        DEBUG ((EFI_D_ERROR, "Chunk data size for fill type "
                              "exceeds partition size\n"));
-@@ -764,23 +854,23 @@
+@@ -764,23 +856,23 @@
      Status = WriteToDisk (SparseImgData->BlockIo,
                            SparseImgData->Handle,
                            (VOID *)FillBuf,
@@ -17308,7 +17462,7 @@
  }
  
  STATIC EFI_STATUS
-@@ -1037,7 +1127,7 @@
+@@ -1037,7 +1129,7 @@
    INT32 Index;
    CHAR16 PartName[MAX_GPT_NAME_SIZE];
    CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -17317,7 +17471,7 @@
  
    StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
              (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
-@@ -1096,7 +1186,7 @@
+@@ -1096,7 +1188,7 @@
      return Status;
    }
  
@@ -17326,7 +17480,7 @@
    Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1251,7 +1341,7 @@
+@@ -1251,7 +1343,7 @@
      return Status;
    }
  
@@ -17335,7 +17489,7 @@
    Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1360,7 +1450,7 @@
+@@ -1360,7 +1452,7 @@
        DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
        return EFI_INVALID_PARAMETER;
      }
@@ -17344,7 +17498,7 @@
  
      if (!IsUnlockCritical () &&
          IsCriticalPartition (PartitionNameFromMeta)) {
-@@ -1411,10 +1501,16 @@
+@@ -1411,10 +1503,16 @@
      return Status;
    }
  
@@ -17364,7 +17518,7 @@
  }
  
  INT32 __attribute__ ( (no_sanitize ("safe-stack")))
-@@ -1475,10 +1571,7 @@
+@@ -1475,10 +1573,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -17376,27 +17530,27 @@
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1509,17 +1602,9 @@
+@@ -1509,17 +1604,9 @@
      return;
    }
  
 -  UnicodeSPrint (OutputString, sizeof (OutputString),
 -                 (CONST CHAR16 *)L"Downloading %d bytes\r\n", mNumDataBytes);
-+  AsciiSPrint (Response, sizeof (Response), "DATA%08x", (UINT32)mNumDataBytes);
- 
+-
 -  /* NumBytesString is a 8 bit string, InitStrLen is 4, and the AsciiStrnCpyS()
 -   * require "DestMax > SourceLen", so init length of Response as 13.
 -   */
 -  AsciiStrnCpyS (Response + InitStrLen, sizeof (Response) - InitStrLen,
 -                 NumBytesString, AsciiStrLen (NumBytesString));
--
++  AsciiSPrint (Response, sizeof (Response), "DATA%08x", (UINT32)mNumDataBytes);
+ 
 -  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response,
 -                sizeof (Response));
 +  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response, 12);
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1528,9 +1613,8 @@
+@@ -1528,9 +1615,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -17408,7 +17562,7 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1540,6 +1624,7 @@
+@@ -1540,6 +1626,7 @@
  {
  }
  
@@ -17416,7 +17570,7 @@
  STATIC VOID
  UsbTimerHandler (IN EFI_EVENT Event, IN VOID *Context)
  {
-@@ -1565,6 +1650,7 @@
+@@ -1565,6 +1652,7 @@
  
    return Status;
  }
@@ -17424,7 +17578,7 @@
  
  STATIC VOID StopUsbTimer (VOID)
  {
-@@ -1673,6 +1759,10 @@
+@@ -1673,6 +1761,10 @@
        return TRUE;
    }
  
@@ -17435,7 +17589,7 @@
    return FALSE;
  }
  
-@@ -1779,29 +1869,212 @@
+@@ -1779,29 +1871,212 @@
  }
  
  
@@ -17654,7 +17808,7 @@
  
    ExchangeFlashAndUsbDataBuf ();
    if (mFlashDataBuffer == NULL) {
-@@ -1814,20 +2087,11 @@
+@@ -1814,20 +2089,11 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -17679,7 +17833,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -1860,6 +2124,10 @@
+@@ -1860,6 +2126,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -17690,7 +17844,7 @@
      DEBUG ((EFI_D_INFO, "flashing avb_custom_key\n"));
      Status = StoreUserKey (data, sz);
      if (Status != EFI_SUCCESS) {
-@@ -1870,6 +2138,225 @@
+@@ -1870,6 +2140,225 @@
      return;
    }
  
@@ -17916,7 +18070,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1919,13 +2406,44 @@
+@@ -1919,13 +2408,44 @@
                          mFlashDataBuffer, mFlashNumDataBytes);
      }
      else {
@@ -17962,7 +18116,7 @@
          FastbootOkay ("");
          goto out;
        }
-@@ -1934,125 +2452,57 @@
+@@ -1934,125 +2454,57 @@
      goto out;
    }
  
@@ -18131,13 +18285,13 @@
      }
    }
  
-@@ -2089,21 +2539,12 @@
+@@ -2089,21 +2541,12 @@
      FastbootFail ("Invalid partition name");
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
--
 +  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
+ 
  
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
@@ -18146,7 +18300,7 @@
 -      FastbootFail ("Erase is not allowed in Lock State");
 -      return;
 -    }
- 
+-
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Erase is not allowed for Critical Partitions\n");
 -      return;
@@ -18157,7 +18311,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -2136,6 +2577,10 @@
+@@ -2136,6 +2579,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -18168,7 +18322,7 @@
      DEBUG ((EFI_D_INFO, "erasing avb_custom_key\n"));
      Status = EraseUserKey ();
      if (Status != EFI_SUCCESS) {
-@@ -2146,6 +2591,107 @@
+@@ -2146,6 +2593,107 @@
      return;
    }
  
@@ -18276,7 +18430,7 @@
    /* In A/B to have backward compatibility user can still give fastboot flash
     * boot/system/modem etc
     * based on current slot Suffix try to look for "partition"_a/b if not found
-@@ -2168,6 +2714,18 @@
+@@ -2168,6 +2716,18 @@
      if (MultiSlotBoot && HasSlot &&
          !(StrnCmp (PartitionName, L"boot", StrLen (L"boot"))))
        FastbootUpdateAttr (SlotSuffix);
@@ -18295,7 +18449,7 @@
      FastbootOkay ("");
    }
  }
-@@ -2193,11 +2751,6 @@
+@@ -2193,11 +2753,6 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -18307,7 +18461,7 @@
    if (!MultiSlotBoot) {
      FastbootFail ("This Command not supported");
      return;
-@@ -2224,12 +2777,12 @@
+@@ -2224,12 +2779,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -18322,7 +18476,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2812,7 @@
+@@ -2259,7 +2814,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -18331,7 +18485,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2279,6 +2832,9 @@
+@@ -2279,6 +2834,9 @@
    } while (!SlotVarUpdateComplete);
  
    UpdatePartitionAttributes (PARTITION_ALL);
@@ -18341,7 +18495,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -2335,7 +2891,7 @@
+@@ -2335,7 +2893,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -18350,7 +18504,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2910,10 @@
+@@ -2354,10 +2912,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -18364,7 +18518,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2928,7 @@
+@@ -2372,7 +2930,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -18373,7 +18527,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2956,274 @@
+@@ -2400,10 +2958,292 @@
    Finished = TRUE;
  }
  
@@ -18512,6 +18666,23 @@
 +}
 +
 +STATIC VOID
++RefreshBootWdogVar (VOID)
++{
++  UINT8 Mode = GetBootHwWdogMode ();
++
++  if (Mode == POST_ABL_BOOT_WDOG_OFF) {
++    AsciiStrCpyS (BootWdogVarStr, sizeof (BootWdogVarStr), "off (override)");
++  } else if (Mode == POST_ABL_BOOT_WDOG_ON) {
++    AsciiStrCpyS (BootWdogVarStr, sizeof (BootWdogVarStr), "on (override)");
++  } else {
++    AsciiStrCpyS (BootWdogVarStr, sizeof (BootWdogVarStr),
++                  FixedPcdGetBool (PcdBootHwWdogGuard)
++                      ? "on (default)"
++                      : "off (default)");
++  }
++}
++
++STATIC VOID
 +RefreshUiLangVar (VOID)
 +{
 +  AsciiStrCpyS (UiLangVarStr, sizeof (UiLangVarStr),
@@ -18525,6 +18696,7 @@
 +                IsScreenLogDisplayEnabled () ? "yes" : "no");
 +  AsciiStrCpyS (RecordEarlyKlogStr, sizeof (RecordEarlyKlogStr),
 +                IsRecordEarlyKlogEnabled () ? "yes" : "no");
++  RefreshBootWdogVar ();
 +  RefreshUiLangVar ();
 +  RefreshTrailingBootVars ();
 +  RefreshFastbootMenuLanguage ();
@@ -18649,7 +18821,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +3233,22 @@
+@@ -2413,17 +3253,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -18675,7 +18847,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3426,11 @@
+@@ -2601,6 +3446,11 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -18687,7 +18859,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,11 +3589,6 @@
+@@ -2759,11 +3609,6 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -18699,7 +18871,7 @@
        Status = SetSnapshotMergeStatus (CANCELLED);
        if (Status != EFI_SUCCESS) {
          FastbootFail ("Failed to update snapshot state to cancel");
-@@ -2774,6 +3599,8 @@
+@@ -2774,6 +3619,8 @@
        AsciiSPrint (SnapshotMergeState,
                      AsciiStrLen (VabSnapshotMergeStatus[NONE_MERGE_STATUS]) + 1,
                      "%a", VabSnapshotMergeStatus[NONE_MERGE_STATUS]);
@@ -18708,7 +18880,7 @@
        FastbootOkay ("");
        return;
      }
-@@ -2785,31 +3612,38 @@
+@@ -2785,31 +3632,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -18767,7 +18939,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3660,71 @@
+@@ -2826,37 +3680,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -18847,7 +19019,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3740,10 @@
+@@ -2872,8 +3760,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -18859,7 +19031,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3752,16 @@
+@@ -2882,8 +3772,16 @@
      return;
    }
  
@@ -18877,7 +19049,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3769,131 @@
+@@ -2891,26 +3789,131 @@
          return;
        }
  
@@ -19016,7 +19188,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,11 +3925,6 @@
+@@ -2942,11 +3945,6 @@
        return;
      }
    }
@@ -19028,7 +19200,7 @@
    if (Size < sizeof (boot_img_hdr)) {
      FastbootFail ("Invalid Boot image Header");
      return;
-@@ -2958,6 +3936,10 @@
+@@ -2958,6 +3956,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -19039,7 +19211,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3981,1121 @@
+@@ -2999,20 +4001,1144 @@
      goto out;
    }
  
@@ -19054,10 +19226,16 @@
    FastbootUsbDeviceStop ();
    ResetBootDevImage ();
 -  BootLinux (&Info);
++  if (IsBootHwWdogEnabled ()) {
++    PablGhWdogArm (FixedPcdGet32 (PcdBootHwWdogTimeoutMs), NULL, NULL);
++  }
 +  Status = BootLinux (&Info);
 +  DEBUG ((EFI_D_ERROR, "CmdBoot: BootLinux returned %r\n", Status));
  
  out:
++  if (PablGhWdogIsEnabled ()) {
++    PablGhWdogDisarm ();
++  }
 +  FlushMuRingLogToLogFs ("cmd-boot-fail");
    ResetBootDevImage ();
    return;
@@ -19962,44 +20140,6 @@
 +  }
 +}
 +
-+#define GH_WDOG_SMC_MANAGE      0x86000005U
-+#define GH_WDOG_SMC_STATUS      0x86000006U
-+#define GH_WDOG_SMC_PET         0x86000007U
-+#define GH_WDOG_SMC_SET_TIME    0x86000008U
-+#define GH_WDOG_OP_DISABLE      2U
-+#define GH_WDOG_OP_ENABLE       3U
-+
-+STATIC UINT64
-+GhWdogSmcCall (
-+  IN  UINT32  FuncId,
-+  IN  UINT64  Arg1,
-+  IN  UINT64  Arg2,
-+  OUT UINT64 *Out1 OPTIONAL,
-+  OUT UINT64 *Out2 OPTIONAL
-+  )
-+{
-+  register UINT64 r0 __asm__ ("x0") = (UINT64)FuncId;
-+  register UINT64 r1 __asm__ ("x1") = Arg1;
-+  register UINT64 r2 __asm__ ("x2") = Arg2;
-+  register UINT64 r3 __asm__ ("x3") = 0;
-+
-+  __asm__ __volatile__ (
-+    "smc #0\n"
-+    : "+r" (r0), "+r" (r1), "+r" (r2), "+r" (r3)
-+    :
-+    : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
-+      "x12", "x13", "x14", "x15", "x16", "x17", "memory"
-+  );
-+
-+  if (Out1 != NULL) {
-+    *Out1 = r1;
-+  }
-+  if (Out2 != NULL) {
-+    *Out2 = r2;
-+  }
-+  return r0;
-+}
-+
 +STATIC VOID
 +CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 +{
@@ -20017,7 +20157,7 @@
 +
 +  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
 +  if ((*Ptr == '\0') || (AsciiStriCmp (Ptr, "status") == 0)) {
-+    Ret = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
++    Ret = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
 +    AsciiSPrint (Line, sizeof (Line),
 +                 "wdog status: ret=0x%x x1=0x%llx en=%u",
 +                 (UINT32)Ret, Out1, (UINT32)(Out1 & 1ULL));
@@ -20032,14 +20172,14 @@
 +    UINT64 AfterEnX1 = 0, AfterDisX1 = 0;
 +    BOOLEAN EnabledAttempted = FALSE;
 +
-+    InitRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
++    InitRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
 +    AsciiSPrint (Line, sizeof (Line),
 +                 "init: ret=0x%x x1=0x%llx en=%u",
 +                 (UINT32)InitRet, Out1, (UINT32)(Out1 & 1ULL));
 +    SendFastbootInfoLine (Line);
 +    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 +
-+    SetRet = GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, 25000ULL, 25000ULL, &Out1, &Out2);
++    SetRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_SET_TIME, 25000ULL, 25000ULL, &Out1, &Out2);
 +    AsciiSPrint (Line, sizeof (Line),
 +                 "set_time(25000ms): ret=0x%x",
 +                 (UINT32)SetRet);
@@ -20047,35 +20187,35 @@
 +    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 +
 +    EnabledAttempted = TRUE;
-+    EnRet = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
++    EnRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_MANAGE, PABL_GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
 +    AsciiSPrint (Line, sizeof (Line),
 +                 "enable: ret=0x%x",
 +                 (UINT32)EnRet);
 +    SendFastbootInfoLine (Line);
 +    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 +
-+    AfterEnRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &AfterEnX1, &Out2);
++    AfterEnRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_STATUS, 0, 0, &AfterEnX1, &Out2);
 +    AsciiSPrint (Line, sizeof (Line),
 +                 "after_en: ret=0x%x x1=0x%llx en=%u",
 +                 (UINT32)AfterEnRet, AfterEnX1, (UINT32)(AfterEnX1 & 1ULL));
 +    SendFastbootInfoLine (Line);
 +    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 +
-+    PetRet = GhWdogSmcCall (GH_WDOG_SMC_PET, 0, 0, &Out1, &Out2);
++    PetRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_PET, 0, 0, &Out1, &Out2);
 +    AsciiSPrint (Line, sizeof (Line),
 +                 "pet: ret=0x%x",
 +                 (UINT32)PetRet);
 +    SendFastbootInfoLine (Line);
 +    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 +
-+    DisRet = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_DISABLE, 0, &Out1, &Out2);
++    DisRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_MANAGE, PABL_GH_WDOG_OP_DISABLE, 0, &Out1, &Out2);
 +    AsciiSPrint (Line, sizeof (Line),
 +                 "disable: ret=0x%x",
 +                 (UINT32)DisRet);
 +    SendFastbootInfoLine (Line);
 +    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 +
-+    AfterDisRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &AfterDisX1, &Out2);
++    AfterDisRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_STATUS, 0, 0, &AfterDisX1, &Out2);
 +    AsciiSPrint (Line, sizeof (Line),
 +                 "after_dis: ret=0x%x x1=0x%llx en=%u",
 +                 (UINT32)AfterDisRet, AfterDisX1, (UINT32)(AfterDisX1 & 1ULL));
@@ -20083,7 +20223,7 @@
 +    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 +
 +    if (EnabledAttempted && (((UINT32)DisRet != 0U) || ((AfterDisX1 & 1ULL) != 0ULL))) {
-+      GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_DISABLE, 0, NULL, NULL);
++      PablGhWdogDisarm ();
 +    }
 +
 +    if (((UINT32)InitRet == 0U) &&
@@ -20122,7 +20262,7 @@
 +      }
 +    }
 +
-+    Ret = GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
++    Ret = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
 +    if ((UINT32)Ret != 0U) {
 +      AsciiSPrint (Line, sizeof (Line),
 +                   "set_time(%u ms) failed: ret=0x%x",
@@ -20144,9 +20284,7 @@
 +    WaitForTransferComplete ();
 +    gBS->Stall (150000);
 +
-+    GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
-+    Ret = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
-+    if ((UINT32)Ret == 0U) {
++    if (PablGhWdogArm ((UINT32)BiteMs, NULL, &Ret)) {
 +      DEBUG ((EFI_D_ERROR, "WdogTest: enabled, spinning for bite...\n"));
 +      for (;;) {
 +        __asm__ __volatile__ ("nop");
@@ -20159,10 +20297,67 @@
 +  FastbootFail ("Usage: fastboot oem wdog-test [status|probe|bite [ms]]");
 +}
 +
++STATIC VOID
++CmdOemBootWdog (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
++{
++  CHAR8       ArgBuf[32];
++  CHAR8       RspBuf[MAX_RSP_SIZE];
++  CONST CHAR8 *Ptr;
++  UINT8       NewMode;
++  EFI_STATUS  Status;
++
++  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
++    FastbootFail ("Unknown command");
++    return;
++  }
++
++  if ((Arg == NULL) || (Arg[0] == '\0')) {
++    RefreshBootWdogVar ();
++    AsciiSPrint (RspBuf, sizeof (RspBuf), "boot-wdog: %a", BootWdogVarStr);
++    FastbootOkay (RspBuf);
++    return;
++  }
++
++  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
++  if (*Ptr == '\0') {
++    RefreshBootWdogVar ();
++    AsciiSPrint (RspBuf, sizeof (RspBuf), "boot-wdog: %a", BootWdogVarStr);
++    FastbootOkay (RspBuf);
++    return;
++  }
++
++  if (AsciiStrCmp (Ptr, "0") == 0) {
++    NewMode = POST_ABL_BOOT_WDOG_OFF;
++  } else if (AsciiStrCmp (Ptr, "1") == 0) {
++    NewMode = POST_ABL_BOOT_WDOG_ON;
++  } else if (AsciiStriCmp (Ptr, "default") == 0) {
++    NewMode = POST_ABL_BOOT_WDOG_DEFAULT;
++  } else {
++    FastbootFail ("Usage: fastboot oem boot-wdog [0|1|default]");
++    return;
++  }
++
++  Status = SetBootHwWdogMode (NewMode);
++  if (EFI_ERROR (Status)) {
++    FastbootFail ("Failed to persist boot-wdog setting to misc");
++    return;
++  }
++
++  RefreshBootWdogVar ();
++  if (NewMode == POST_ABL_BOOT_WDOG_OFF) {
++    FastbootOkay ("boot-wdog: 0 (persistent)");
++  } else if (NewMode == POST_ABL_BOOT_WDOG_ON) {
++    FastbootOkay ("boot-wdog: 1 (persistent)");
++  } else {
++    AsciiSPrint (RspBuf, sizeof (RspBuf), "boot-wdog: %a", BootWdogVarStr);
++    FastbootOkay (RspBuf);
++  }
++}
++
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +5107,290 @@
+@@ -3024,6 +5150,290 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -20453,7 +20648,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3071,6 +5438,9 @@
+@@ -3071,6 +5481,9 @@
    }
  
    /* If State is TRUE that means set the unlock to true */
@@ -20463,7 +20658,7 @@
    if (State && !IsAllowUnlock) {
      FastbootFail ("Flashing Unlock is not allowed\n");
      return;
-@@ -3454,10 +5824,16 @@
+@@ -3454,10 +5867,16 @@
  {
    CHAR8 UnlockAbilityInfo[MAX_RSP_SIZE];
  
@@ -20480,7 +20675,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5904,10 @@
+@@ -3528,6 +5947,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -20491,7 +20686,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +6122,7 @@
+@@ -3742,7 +6165,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -20500,7 +20695,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +6175,7 @@
+@@ -3795,7 +6218,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -20509,7 +20704,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +6206,25 @@
+@@ -3826,15 +6249,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -20540,7 +20735,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +6239,12 @@
+@@ -3849,10 +6282,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -20556,7 +20751,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3921,6 +6313,102 @@
+@@ -3921,6 +6356,102 @@
    return Status;
  }
  
@@ -20659,7 +20854,7 @@
  /* Registers all Stock commands, Publishes all stock variables
   * and partitiion sizes. base and size are the respective parameters
   * to the Fastboot Buffer used to store the downloaded image for flashing
-@@ -3986,6 +6474,23 @@
+@@ -3986,6 +6517,24 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -20680,10 +20875,11 @@
 +      {"oem verify-oem-rot", CmdOemVerifyOemRot},
 +      {"oem super-partition-state", CmdOemSuperPartitionState},
 +      {"oem wdog-test", CmdOemWdogTest},
++      {"oem boot-wdog", CmdOemBootWdog},
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +6499,7 @@
+@@ -3994,6 +6543,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -20691,7 +20887,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +6514,62 @@
+@@ -4008,14 +6558,64 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -20705,6 +20901,8 @@
 +  AsciiStrCpyS (RecordEarlyKlogStr, sizeof (RecordEarlyKlogStr),
 +                IsRecordEarlyKlogEnabled () ? "yes" : "no");
 +  FastbootPublishVar ("record-early-klog", RecordEarlyKlogStr);
++  RefreshBootWdogVar ();
++  FastbootPublishVar ("boot-wdog", BootWdogVarStr);
 +  RefreshUiLangVar ();
 +  FastbootPublishVar ("ui-lang", UiLangVarStr);
 +  RefreshTrailingBootVars ();
@@ -20758,7 +20956,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6604,8 @@
+@@ -4050,6 +6650,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -20767,7 +20965,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4080,6 +6636,8 @@
+@@ -4080,6 +6682,8 @@
    for (i = 1; i < FastbootCmdCnt; i++)
      FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
  
@@ -20776,7 +20974,7 @@
    if (IsDynamicPartitionSupport ()) {
      FastbootRegister ("reboot-recovery", CmdRebootRecovery);
      FastbootRegister ("reboot-fastboot", CmdRebootFastboot);
-@@ -4126,3 +6684,9 @@
+@@ -4126,3 +6730,9 @@
  {
    return mState;
  }
@@ -20913,12 +21111,14 @@
  
  [Protocols]
    gEfiSimpleTextInProtocolGuid
-@@ -182,3 +141,5 @@
+@@ -182,3 +141,7 @@
    gQcomTokenSpaceGuid.EnableBatteryVoltageCheck
    gQcomTokenSpaceGuid.EnableMultiThreadFlash
    gQcomTokenSpaceGuid.EnableDisplayMenu
 +  gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei
 +  gAndromedaPkgTokenSpaceGuid.PcdABLProduct
++  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
++  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
 --- a/QcomModulePkg/Library/FastbootLib/FastbootMain.c
 +++ b/QcomModulePkg/Library/FastbootLib/FastbootMain.c
 @@ -165,10 +165,10 @@

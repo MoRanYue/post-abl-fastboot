@@ -49,6 +49,10 @@ typedef enum {
 #define POST_ABL_PRIMARY_BOOT_ESP       1U
 #define POST_ABL_PRIMARY_BOOT_ANDROID   2U
 
+#define POST_ABL_BOOT_WDOG_DEFAULT      0U
+#define POST_ABL_BOOT_WDOG_OFF          1U
+#define POST_ABL_BOOT_WDOG_ON           2U
+
 #define PABL_UPD_MISC_OFFSET            0x2000U
 #define PABL_UPD_MISC_MAGIC             0x55424150U /* 'PABU' */
 #define PABL_UPD_MISC_VERSION           1U
@@ -132,6 +136,9 @@ BOOLEAN IsScreenLogDisplayEnabled (VOID);
 EFI_STATUS SetScreenLogDisplayEnabled (IN BOOLEAN Enabled);
 BOOLEAN IsRecordEarlyKlogEnabled (VOID);
 EFI_STATUS SetRecordEarlyKlogEnabled (IN BOOLEAN Enabled);
+UINT8 GetBootHwWdogMode (VOID);
+BOOLEAN IsBootHwWdogEnabled (VOID);
+EFI_STATUS SetBootHwWdogMode (IN UINT8 Mode);
 EFI_STATUS RequestPostAblOneShotAction (IN UINT8 OneShotAction);
 EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 VOID RebootToPostAblFastboot (VOID);

@@ -20,6 +20,7 @@
   gQcomTokenSpaceGuid.PcdOemLenovoHasBoardIdDxe|TRUE
   gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn|TRUE
   gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei|TRUE
+  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard|FALSE
 
 [PcdsDynamicDefault.common]
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution|3840

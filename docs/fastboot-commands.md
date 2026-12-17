@@ -292,6 +292,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态与尾随内核公钥覆写状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
 | `fastboot oem super-partition-state [all]` | 解析 AOSP `liblp` 元数据并核验 `super` 主/备 Geometry 与 Metadata SHA-256、组配额、各逻辑分区偏移范围及文件系统魔数、TB522 当前槽位 7 个必需逻辑分区完整性与 VAB 快照态；健康返回 `OKAY`，检出异常返回 `FAIL`（传入 `all` 展开每个 Extent 明细） |
 | `fastboot oem wdog-test [status\|probe\|bite [ms]]` | 诊断 Gunyah Hypervisor 硬件看门狗 SMC（`0x86000005`..`0x86000008`）：`status` 查询状态，`probe` 非复位试探设时/启用/喂狗/关闭链路，`bite [ms]`（100..30000 ms，默认 2000）在刷盘 `logfs` 后启用硬件看门狗并死循环等待硬件咬死触发以验证复位行为 |
+| `fastboot oem boot-wdog [0\|1\|default]` | 查询或持久化切换启动阶段 Gunyah 硬件看门狗保护开关（写入 `misc + 0x1000`，默认随设备能力：Xiaomi 15 Pro 默认开启以防卡第一屏烧屏且咬死后通过 Minidump 自动硬重启，TB522 默认关闭因咬死会进入 900E 挂起；进入 Fastboot UI、引导 ESP、`ExitBootServices()`、`Reboot` 与 `Shutdown` 前均会严格撤防） |
 | `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
 | `fastboot continue` | 退出当前 Fastboot 菜单并继续引导默认启动目标 |
 | `fastboot getvar gserialno` | 读取从 `oemowninfo` 解析的设备 GSN |
@@ -305,6 +306,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot getvar allow-rpmb-operations` | 读取当次启动 RPMB 写操作开关状态：`yes` / `no` |
 | `fastboot getvar log-display` | 读取 `misc` 中持久化的 `LinuxLoader` 屏幕日志输出开关状态：`yes` / `no` |
 | `fastboot getvar record-early-klog` | 读取 `misc` 中持久化的 `t=0` 早期内核 `ramoops` 录制开关状态：`yes` / `no` |
+| `fastboot getvar boot-wdog` | 查询启动阶段 Gunyah 硬件看门狗保护有效状态及来源：`on (default)`、`off (default)`、`on (override)` 或 `off (override)` |
 | `fastboot getvar trailing-boot` | 查询当前活动槽位尾随内核的存在性、有效大小、头版本与偏移 |
 | `fastboot getvar primary-boot-os` | 查询持久化默认启动目标：`fastboot`、`esp` 或 `android` |
 | `fastboot getvar oem-rot-status` | 查询 `NO_AVB` OEM RoT 状态：`ok`、`unlocked`、`fallback` 或 `error` |

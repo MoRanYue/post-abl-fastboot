@@ -159,6 +159,8 @@
 	gQcomTokenSpaceGuid.EnableForceBootAlternateSlot
 	gAndromedaPkgTokenSpaceGuid.PcdABLProduct
 	gAndromedaPkgTokenSpaceGuid.PcdSmbiosSystemModel
+	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
+	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
 
 [Depex]
 	TRUE

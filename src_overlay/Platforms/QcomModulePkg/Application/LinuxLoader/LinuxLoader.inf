@@ -105,6 +105,7 @@
 	ArmPlatformPkg/ArmPlatformPkg.dec
 	MdeModulePkg/MdeModulePkg.dec
 	QcomModulePkg/QcomModulePkg.dec
+	AndromedaPkg/AndromedaPkg.dec
 
 [LibraryClasses]
 	DxeServicesTableLib
@@ -179,6 +180,7 @@
 
 [FixedPcd]
 	gQcomTokenSpaceGuid.EnableMdtpSupport
+	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
 
 [Depex]
 	TRUE

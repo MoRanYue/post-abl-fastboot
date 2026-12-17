@@ -23,6 +23,7 @@
 #include "PrePi.h"
 
 #include <Library/MemoryMapHelperLib.h>
+#include <Library/PablHwWdog.h>
 #if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
 #include <Library/FrameBufferSerialPortLib.h>
 #endif
@@ -156,6 +157,23 @@ PrePiMain (
                 AblFdtAddr
                 );
   SerialPortWrite ((UINT8 *)Buffer, CharCount);
+
+  if (FixedPcdGetBool (PcdBootHwWdogGuard)) {
+    UINT32 WdogMs = FixedPcdGet32 (PcdBootHwWdogTimeoutMs);
+    UINT64 SetRet = 0;
+    UINT64 EnRet  = 0;
+
+    PablGhWdogArm (WdogMs, &SetRet, &EnRet);
+    CharCount = AsciiSPrint (
+                  Buffer,
+                  sizeof (Buffer),
+                  "PrePi: HW WDOG guard armed (%u ms, set=0x%x en=0x%x)\n\r",
+                  WdogMs,
+                  (UINT32)SetRet,
+                  (UINT32)EnRet
+                  );
+    SerialPortWrite ((UINT8 *)Buffer, CharCount);
+  }
 
 
   // Initialize the Debug Agent for Source Level Debugging

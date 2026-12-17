@@ -136,3 +136,7 @@
   gAndromedaPkgTokenSpaceGuid.PcdSMMUSIDsToKeep|{ 0x0 }|VOID*|0x00000a606
 
   gAndromedaPkgTokenSpaceGuid.PcdMLVMBase|0|UINT64|0x00000a607
+
+  # Gunyah Hypervisor hardware watchdog boot guard
+  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard|FALSE|BOOLEAN|0x00000a608
+  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs|28000|UINT32|0x00000a609

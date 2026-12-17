@@ -37,7 +37,8 @@
     "has_bl_unlock_sn": false,
     "wifi_only_no_imei": false,
     "has_xiaomi_miproduct_noavb_patch": true,
-    "fastboot_hotkey": "vol_up_down"
+    "fastboot_hotkey": "vol_up_down",
+    "boot_hw_wdog_guard": true
   },
   "verify": {
     "expected_resolution": [1440, 3200],

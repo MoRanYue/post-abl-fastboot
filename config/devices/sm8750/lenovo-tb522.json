@@ -35,7 +35,8 @@
     "has_rpmb_region": true,
     "has_boardid_dxe": true,
     "has_bl_unlock_sn": true,
-    "wifi_only_no_imei": true
+    "wifi_only_no_imei": true,
+    "boot_hw_wdog_guard": false
   },
   "verify": {
     "expected_resolution": [3840, 2560],

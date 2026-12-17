@@ -60,6 +60,7 @@
 #include <Library/DxeServicesTableLib.h>
 #include <Library/HobLib.h>
 #include <Library/LinuxLoaderLib.h>
+#include <Library/PablHwWdog.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
 #include <Library/TimerLib.h>
@@ -184,6 +185,12 @@ EFI_STATUS ShutdownUefiBootServices (VOID)
   UINTN Pages;
 
   WaitForFlashFinished ();
+  if (PablGhWdogIsEnabled ()) {
+    UINT64 DisRet = PablGhWdogDisarm ();
+    DEBUG ((EFI_D_WARN,
+            "ShutdownUefiBootServices: HW WDOG guard disarmed (ret=0x%x)\n",
+            (UINT32)DisRet));
+  }
   FlushMuRingLogToLogFs ("exit-bs");
   LiveRingAddr = GetLiveMuRingLogAddress ();
 
@@ -330,6 +337,9 @@ RebootDevice (UINT8 RebootReason)
   EFI_STATUS Status = EFI_INVALID_PARAMETER;
 
   WaitForFlashFinished ();
+  if (PablGhWdogIsEnabled ()) {
+    PablGhWdogDisarm ();
+  }
 
   if (RebootReason != EMERGENCY_DLOAD) {
     SyncPmicSoftSpareRebootReason (RebootReason);
@@ -356,6 +366,9 @@ VOID ShutdownDevice (VOID)
   EFI_STATUS Status = EFI_INVALID_PARAMETER;
 
   WaitForFlashFinished ();
+  if (PablGhWdogIsEnabled ()) {
+    PablGhWdogDisarm ();
+  }
   FlushMuRingLogToLogFs ("shutdown");
 
   gRT->ResetSystem (EfiResetShutdown, Status, 0, NULL);

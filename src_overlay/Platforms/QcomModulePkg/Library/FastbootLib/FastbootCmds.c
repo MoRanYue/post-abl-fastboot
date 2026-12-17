@@ -91,6 +91,7 @@ found at
 #include <Library/DevicePathLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MenuKeysDetection.h>
+#include <Library/PablHwWdog.h>
 #include <Library/PablI18n.h>
 #include <Library/PartitionTableUpdate.h>
 #include <Library/PcdLib.h>
@@ -183,6 +184,7 @@ STATIC CHAR8 MaxFetchSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 AllowRpmbOpsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
 STATIC CHAR8 RecordEarlyKlogStr[8] = "no";
+STATIC CHAR8 BootWdogVarStr[24] = "off (default)";
 STATIC CHAR8 UiLangVarStr[8] = "en";
 STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
 STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
@@ -3091,6 +3093,23 @@ RefreshTrailingBootVars (VOID)
 }
 
 STATIC VOID
+RefreshBootWdogVar (VOID)
+{
+  UINT8 Mode = GetBootHwWdogMode ();
+
+  if (Mode == POST_ABL_BOOT_WDOG_OFF) {
+    AsciiStrCpyS (BootWdogVarStr, sizeof (BootWdogVarStr), "off (override)");
+  } else if (Mode == POST_ABL_BOOT_WDOG_ON) {
+    AsciiStrCpyS (BootWdogVarStr, sizeof (BootWdogVarStr), "on (override)");
+  } else {
+    AsciiStrCpyS (BootWdogVarStr, sizeof (BootWdogVarStr),
+                  FixedPcdGetBool (PcdBootHwWdogGuard)
+                      ? "on (default)"
+                      : "off (default)");
+  }
+}
+
+STATIC VOID
 RefreshUiLangVar (VOID)
 {
   AsciiStrCpyS (UiLangVarStr, sizeof (UiLangVarStr),
@@ -3104,6 +3123,7 @@ RefreshPostAblMiscVars (VOID)
                 IsScreenLogDisplayEnabled () ? "yes" : "no");
   AsciiStrCpyS (RecordEarlyKlogStr, sizeof (RecordEarlyKlogStr),
                 IsRecordEarlyKlogEnabled () ? "yes" : "no");
+  RefreshBootWdogVar ();
   RefreshUiLangVar ();
   RefreshTrailingBootVars ();
   RefreshFastbootMenuLanguage ();
@@ -3991,10 +4011,16 @@ CmdBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   FastbootOkay ("");
   FastbootUsbDeviceStop ();
   ResetBootDevImage ();
+  if (IsBootHwWdogEnabled ()) {
+    PablGhWdogArm (FixedPcdGet32 (PcdBootHwWdogTimeoutMs), NULL, NULL);
+  }
   Status = BootLinux (&Info);
   DEBUG ((EFI_D_ERROR, "CmdBoot: BootLinux returned %r\n", Status));
 
 out:
+  if (PablGhWdogIsEnabled ()) {
+    PablGhWdogDisarm ();
+  }
   FlushMuRingLogToLogFs ("cmd-boot-fail");
   ResetBootDevImage ();
   return;
@@ -4899,44 +4925,6 @@ CmdOemSuperPartitionState (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 }
 
-#define GH_WDOG_SMC_MANAGE      0x86000005U
-#define GH_WDOG_SMC_STATUS      0x86000006U
-#define GH_WDOG_SMC_PET         0x86000007U
-#define GH_WDOG_SMC_SET_TIME    0x86000008U
-#define GH_WDOG_OP_DISABLE      2U
-#define GH_WDOG_OP_ENABLE       3U
-
-STATIC UINT64
-GhWdogSmcCall (
-  IN  UINT32  FuncId,
-  IN  UINT64  Arg1,
-  IN  UINT64  Arg2,
-  OUT UINT64 *Out1 OPTIONAL,
-  OUT UINT64 *Out2 OPTIONAL
-  )
-{
-  register UINT64 r0 __asm__ ("x0") = (UINT64)FuncId;
-  register UINT64 r1 __asm__ ("x1") = Arg1;
-  register UINT64 r2 __asm__ ("x2") = Arg2;
-  register UINT64 r3 __asm__ ("x3") = 0;
-
-  __asm__ __volatile__ (
-    "smc #0\n"
-    : "+r" (r0), "+r" (r1), "+r" (r2), "+r" (r3)
-    :
-    : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
-      "x12", "x13", "x14", "x15", "x16", "x17", "memory"
-  );
-
-  if (Out1 != NULL) {
-    *Out1 = r1;
-  }
-  if (Out2 != NULL) {
-    *Out2 = r2;
-  }
-  return r0;
-}
-
 STATIC VOID
 CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 {
@@ -4954,7 +4942,7 @@ CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 
   Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
   if ((*Ptr == '\0') || (AsciiStriCmp (Ptr, "status") == 0)) {
-    Ret = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
+    Ret = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
     AsciiSPrint (Line, sizeof (Line),
                  "wdog status: ret=0x%x x1=0x%llx en=%u",
                  (UINT32)Ret, Out1, (UINT32)(Out1 & 1ULL));
@@ -4969,14 +4957,14 @@ CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     UINT64 AfterEnX1 = 0, AfterDisX1 = 0;
     BOOLEAN EnabledAttempted = FALSE;
 
-    InitRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
+    InitRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
     AsciiSPrint (Line, sizeof (Line),
                  "init: ret=0x%x x1=0x%llx en=%u",
                  (UINT32)InitRet, Out1, (UINT32)(Out1 & 1ULL));
     SendFastbootInfoLine (Line);
     DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 
-    SetRet = GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, 25000ULL, 25000ULL, &Out1, &Out2);
+    SetRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_SET_TIME, 25000ULL, 25000ULL, &Out1, &Out2);
     AsciiSPrint (Line, sizeof (Line),
                  "set_time(25000ms): ret=0x%x",
                  (UINT32)SetRet);
@@ -4984,35 +4972,35 @@ CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 
     EnabledAttempted = TRUE;
-    EnRet = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
+    EnRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_MANAGE, PABL_GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
     AsciiSPrint (Line, sizeof (Line),
                  "enable: ret=0x%x",
                  (UINT32)EnRet);
     SendFastbootInfoLine (Line);
     DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 
-    AfterEnRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &AfterEnX1, &Out2);
+    AfterEnRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_STATUS, 0, 0, &AfterEnX1, &Out2);
     AsciiSPrint (Line, sizeof (Line),
                  "after_en: ret=0x%x x1=0x%llx en=%u",
                  (UINT32)AfterEnRet, AfterEnX1, (UINT32)(AfterEnX1 & 1ULL));
     SendFastbootInfoLine (Line);
     DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 
-    PetRet = GhWdogSmcCall (GH_WDOG_SMC_PET, 0, 0, &Out1, &Out2);
+    PetRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_PET, 0, 0, &Out1, &Out2);
     AsciiSPrint (Line, sizeof (Line),
                  "pet: ret=0x%x",
                  (UINT32)PetRet);
     SendFastbootInfoLine (Line);
     DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 
-    DisRet = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_DISABLE, 0, &Out1, &Out2);
+    DisRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_MANAGE, PABL_GH_WDOG_OP_DISABLE, 0, &Out1, &Out2);
     AsciiSPrint (Line, sizeof (Line),
                  "disable: ret=0x%x",
                  (UINT32)DisRet);
     SendFastbootInfoLine (Line);
     DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 
-    AfterDisRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &AfterDisX1, &Out2);
+    AfterDisRet = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_STATUS, 0, 0, &AfterDisX1, &Out2);
     AsciiSPrint (Line, sizeof (Line),
                  "after_dis: ret=0x%x x1=0x%llx en=%u",
                  (UINT32)AfterDisRet, AfterDisX1, (UINT32)(AfterDisX1 & 1ULL));
@@ -5020,7 +5008,7 @@ CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
 
     if (EnabledAttempted && (((UINT32)DisRet != 0U) || ((AfterDisX1 & 1ULL) != 0ULL))) {
-      GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_DISABLE, 0, NULL, NULL);
+      PablGhWdogDisarm ();
     }
 
     if (((UINT32)InitRet == 0U) &&
@@ -5059,7 +5047,7 @@ CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
       }
     }
 
-    Ret = GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
+    Ret = PablGhWdogSmcCall (PABL_GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
     if ((UINT32)Ret != 0U) {
       AsciiSPrint (Line, sizeof (Line),
                    "set_time(%u ms) failed: ret=0x%x",
@@ -5081,9 +5069,7 @@ CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     WaitForTransferComplete ();
     gBS->Stall (150000);
 
-    GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
-    Ret = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
-    if ((UINT32)Ret == 0U) {
+    if (PablGhWdogArm ((UINT32)BiteMs, NULL, &Ret)) {
       DEBUG ((EFI_D_ERROR, "WdogTest: enabled, spinning for bite...\n"));
       for (;;) {
         __asm__ __volatile__ ("nop");
@@ -5094,6 +5080,63 @@ CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 
   FastbootFail ("Usage: fastboot oem wdog-test [status|probe|bite [ms]]");
+}
+
+STATIC VOID
+CmdOemBootWdog (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8       ArgBuf[32];
+  CHAR8       RspBuf[MAX_RSP_SIZE];
+  CONST CHAR8 *Ptr;
+  UINT8       NewMode;
+  EFI_STATUS  Status;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    RefreshBootWdogVar ();
+    AsciiSPrint (RspBuf, sizeof (RspBuf), "boot-wdog: %a", BootWdogVarStr);
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if (*Ptr == '\0') {
+    RefreshBootWdogVar ();
+    AsciiSPrint (RspBuf, sizeof (RspBuf), "boot-wdog: %a", BootWdogVarStr);
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  if (AsciiStrCmp (Ptr, "0") == 0) {
+    NewMode = POST_ABL_BOOT_WDOG_OFF;
+  } else if (AsciiStrCmp (Ptr, "1") == 0) {
+    NewMode = POST_ABL_BOOT_WDOG_ON;
+  } else if (AsciiStriCmp (Ptr, "default") == 0) {
+    NewMode = POST_ABL_BOOT_WDOG_DEFAULT;
+  } else {
+    FastbootFail ("Usage: fastboot oem boot-wdog [0|1|default]");
+    return;
+  }
+
+  Status = SetBootHwWdogMode (NewMode);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to persist boot-wdog setting to misc");
+    return;
+  }
+
+  RefreshBootWdogVar ();
+  if (NewMode == POST_ABL_BOOT_WDOG_OFF) {
+    FastbootOkay ("boot-wdog: 0 (persistent)");
+  } else if (NewMode == POST_ABL_BOOT_WDOG_ON) {
+    FastbootOkay ("boot-wdog: 1 (persistent)");
+  } else {
+    AsciiSPrint (RspBuf, sizeof (RspBuf), "boot-wdog: %a", BootWdogVarStr);
+    FastbootOkay (RspBuf);
+  }
 }
 
 STATIC VOID
@@ -6491,6 +6534,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem verify-oem-rot", CmdOemVerifyOemRot},
       {"oem super-partition-state", CmdOemSuperPartitionState},
       {"oem wdog-test", CmdOemWdogTest},
+      {"oem boot-wdog", CmdOemBootWdog},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
 #endif
@@ -6524,6 +6568,8 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   AsciiStrCpyS (RecordEarlyKlogStr, sizeof (RecordEarlyKlogStr),
                 IsRecordEarlyKlogEnabled () ? "yes" : "no");
   FastbootPublishVar ("record-early-klog", RecordEarlyKlogStr);
+  RefreshBootWdogVar ();
+  FastbootPublishVar ("boot-wdog", BootWdogVarStr);
   RefreshUiLangVar ();
   FastbootPublishVar ("ui-lang", UiLangVarStr);
   RefreshTrailingBootVars ();

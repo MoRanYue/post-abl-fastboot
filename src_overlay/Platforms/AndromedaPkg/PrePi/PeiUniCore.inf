@@ -101,6 +101,8 @@
 
   gEmbeddedTokenSpaceGuid.PcdPrePiStackBase
   gEmbeddedTokenSpaceGuid.PcdPrePiStackSize
+  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
+  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
 
 [Pcd]
   gArmTokenSpaceGuid.PcdSystemMemoryBase

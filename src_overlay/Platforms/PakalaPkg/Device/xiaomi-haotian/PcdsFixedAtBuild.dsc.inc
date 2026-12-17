@@ -13,6 +13,7 @@
   gAndromedaPkgTokenSpaceGuid.PcdSmbiosBoardModel|"haotian"
 
   gAndromedaPkgTokenSpaceGuid.PcdABLProduct|"haotian"
+  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard|TRUE
 
 [PcdsDynamicDefault.common]
   gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution|1440

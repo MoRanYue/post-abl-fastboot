@@ -43,6 +43,8 @@
 #include <Library/DebugLib.h>
 #include <Library/PrintLib.h>
 #include <Library/BaseMemoryLib.h>
+#include <Guid/EventGroup.h>
+#include <Library/PablHwWdog.h>
 #include <Library/DxeServicesLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiDriverEntryPoint.h>
@@ -204,6 +206,21 @@ exit:
   return Status;
 }
 
+STATIC EFI_EVENT mExitBsWdogEvent = NULL;
+
+STATIC VOID EFIAPI
+RamPartitionExitBootServicesWdogDisarm (
+  IN EFI_EVENT Event,
+  IN VOID      *Context
+  )
+{
+  (VOID)Event;
+  (VOID)Context;
+  if (PablGhWdogIsEnabled ()) {
+    PablGhWdogDisarm ();
+  }
+}
+
 //
 // Driver Entry Point
 //
@@ -308,5 +325,15 @@ RamPartitionDxeInitialize(
     Index++;
   }
   FreePool(RamPartitionEntries);
+
+  gBS->CreateEventEx (
+         EVT_NOTIFY_SIGNAL,
+         TPL_NOTIFY,
+         RamPartitionExitBootServicesWdogDisarm,
+         NULL,
+         &gEfiEventExitBootServicesGuid,
+         &mExitBsWdogEvent
+         );
+
   return Status;
 }

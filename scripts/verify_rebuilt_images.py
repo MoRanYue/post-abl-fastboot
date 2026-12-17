@@ -404,6 +404,19 @@ def verify_universal_core(
         f"{img_path.name}: ArmCpuDxe still contains legacy MemoryProtectionExceptionHandler string"
     )
 
+    wdog_guard = bool((cfg.get("oem_profile") or {}).get("boot_hw_wdog_guard", False))
+    if wdog_guard:
+        assert b"PrePi: HW WDOG guard armed" in pei_pe, (
+            f"{img_path.name}: PeiUniCore missing PrePi HW WDOG guard arm message"
+        )
+    else:
+        assert b"PrePi: HW WDOG guard armed" not in pei_pe, (
+            f"{img_path.name}: PeiUniCore unexpectedly compiled PrePi HW WDOG guard arming"
+        )
+    assert uuid.UUID("27abf055-b1b8-4c26-8048-748f37baa2df").bytes_le in ram_pe, (
+        f"{img_path.name}: RamPartitionDxe missing gEfiEventExitBootServicesGuid safety disarm"
+    )
+
     assert b"UEFI RESV" in ll_pe, (
         f"{img_path.name}: LinuxLoader missing BaseDebugLibSerialPort / UEFI RESV logger"
     )
@@ -666,6 +679,11 @@ def verify_universal_core(
         b"wdog probe PASS\x00",
         b"wdog bite armed\x00",
         b"wdog-bite\x00",
+        b"oem boot-wdog\x00",
+        b"boot-wdog\x00",
+        b"ShutdownUefiBootServices: HW WDOG guard disarmed",
+        b"LinuxLoader: HW WDOG guard disarmed for Fastboot UI",
+        b"BootFromEsp: HW WDOG guard disarmed",
         b"WARNING: logical %a unhealthy (%a, fs=%a, m0=0x%x, m400=0x%x)\x00",
         b"WARNING: logical %a unhealthy (%a, fs=%a)\x00",
         b"WARNING: super state unhealthy (%a)\x00",

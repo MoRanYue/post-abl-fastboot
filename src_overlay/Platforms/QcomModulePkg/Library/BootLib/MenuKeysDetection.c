@@ -108,6 +108,7 @@ STATIC UINT8   mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
 STATIC BOOLEAN mScreenLogDisplayCached = TRUE;
 STATIC BOOLEAN mRecordEarlyKlogCached = FALSE;
 STATIC UINT8   mUiLanguageCached = PABL_UI_LANG_EN;
+STATIC UINT8   mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
 
 #define POST_ABL_MISC_OFFSET   0x1000U
 #define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
@@ -121,7 +122,8 @@ typedef struct {
   UINT8  DisableScreenLog;
   UINT8  RecordEarlyKlog;
   UINT8  UiLanguage;
-  UINT8  Reserved[17];
+  UINT8  BootWdogMode;
+  UINT8  Reserved[16];
   UINT32 Crc32;
 } POST_ABL_MISC_CFG;
 
@@ -196,7 +198,8 @@ ReadPostAblMiscCfg (
   OUT UINT8   *OutOneShotAction,
   OUT BOOLEAN *OutScreenLogDisplay,
   OUT BOOLEAN *OutRecordEarlyKlog,
-  OUT UINT8   *OutUiLanguage
+  OUT UINT8   *OutUiLanguage,
+  OUT UINT8   *OutBootWdogMode
   )
 {
   EFI_STATUS            Status;
@@ -222,6 +225,9 @@ ReadPostAblMiscCfg (
   }
   if (OutUiLanguage != NULL) {
     *OutUiLanguage = PABL_UI_LANG_EN;
+  }
+  if (OutBootWdogMode != NULL) {
+    *OutBootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
   }
 
   Status = LocateMiscPartitionBlkIo (&BlkIo);
@@ -284,6 +290,11 @@ ReadPostAblMiscCfg (
                          ? Cfg.UiLanguage
                          : PABL_UI_LANG_EN;
   }
+  if (OutBootWdogMode != NULL) {
+    *OutBootWdogMode = (Cfg.BootWdogMode <= POST_ABL_BOOT_WDOG_ON)
+                           ? Cfg.BootWdogMode
+                           : POST_ABL_BOOT_WDOG_DEFAULT;
+  }
   return EFI_SUCCESS;
 }
 
@@ -293,7 +304,8 @@ WritePostAblMiscCfg (
   IN UINT8   OneShotAction,
   IN BOOLEAN ScreenLogDisplay,
   IN BOOLEAN RecordEarlyKlog,
-  IN UINT8   UiLanguage
+  IN UINT8   UiLanguage,
+  IN UINT8   BootWdogMode
   )
 {
   EFI_STATUS            Status;
@@ -305,6 +317,7 @@ WritePostAblMiscCfg (
   POST_ABL_MISC_CFG     Cfg;
   UINT8                 ClampedTarget;
   UINT8                 ClampedLang;
+  UINT8                 ClampedWdogMode;
 
   ClampedTarget = (PrimaryBootTarget <= POST_ABL_PRIMARY_BOOT_ANDROID)
                       ? PrimaryBootTarget
@@ -312,6 +325,9 @@ WritePostAblMiscCfg (
   ClampedLang = (UiLanguage < PABL_UI_LANG_MAX)
                     ? UiLanguage
                     : PABL_UI_LANG_EN;
+  ClampedWdogMode = (BootWdogMode <= POST_ABL_BOOT_WDOG_ON)
+                        ? BootWdogMode
+                        : POST_ABL_BOOT_WDOG_DEFAULT;
 
   Status = LocateMiscPartitionBlkIo (&BlkIo);
   if (EFI_ERROR (Status)) {
@@ -345,6 +361,7 @@ WritePostAblMiscCfg (
   Cfg.DisableScreenLog = ScreenLogDisplay ? 0U : 1U;
   Cfg.RecordEarlyKlog = RecordEarlyKlog ? 1U : 0U;
   Cfg.UiLanguage = ClampedLang;
+  Cfg.BootWdogMode = ClampedWdogMode;
   Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
   if (EFI_ERROR (Status)) {
     FreePool (Buf);
@@ -367,6 +384,7 @@ WritePostAblMiscCfg (
   mScreenLogDisplayCached = ScreenLogDisplay;
   mRecordEarlyKlogCached = RecordEarlyKlog;
   mUiLanguageCached = ClampedLang;
+  mBootWdogModeCached = ClampedWdogMode;
   PablI18nSetLanguage (ClampedLang);
   mPostAblCfgLoaded = TRUE;
   return EFI_SUCCESS;
@@ -428,17 +446,20 @@ ConsumePostAblOneShotAndInitCfg (
   BOOLEAN    ScreenLogDisplay = TRUE;
   BOOLEAN    RecordEarlyKlog = FALSE;
   UINT8      UiLanguage = PABL_UI_LANG_EN;
+  UINT8      BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
 
   Status = ReadPostAblMiscCfg (&PrimaryBootTarget,
                                &OneShotAction,
                                &ScreenLogDisplay,
                                &RecordEarlyKlog,
-                               &UiLanguage);
+                               &UiLanguage,
+                               &BootWdogMode);
   if (EFI_ERROR (Status)) {
     mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
     mScreenLogDisplayCached = TRUE;
     mRecordEarlyKlogCached = FALSE;
     mUiLanguageCached = PABL_UI_LANG_EN;
+    mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
     PablI18nSetLanguage (PABL_UI_LANG_EN);
     mPostAblCfgLoaded = TRUE;
     BackUpBootLogoBltBuffer ();
@@ -453,6 +474,7 @@ ConsumePostAblOneShotAndInitCfg (
   mScreenLogDisplayCached = ScreenLogDisplay;
   mRecordEarlyKlogCached = RecordEarlyKlog;
   mUiLanguageCached = UiLanguage;
+  mBootWdogModeCached = BootWdogMode;
   PablI18nSetLanguage (UiLanguage);
   mPostAblCfgLoaded = TRUE;
   BackUpBootLogoBltBuffer ();
@@ -463,7 +485,8 @@ ConsumePostAblOneShotAndInitCfg (
                                   POST_ABL_ONESHOT_NONE,
                                   ScreenLogDisplay,
                                   RecordEarlyKlog,
-                                  UiLanguage);
+                                  UiLanguage,
+                                  BootWdogMode);
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR,
               "Failed to clear Post-ABL one-shot flag (%u): %r\n",
@@ -485,20 +508,24 @@ EnsurePostAblMiscCfgLoaded (VOID)
     BOOLEAN ScreenLogDisplay = TRUE;
     BOOLEAN RecordEarlyKlog = FALSE;
     UINT8   UiLanguage = PABL_UI_LANG_EN;
+    UINT8   BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
     if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget,
                                          NULL,
                                          &ScreenLogDisplay,
                                          &RecordEarlyKlog,
-                                         &UiLanguage))) {
+                                         &UiLanguage,
+                                         &BootWdogMode))) {
       mPrimaryBootTargetCached = PrimaryBootTarget;
       mScreenLogDisplayCached = ScreenLogDisplay;
       mRecordEarlyKlogCached = RecordEarlyKlog;
       mUiLanguageCached = UiLanguage;
+      mBootWdogModeCached = BootWdogMode;
     } else {
       mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
       mScreenLogDisplayCached = TRUE;
       mRecordEarlyKlogCached = FALSE;
       mUiLanguageCached = PABL_UI_LANG_EN;
+      mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
     }
     PablI18nSetLanguage (mUiLanguageCached);
     mPostAblCfgLoaded = TRUE;
@@ -568,6 +595,24 @@ UINT8 GetUiLanguage (VOID)
   return mUiLanguageCached;
 }
 
+UINT8 GetBootHwWdogMode (VOID)
+{
+  EnsurePostAblMiscCfgLoaded ();
+  return mBootWdogModeCached;
+}
+
+BOOLEAN IsBootHwWdogEnabled (VOID)
+{
+  UINT8 Mode = GetBootHwWdogMode ();
+  if (Mode == POST_ABL_BOOT_WDOG_OFF) {
+    return FALSE;
+  }
+  if (Mode == POST_ABL_BOOT_WDOG_ON) {
+    return TRUE;
+  }
+  return FixedPcdGetBool (PcdBootHwWdogGuard);
+}
+
 EFI_STATUS
 SetPrimaryBootTarget (
   IN UINT8 Target
@@ -577,12 +622,13 @@ SetPrimaryBootTarget (
   BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
   BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
   UINT8      UiLanguage = GetUiLanguage ();
+  UINT8      BootWdogMode = GetBootHwWdogMode ();
 
   if (Target > POST_ABL_PRIMARY_BOOT_ANDROID) {
     return EFI_INVALID_PARAMETER;
   }
 
-  Status = WritePostAblMiscCfg (Target, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, UiLanguage);
+  Status = WritePostAblMiscCfg (Target, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, UiLanguage, BootWdogMode);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetPrimaryBootTarget: persist to misc failed: %r\n",
@@ -602,8 +648,9 @@ SetScreenLogDisplayEnabled (
   UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
   BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
   UINT8      UiLanguage = GetUiLanguage ();
+  UINT8      BootWdogMode = GetBootHwWdogMode ();
 
-  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled, RecordEarlyKlog, UiLanguage);
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled, RecordEarlyKlog, UiLanguage, BootWdogMode);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetScreenLogDisplayEnabled: persist to misc failed: %r\n",
@@ -624,8 +671,9 @@ SetRecordEarlyKlogEnabled (
   UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
   BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
   UINT8      UiLanguage = GetUiLanguage ();
+  UINT8      BootWdogMode = GetBootHwWdogMode ();
 
-  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, Enabled, UiLanguage);
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, Enabled, UiLanguage, BootWdogMode);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetRecordEarlyKlogEnabled: persist to misc failed: %r\n",
@@ -645,15 +693,42 @@ SetUiLanguage (
   UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
   BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
   BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
+  UINT8      BootWdogMode = GetBootHwWdogMode ();
 
   if (Lang >= PABL_UI_LANG_MAX) {
     return EFI_INVALID_PARAMETER;
   }
 
-  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, Lang);
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, Lang, BootWdogMode);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetUiLanguage: persist to misc failed: %r\n",
+            Status));
+    return Status;
+  }
+
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+SetBootHwWdogMode (
+  IN UINT8 Mode
+  )
+{
+  EFI_STATUS Status;
+  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
+  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
+  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
+  UINT8      UiLanguage = GetUiLanguage ();
+
+  if (Mode > POST_ABL_BOOT_WDOG_ON) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, UiLanguage, Mode);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "SetBootHwWdogMode: persist to misc failed: %r\n",
             Status));
     return Status;
   }
@@ -957,7 +1032,8 @@ RequestPostAblOneShotAction (IN UINT8 OneShotAction)
                               OneShotAction,
                               IsScreenLogDisplayEnabled (),
                               IsRecordEarlyKlogEnabled (),
-                              GetUiLanguage ());
+                              GetUiLanguage (),
+                              GetBootHwWdogMode ());
 }
 
 EFI_STATUS
