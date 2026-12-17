@@ -29,6 +29,9 @@
   .err { color: #b00; font-weight: bold; }
   .row { margin: 5px 0; }
   .sub { border-top: 1px dashed #ccc; padding-top: 6px; margin-top: 6px; }
+  .banner-info { background: #eef6ff; border: 1px solid #4a86c8; padding: 8px 10px; margin-bottom: 10px; display: flex; align-items: flex-start; gap: 10px; }
+  .banner-info .banner-body { flex: 1 1 auto; line-height: 1.45; }
+  .banner-info .banner-close { flex: 0 0 auto; margin: 0; }
   a { color: #00e; }
 </style>
 </head>
@@ -43,6 +46,12 @@
     <label for="lang_select" data-i18n="header.langLabel">Language:</label>
     <select id="lang_select" data-i18n-aria-label="header.langAria" aria-label="Select display language"></select>
   </div>
+</div>
+<div id="ksu_restore_banner" class="banner-info" style="display:none;">
+  <div class="banner-body" data-i18n="banner.ksuNoRestoreNeeded">
+    Tip: Before installing an OTA, you do NOT need to click "Restore Images / Uninstall" in KernelSU Manager (though clicking it will not break anything). This bridge exposes a clean stock init_boot RO shadow to update_engine (via ksud boot-restore or manual import below) and auto-patches the target slot to keep Root.
+  </div>
+  <button class="banner-close" onclick="dismissKsuBanner()" data-i18n="banner.dismissBtn">Dismiss</button>
 </div>
 <div id="env_warn" class="box warn" style="display:none;"></div>
 <div id="msg_bar" class="box" style="display:none;"></div>
@@ -178,6 +187,34 @@
   <div class="row sub">
     <button id="btn_save_policy" onclick="savePolicyConfig()" data-i18n="sec4.saveApplyBtn">Save &amp; Reload Policy</button>
   </div>
+
+  <div class="row sub">
+    <b data-i18n="sec4.importTitle">Import Images (Clean Stock / 3rd-Party Recovery):</b>
+    <div id="cfg_import_status" style="font-size:12px;margin:4px 0;">-</div>
+    <div class="row">
+      <label for="imp_target" data-i18n="sec4.importTargetLabel">Import Target:</label>
+      <select id="imp_target">
+        <option value="stock_init_boot" data-i18n="sec4.optStockInitBoot">Clean Stock init_boot (RO shadow)</option>
+        <option value="pinned_recovery" data-i18n="sec4.optPinnedRecovery">3rd-Party Recovery (pinned/recovery.img)</option>
+        <option value="stock_recovery" data-i18n="sec4.optStockRecovery">Clean Stock recovery (RO shadow)</option>
+        <option value="stock_abl" data-i18n="sec4.optStockAbl">Clean Stock abl (RO shadow)</option>
+        <option value="stock_xbl" data-i18n="sec4.optStockXbl">Clean Stock xbl (RO shadow)</option>
+      </select>
+    </div>
+    <div class="row">
+      <span data-i18n="sec4.importPathTitle">Device Local Path (instant, recommended for large recovery/stock images):</span><br>
+      <input id="imp_local_path" type="text" style="width:100%;" placeholder="/sdcard/Download/twrp_recovery.img">
+      <div class="row">
+        <button id="btn_imp_path" onclick="importImageFromPath()" data-i18n="sec4.importPathBtn">Import Local Path</button>
+      </div>
+    </div>
+    <div class="row">
+      <span data-i18n="sec4.importFileTitle">Browser File Picker (chunked streaming upload, max 128 MiB):</span><br>
+      <input id="imp_local_file" type="file" accept=".img">
+      <button id="btn_imp_file" onclick="importImageFromFile()" data-i18n="sec4.importFileBtn">Upload &amp; Import File</button>
+    </div>
+    <pre id="import_pre">(idle)</pre>
+  </div>
 </div>
 
 <div class="box">
@@ -203,6 +240,8 @@
 <script>
 var PABLD_BIN = "/data/adb/modules/pabl_ota_bridge/bin/pabld";
 var STAGE_IMG = "/data/adb/pabl_ota/work/pabl_stage.img";
+var IMPORT_STAGE_IMG = "/data/adb/pabl_ota/work/import_stage.img";
+var KSU_BANNER_LS_KEY = "pabl_ota_dismiss_ksu_restore_banner_v1";
 var gState = null;
 var gConfig = null;
 var gRemotePabl = null;
@@ -211,6 +250,7 @@ var gFlashing = false;
 var gRebooting = false;
 var gPolicyBusy = false;
 var gFlashLogDirty = false;
+var gImportLogDirty = false;
 var gStatusState = "idle";
 var gStatusErrorMsg = "";
 var gEnvWarnVisible = false;
@@ -234,6 +274,29 @@ function renderEnvWarn() {
     w.style.display = "none";
     w.textContent = "";
   }
+}
+
+function isKsuBannerDismissed() {
+  try {
+    return !!(window.localStorage && window.localStorage.getItem(KSU_BANNER_LS_KEY) === "1");
+  } catch (_) {
+    return false;
+  }
+}
+
+function renderKsuBanner() {
+  var b = document.getElementById("ksu_restore_banner");
+  if (!b) return;
+  b.style.display = isKsuBannerDismissed() ? "none" : "flex";
+}
+
+function dismissKsuBanner() {
+  try {
+    if (window.localStorage) {
+      window.localStorage.setItem(KSU_BANNER_LS_KEY, "1");
+    }
+  } catch (_) {}
+  renderKsuBanner();
 }
 
 function renderMsgBar() {
@@ -533,6 +596,7 @@ function renderRemoteUpdates() {
 }
 
 function renderDynamicUi() {
+  renderKsuBanner();
   renderEnvWarn();
   renderMsgBar();
   renderTargetPolicy();
@@ -543,6 +607,9 @@ function renderDynamicUi() {
 
   if (!gFlashLogDirty) {
     document.getElementById("flash_pre").textContent = t("sec3.flashIdle");
+  }
+  if (!gImportLogDirty) {
+    document.getElementById("import_pre").textContent = t("sec4.importIdle");
   }
   var statusPre = document.getElementById("status_pre");
   if (gStatusState === "idle") {
@@ -559,6 +626,17 @@ function setPolicyBusy(busy) {
   document.getElementById("btn_save_policy").disabled = busy;
   document.getElementById("btn_capture_pinned").disabled = busy;
   document.getElementById("btn_restore_ib").disabled = busy;
+  document.getElementById("btn_imp_path").disabled = busy;
+  document.getElementById("btn_imp_file").disabled = busy;
+}
+
+function appendImportLog(line) {
+  var pre = document.getElementById("import_pre");
+  if (!gImportLogDirty) {
+    pre.textContent = "";
+    gImportLogDirty = true;
+  }
+  pre.textContent += line + "\n";
 }
 
 function populateConfigInputs(cfg) {
@@ -661,6 +739,34 @@ function renderConfigStatus() {
       });
     }
   }
+
+  var impEl = document.getElementById("cfg_import_status");
+  if (impEl) {
+    if (!gConfig) {
+      impEl.textContent = "-";
+    } else {
+      var pinnedList = Array.isArray(gConfig.pinned_partitions) ? gConfig.pinned_partitions : [];
+      var recPinnedInList = (pinnedList.indexOf("recovery") !== -1);
+      var ibTxt = gConfig.init_boot_stock_present
+        ? t("sec4.impIbReady", { sha: (gConfig.init_boot_stock_sha256 || "").slice(0, 12) })
+        : t("sec4.impMissing");
+      var recPinTxt = gConfig.recovery_pinned_present
+        ? t("sec4.impRecPinnedReady", {
+            sha: (gConfig.recovery_pinned_sha256 || "").slice(0, 12),
+            note: recPinnedInList ? "" : t("sec4.impRecUncheckedNote")
+          })
+        : t("sec4.impNotImported");
+      var recStkTxt = gConfig.recovery_stock_present
+        ? t("sec4.impRecStockReady", { sha: (gConfig.recovery_stock_sha256 || "").slice(0, 12) })
+        : t("sec4.impMissing");
+      impEl.textContent = t("sec4.impSummary", {
+        slot: gConfig.active_slot || "",
+        ib: ibTxt,
+        recPin: recPinTxt,
+        recStk: recStkTxt
+      });
+    }
+  }
 }
 
 async function loadConfig() {
@@ -758,6 +864,115 @@ async function restoreInitBootNow() {
   } catch (e) {
     setMsgKey("msg.restoreInitBootFailed", { error: e.message }, "err");
   } finally {
+    setPolicyBusy(false);
+  }
+}
+
+function getImportFlagAndLabel(targetKey) {
+  if (targetKey === "stock_init_boot") return { flag: "--stock-init-boot", label: t("sec4.optStockInitBoot") };
+  if (targetKey === "pinned_recovery") return { flag: "--pinned-recovery", label: t("sec4.optPinnedRecovery") };
+  if (targetKey === "stock_recovery") return { flag: "--stock-recovery", label: t("sec4.optStockRecovery") };
+  if (targetKey === "stock_abl") return { flag: "--stock-abl", label: t("sec4.optStockAbl") };
+  if (targetKey === "stock_xbl") return { flag: "--stock-xbl", label: t("sec4.optStockXbl") };
+  return null;
+}
+
+async function importImageFromPath() {
+  if (gPolicyBusy) return;
+  var path = document.getElementById("imp_local_path").value.trim();
+  if (!path) {
+    setMsgKey("msg.enterPathFirst", null, "err");
+    return;
+  }
+  var targetKey = document.getElementById("imp_target").value;
+  var info = getImportFlagAndLabel(targetKey);
+  if (!info) return;
+
+  if (!confirm(t("confirm.importPath", { target: info.label, path: path }))) {
+    return;
+  }
+  gImportLogDirty = true;
+  document.getElementById("import_pre").textContent = "";
+  setPolicyBusy(true);
+  setMsgKey("msg.importingImage", { target: info.label }, "");
+  try {
+    appendImportLog(t("log.importingPath", { path: path, target: info.label }));
+    var out = await runPabld("init-baseline --no-capture " + info.flag + " " + shQuote(path));
+    appendImportLog(out.trim());
+    await loadConfig();
+    await loadState();
+    if (gStatusState === "loaded") {
+      await refreshStatus();
+    }
+    setMsgKey("msg.importImageOk", { target: info.label }, "ok");
+  } catch (e) {
+    appendImportLog(t("log.error", { error: e.message }));
+    setMsgKey("msg.importImageFailed", { error: e.message }, "err");
+  } finally {
+    setPolicyBusy(false);
+  }
+}
+
+async function importImageFromFile() {
+  if (gPolicyBusy) return;
+  var inp = document.getElementById("imp_local_file");
+  if (!inp.files || !inp.files[0]) {
+    setMsgKey("msg.selectFileFirst", null, "err");
+    return;
+  }
+  var file = inp.files[0];
+  var maxBytes = 128 * 1024 * 1024;
+  if (file.size < 4096 || file.size > maxBytes) {
+    setMsgKey("msg.importFileSizeRange", { total: file.size }, "err");
+    return;
+  }
+  var targetKey = document.getElementById("imp_target").value;
+  var info = getImportFlagAndLabel(targetKey);
+  if (!info) return;
+
+  if (!confirm(t("confirm.importFile", { target: info.label, name: file.name, size: file.size }))) {
+    return;
+  }
+  gImportLogDirty = true;
+  document.getElementById("import_pre").textContent = "";
+  setPolicyBusy(true);
+  setMsgKey("msg.importingImage", { target: info.label }, "");
+  try {
+    appendImportLog(t("log.readingLocalFile", { name: file.name, size: file.size }));
+    var chunkSz = 49152; /* 48 KiB -> 64 KiB base64 */
+    var total = file.size;
+    var offset = 0;
+    var first = true;
+    var chunks = 0;
+    while (offset < total) {
+      var end = Math.min(offset + chunkSz, total);
+      var ab = await file.slice(offset, end).arrayBuffer();
+      var b64 = uint8ToB64(new Uint8Array(ab));
+      await runPabld("stage-b64 --target import " + (first ? "--begin " : "--append ") + shQuote(b64));
+      first = false;
+      offset = end;
+      chunks++;
+      if (offset === total || (chunks % 32 === 0)) {
+        appendImportLog(t("log.stagedProgress", { offset: offset, total: total }));
+      }
+    }
+    var commitOut = await runPabld("stage-b64 --target import --commit");
+    appendImportLog(t("log.stageCommit", { out: commitOut.trim() }));
+
+    appendImportLog(t("log.importingStaged", { target: info.label }));
+    var out = await runPabld("init-baseline --no-capture " + info.flag + " " + shQuote(IMPORT_STAGE_IMG));
+    appendImportLog(out.trim());
+    await loadConfig();
+    await loadState();
+    if (gStatusState === "loaded") {
+      await refreshStatus();
+    }
+    setMsgKey("msg.importImageOk", { target: info.label }, "ok");
+  } catch (e) {
+    appendImportLog(t("log.error", { error: e.message }));
+    setMsgKey("msg.importImageFailed", { error: e.message }, "err");
+  } finally {
+    try { await runPabld("stage-b64 --target import --abort"); } catch (_) {}
     setPolicyBusy(false);
   }
 }

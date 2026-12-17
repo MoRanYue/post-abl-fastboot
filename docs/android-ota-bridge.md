@@ -145,6 +145,8 @@ bash android_ota/build_module.sh
     - 分区还原 / 固定列表（`pinned_partitions`）：默认仅勾选 `abl`、`xbl`，提供 `recovery` 快捷复选框（显示设备探测状态）与附加自定义分区输入栏，展示各分区 `pinned/` 与 `stock/` 就绪状态，并支持一键从当前活动槽抓取固定分区。
     - `ksud` 还原 `init_boot`（`ksud_restore_init_boot`）：控制缺失时是否自动导出原厂 `init_boot` 到只读影子基线，并提供“立即导出原厂 `init_boot` 到影子基线”按钮（纯影子导出，不刷写物理分区、不移除 Root）。
     - 自动修补目标插槽保留 Root（`ksud_patch_ota` 与 `ksud_kmi`）：控制切槽前是否自动调用 `ksud` 修补目标槽位及可选 KMI 覆盖。
+    - 镜像导入面板：支持通过设备本地路径或浏览器分片流式上传（最大 128 MiB），直接导入纯净原厂 `init_boot`（写入 `stock/slot_<active>/init_boot.img`）、第三方 Recovery（写入 `pinned/recovery.img`，无需活动槽已刷入第三方 Recovery）以及原厂 `recovery`/`abl`/`xbl` 基线；导入过程自动附加 `--no-capture` 防止误抓现役分区覆盖 `pinned/`。
+  - 页面顶部提供可关闭（状态持久化至 `localStorage`）的提示横幅：提醒用户无需在 KernelSU 管理器内点击“恢复原厂镜像 / 卸载”（即使点击也不会破坏功能）。
   - 支持手动写入测试版本号、忽略当前远端版本（`dismissed_ver_code`）或清除 `misc+0x2000` 提示，以及刷新 `pabld status`。
 - 新增 `pabld` 策略管理、更新联动与刷入子命令：
   - `pabld config-get [--json] [--config-file <path>]`：读取当前策略配置、`pinned/` 与 `stock/` 状态、设备可用预设分区及 `init_boot` 只读影子状态。
@@ -157,6 +159,7 @@ bash android_ota/build_module.sh
   - `pabld update-hint-dismiss [--pabl-code <u32>] [--misc-file <path>]`：记录已忽略版本号，抑制 PABL-FB 重复提示直到出现更高版本。
   - `pabld update-hint-clear [--misc-file <path>]`：清零 `misc+0x2000` 更新提示结构体并回读验证。
   - `pabld config-set-url <url>`：校验并原子更新 `config.conf` 中的 `update_manifest_url`。
-  - `pabld stage-b64 <--begin b64|--append b64|--commit|--abort>`：供 WebUI 将浏览器下载或选取的 PABL-FB 镜像分片暂存至 `/data/adb/pabl_ota/work/pabl_stage.img`。
+  - `pabld init-baseline [--slot a|b] [--stock-init-boot <path>] [--stock-recovery <path>] [--pinned-recovery <path>] [--stock-part <name> <path>] [--pinned-part <name> <path>] [--no-capture] [--no-reload]`：导入纯净原厂基线或第三方 `recovery` 镜像（校验 `ANDROID!` 头并按分区大小补零对齐，导入后自动触发热重载）。
+  - `pabld stage-b64 [--target pabl|import] <--begin b64|--append b64|--commit|--abort>`：供 WebUI 将浏览器下载或选取的 PABL-FB 镜像（`pabl`，上限 `0x7FF000`）或通用导入镜像（`import`，上限 128 MiB）分片暂存至 `/data/adb/pabl_ota/work/`。
   - `pabld flash-pabl <img_path> [--sha256 <64hex>] [--slot auto|a|b|ab]`：校验并就地更新存在 PABL-FB 的槽位前段（刷前备份旧前段、写后全量回读 SHA-256 校验、校验 `PABT` 完整性，异常自动回滚），完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 并清理过期 `src_boot.meta`。
   - `pabld sync-rtc-anchor [--force] [--misc-file <path>]`：读取当前硬件 RTC 原始计数（`/sys/class/rtc/rtc0/since_epoch` 或 `/dev/rtc0`）、系统 UTC 时间与本地时区偏移，将其写入 `misc+0x2100`（`PABL_RTC_ANCHOR`，与 `+0x2000` 更新提示互不干扰）。该操作会在 `service.sh` 检测到 `sys.boot_completed=1` 以及 `pabld` 收到关机/重启触发退出前自动执行；当未传 `--force` 且已有有效锚点的推算偏差不超过 60 秒且时区未变时自动跳过写入，以减少对 `misc` 闪存的无效擦写。

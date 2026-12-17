@@ -4149,18 +4149,56 @@ static uint64_t get_slot_partition_size_opt(const char *part_base, int slot)
     return sz;
 }
 
+static int validate_android_boot_img_file(const char *path, uint64_t max_sz,
+                                          char *err, size_t err_sz)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(err, err_sz, "open %s failed: %s", path, strerror(errno));
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        snprintf(err, err_sz, "%s is not a regular file", path);
+        return -1;
+    }
+    if (st.st_size < (off_t)PABL_BOOT_PAGE_SIZE) {
+        close(fd);
+        snprintf(err, err_sz, "%s is too small (%lld B)", path, (long long)st.st_size);
+        return -1;
+    }
+    if (max_sz > 0 && (uint64_t)st.st_size > max_sz) {
+        close(fd);
+        snprintf(err, err_sz, "%s (%lld B) exceeds partition size (%llu B)",
+                 path, (long long)st.st_size, (unsigned long long)max_sz);
+        return -1;
+    }
+    uint8_t magic[8] = {0};
+    ssize_t nr = pread(fd, magic, sizeof(magic), 0);
+    close(fd);
+    if (nr != 8 || memcmp(magic, "ANDROID!", 8) != 0) {
+        snprintf(err, err_sz, "%s lacks ANDROID! boot/recovery header magic", path);
+        return -1;
+    }
+    return 0;
+}
+
 static int cmd_init_baseline(int argc, char **argv)
 {
-    ensure_dirs();
-    load_config();
     const char *slot_arg = NULL;
     const char *stock_boot = NULL;
+    const char *stock_init_boot = NULL;
     const char *pinned_pabl = NULL;
+    const char *stock_dir_ovr = NULL;
+    const char *pinned_dir_ovr = NULL;
     init_part_arg_t stock_parts[MAX_PINNED_PARTS];
     size_t stock_part_cnt = 0;
     init_part_arg_t pinned_parts[MAX_PINNED_PARTS];
     size_t pinned_part_cnt = 0;
     int native_noavb = 0;
+    int no_capture = 0;
+    int no_reload = 0;
     char err[512] = {0};
 
     for (int i = 2; i < argc; i++) {
@@ -4183,6 +4221,8 @@ static int cmd_init_baseline(int argc, char **argv)
             add_stock_path = argv[++i];
         } else if (strcmp(argv[i], "--stock-boot") == 0 && i + 1 < argc) {
             stock_boot = argv[++i];
+        } else if (strcmp(argv[i], "--stock-init-boot") == 0 && i + 1 < argc) {
+            stock_init_boot = argv[++i];
         } else if (strcmp(argv[i], "--pinned-abl") == 0 && i + 1 < argc) {
             add_pinned_name = "abl";
             add_pinned_path = argv[++i];
@@ -4197,8 +4237,16 @@ static int cmd_init_baseline(int argc, char **argv)
             add_pinned_path = argv[++i];
         } else if (strcmp(argv[i], "--pinned-pabl-fb") == 0 && i + 1 < argc) {
             pinned_pabl = argv[++i];
+        } else if (strcmp(argv[i], "--stock-dir") == 0 && i + 1 < argc) {
+            stock_dir_ovr = argv[++i];
+        } else if (strcmp(argv[i], "--pinned-dir") == 0 && i + 1 < argc) {
+            pinned_dir_ovr = argv[++i];
         } else if (strcmp(argv[i], "--stock-is-native-noavb") == 0) {
             native_noavb = 1;
+        } else if (strcmp(argv[i], "--no-capture") == 0) {
+            no_capture = 1;
+        } else if (strcmp(argv[i], "--no-reload") == 0) {
+            no_reload = 1;
         } else {
             fprintf(stderr, "unknown argument: %s\n", argv[i]);
             return 1;
@@ -4234,6 +4282,14 @@ static int cmd_init_baseline(int argc, char **argv)
         }
     }
 
+    int custom_dirs = (stock_dir_ovr != NULL || pinned_dir_ovr != NULL);
+    const char *stock_root = stock_dir_ovr ? stock_dir_ovr : PABL_STOCK_DIR;
+    const char *pinned_root = pinned_dir_ovr ? pinned_dir_ovr : PABL_PINNED_DIR;
+    if (!custom_dirs) {
+        ensure_dirs();
+    }
+    load_config();
+
     int active_slot = detect_active_slot();
     int target_slot = -1;
     if (slot_arg) {
@@ -4251,14 +4307,27 @@ static int cmd_init_baseline(int argc, char **argv)
         }
     }
     const char *sname = slot_name(target_slot);
+    {
+        char sdir[PATH_MAX];
+        snprintf(sdir, sizeof(sdir), "%s/%s", stock_root, sname);
+        if (mkdir_p(sdir, 0700) != 0 || mkdir_p(pinned_root, 0700) != 0) {
+            fprintf(stderr, "failed creating target directories (%s / %s)\n", sdir, pinned_root);
+            return 1;
+        }
+    }
 
-    if (pinned_part_cnt == 0) {
+    if (!no_capture && !custom_dirs && pinned_part_cnt == 0) {
         (void)capture_pinned_from_active(0, 0);
     }
 
     for (size_t i = 0; i < pinned_part_cnt; i++) {
         uint64_t part_sz = get_slot_partition_size_opt(pinned_parts[i].part_base, target_slot);
-        if (part_sz > 0) {
+        if (strcmp(pinned_parts[i].part_base, "recovery") == 0) {
+            if (validate_android_boot_img_file(pinned_parts[i].path, part_sz, err, sizeof(err)) != 0) {
+                fprintf(stderr, "pinned-recovery error: %s\n", err);
+                return 1;
+            }
+        } else if (part_sz > 0) {
             struct stat pst;
             if (stat(pinned_parts[i].path, &pst) == 0 && (uint64_t)pst.st_size > part_sz) {
                 fprintf(stderr, "pinned-%s error: image size (%lld B) exceeds partition size (%llu B)\n",
@@ -4267,19 +4336,19 @@ static int cmd_init_baseline(int argc, char **argv)
             }
         }
         char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/%s.img", PABL_PINNED_DIR, pinned_parts[i].part_base);
+        snprintf(dst, sizeof(dst), "%s/%s.img", pinned_root, pinned_parts[i].part_base);
         if (atomic_import_padded_image(pinned_parts[i].path, dst, 0, err, sizeof(err)) != 0) {
             fprintf(stderr, "pinned-%s error: %s\n", pinned_parts[i].part_base, err);
             return 1;
         }
         printf("Imported pinned %s -> %s\n", pinned_parts[i].part_base, dst);
     }
-    if (pinned_part_cnt > 0) {
+    if (pinned_part_cnt > 0 && !custom_dirs) {
         write_pinned_meta("user_import", -1);
     }
     if (pinned_pabl) {
         char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/pabl_fb.img", PABL_PINNED_DIR);
+        snprintf(dst, sizeof(dst), "%s/pabl_fb.img", pinned_root);
         if (atomic_import_padded_image(pinned_pabl, dst, 0, err, sizeof(err)) != 0) {
             fprintf(stderr, "pinned-pabl-fb error: %s\n", err);
             return 1;
@@ -4297,8 +4366,14 @@ static int cmd_init_baseline(int argc, char **argv)
             return 1;
         }
         uint64_t part_sz = get_slot_partition_size_opt(pbase, target_slot);
+        if (strcmp(pbase, "recovery") == 0) {
+            if (validate_android_boot_img_file(stock_parts[i].path, part_sz, err, sizeof(err)) != 0) {
+                fprintf(stderr, "stock-recovery error: %s\n", err);
+                return 1;
+            }
+        }
         char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/%s/%s.img", PABL_STOCK_DIR, sname, pbase);
+        snprintf(dst, sizeof(dst), "%s/%s/%s.img", stock_root, sname, pbase);
         if (atomic_import_padded_image(stock_parts[i].path, dst, part_sz, err, sizeof(err)) != 0) {
             fprintf(stderr, "stock-%s error: %s\n", pbase, err);
             return 1;
@@ -4310,9 +4385,30 @@ static int cmd_init_baseline(int argc, char **argv)
             imported_core = 1;
         }
     }
+    if (stock_init_boot) {
+        if (!native_noavb && strncmp(stock_init_boot, "/dev/block/", 11) == 0) {
+            fprintf(stderr, "stock-init-boot error: REFUSED dumping live %s (dirty init_boot breaks OTA diff)\n",
+                    stock_init_boot);
+            return 1;
+        }
+        uint64_t part_sz = get_slot_partition_size_opt("init_boot", target_slot);
+        if (validate_android_boot_img_file(stock_init_boot, part_sz, err, sizeof(err)) != 0) {
+            fprintf(stderr, "stock-init-boot error: %s\n", err);
+            return 1;
+        }
+        char dst[PATH_MAX];
+        snprintf(dst, sizeof(dst), "%s/%s/init_boot.img", stock_root, sname);
+        if (atomic_import_padded_image(stock_init_boot, dst, part_sz, err, sizeof(err)) != 0) {
+            fprintf(stderr, "stock-init-boot error: %s\n", err);
+            return 1;
+        }
+        printf("Imported CLEAN stock init_boot -> %s%s\n",
+               dst, (part_sz > 0) ? " (partition-sized)" : "");
+        imported_stock = 1;
+    }
     if (stock_boot) {
         char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/%s/boot.img", PABL_STOCK_DIR, sname);
+        snprintf(dst, sizeof(dst), "%s/%s/boot.img", stock_root, sname);
         if (atomic_import_padded_image(stock_boot, dst, 0, err, sizeof(err)) != 0) {
             fprintf(stderr, "stock-boot error: %s\n", err);
             return 1;
@@ -4321,7 +4417,7 @@ static int cmd_init_baseline(int argc, char **argv)
         imported_stock = 1;
     }
 
-    if (imported_core) {
+    if (imported_core && !custom_dirs) {
         char clean_reason[128] = {0};
         char fp[256] = {0};
         get_build_fingerprint(fp, sizeof(fp));
@@ -4332,10 +4428,12 @@ static int cmd_init_baseline(int argc, char **argv)
         }
         clear_last_error();
     }
-    if (imported_stock) {
+    if (!no_reload && !custom_dirs && (imported_stock || pinned_part_cnt > 0)) {
         (void)send_daemon_reload(NULL, 0);
     }
-    update_module_prop_description(NULL);
+    if (!custom_dirs) {
+        update_module_prop_description(NULL);
+    }
     return 0;
 }
 
@@ -5012,28 +5110,85 @@ static int decode_b64_to_buf(const char *in, uint8_t *out, size_t out_cap, size_
 
 static int cmd_stage_b64(int argc, char **argv)
 {
-    ensure_dirs();
-    if (argc < 3) {
-        fprintf(stderr, "Usage: %s stage-b64 <--begin b64|--append b64|--commit|--abort>\n", argv[0]);
+    int use_import_target = 0;
+    const char *work_dir_ovr = NULL;
+    int action = 0; /* 1=begin, 2=append, 3=commit, 4=abort */
+    const char *b64_arg = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
+            const char *tgt = argv[++i];
+            if (strcmp(tgt, "pabl") == 0) {
+                use_import_target = 0;
+            } else if (strcmp(tgt, "import") == 0) {
+                use_import_target = 1;
+            } else {
+                fprintf(stderr, "stage-b64: invalid --target %s (expected pabl|import)\n", tgt);
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--work-dir") == 0 && i + 1 < argc) {
+            work_dir_ovr = argv[++i];
+        } else if (strcmp(argv[i], "--begin") == 0 && i + 1 < argc && action == 0) {
+            action = 1;
+            b64_arg = argv[++i];
+        } else if (strcmp(argv[i], "--append") == 0 && i + 1 < argc && action == 0) {
+            action = 2;
+            b64_arg = argv[++i];
+        } else if (strcmp(argv[i], "--commit") == 0 && action == 0) {
+            action = 3;
+        } else if (strcmp(argv[i], "--abort") == 0 && action == 0) {
+            action = 4;
+        } else {
+            fprintf(stderr,
+                    "Usage: %s stage-b64 [--target pabl|import] [--work-dir <dir>] "
+                    "<--begin b64|--append b64|--commit|--abort>\n",
+                    argv[0]);
+            return 1;
+        }
+    }
+
+    if (action == 0) {
+        fprintf(stderr,
+                "Usage: %s stage-b64 [--target pabl|import] [--work-dir <dir>] "
+                "<--begin b64|--append b64|--commit|--abort>\n",
+                argv[0]);
         return 1;
     }
 
-    if (strcmp(argv[2], "--abort") == 0) {
-        unlink(PABL_STAGE_TMP_PATH);
-        unlink(PABL_STAGE_IMG_PATH);
+    if (work_dir_ovr) {
+        if (mkdir_p(work_dir_ovr, 0700) != 0) {
+            fprintf(stderr, "stage-b64: mkdir %s failed: %s\n", work_dir_ovr, strerror(errno));
+            return 1;
+        }
+    } else {
+        ensure_dirs();
+    }
+
+    const char *base_dir = work_dir_ovr ? work_dir_ovr : PABL_WORK_DIR;
+    const char *img_name = use_import_target ? "import_stage.img" : "pabl_stage.img";
+    const char *tmp_name = use_import_target ? "import_stage.img.tmp" : "pabl_stage.img.tmp";
+    uint64_t max_stage_sz = use_import_target ? PABL_IMPORT_MAX_SIZE : PABL_BOOT_META_OFFSET;
+
+    char tmp_path[PATH_MAX], img_path[PATH_MAX];
+    snprintf(tmp_path, sizeof(tmp_path), "%s/%s", base_dir, tmp_name);
+    snprintf(img_path, sizeof(img_path), "%s/%s", base_dir, img_name);
+
+    if (action == 4) {
+        unlink(tmp_path);
+        unlink(img_path);
         printf("OK aborted\n");
         return 0;
     }
 
-    if (strcmp(argv[2], "--commit") == 0) {
-        int fd = open(PABL_STAGE_TMP_PATH, O_RDONLY | O_CLOEXEC);
+    if (action == 3) {
+        int fd = open(tmp_path, O_RDONLY | O_CLOEXEC);
         if (fd < 0) {
             fprintf(stderr, "stage-b64 commit: open failed: %s\n", strerror(errno));
             return 1;
         }
         uint64_t sz = 0;
         uint8_t sha[32];
-        if (get_fd_byte_size(fd, &sz) != 0 || sz == 0 || sz > PABL_BOOT_META_OFFSET ||
+        if (get_fd_byte_size(fd, &sz) != 0 || sz == 0 || sz > max_stage_sz ||
             pabl_sha256_fd(fd, 0, sz, sha) != 0) {
             close(fd);
             fprintf(stderr, "stage-b64 commit: invalid staged file\n");
@@ -5041,7 +5196,7 @@ static int cmd_stage_b64(int argc, char **argv)
         }
         (void)fsync(fd);
         close(fd);
-        if (rename(PABL_STAGE_TMP_PATH, PABL_STAGE_IMG_PATH) != 0) {
+        if (rename(tmp_path, img_path) != 0) {
             fprintf(stderr, "stage-b64 commit: rename failed: %s\n", strerror(errno));
             return 1;
         }
@@ -5051,14 +5206,8 @@ static int cmd_stage_b64(int argc, char **argv)
         return 0;
     }
 
-    int is_begin = (strcmp(argv[2], "--begin") == 0);
-    int is_append = (strcmp(argv[2], "--append") == 0);
-    if ((!is_begin && !is_append) || argc < 4) {
-        fprintf(stderr, "Usage: %s stage-b64 <--begin b64|--append b64|--commit|--abort>\n", argv[0]);
-        return 1;
-    }
-
-    size_t in_len = strlen(argv[3]);
+    int is_begin = (action == 1);
+    size_t in_len = strlen(b64_arg);
     size_t max_dec = (in_len / 4U + 1U) * 3U + 4U;
     uint8_t *dec = malloc(max_dec);
     if (!dec) {
@@ -5066,17 +5215,17 @@ static int cmd_stage_b64(int argc, char **argv)
         return 1;
     }
     size_t dec_len = 0;
-    if (decode_b64_to_buf(argv[3], dec, max_dec, &dec_len) != 0) {
+    if (decode_b64_to_buf(b64_arg, dec, max_dec, &dec_len) != 0) {
         free(dec);
         fprintf(stderr, "stage-b64: invalid base64 payload\n");
         return 1;
     }
 
     int flags = O_WRONLY | O_CLOEXEC | (is_begin ? (O_CREAT | O_TRUNC) : O_APPEND);
-    int fd = open(PABL_STAGE_TMP_PATH, flags, 0600);
+    int fd = open(tmp_path, flags, 0600);
     if (fd < 0) {
         free(dec);
-        fprintf(stderr, "stage-b64: open %s failed: %s\n", PABL_STAGE_TMP_PATH, strerror(errno));
+        fprintf(stderr, "stage-b64: open %s failed: %s\n", tmp_path, strerror(errno));
         return 1;
     }
 
@@ -5087,12 +5236,12 @@ static int cmd_stage_b64(int argc, char **argv)
         fprintf(stderr, "stage-b64: stat failed\n");
         return 1;
     }
-    if (cur_sz + dec_len > PABL_BOOT_META_OFFSET) {
+    if (cur_sz + dec_len > max_stage_sz) {
         close(fd);
         free(dec);
-        unlink(PABL_STAGE_TMP_PATH);
+        unlink(tmp_path);
         fprintf(stderr, "stage-b64: staged size exceeds 0x%llx limit\n",
-                (unsigned long long)PABL_BOOT_META_OFFSET);
+                (unsigned long long)max_stage_sz);
         return 1;
     }
 
@@ -5895,6 +6044,34 @@ static int cmd_config_get(int argc, char **argv)
         }
     }
 
+    int recovery_exists = part_exists_on_device("recovery", slot);
+    int rec_pinned_present = 0;
+    char rec_pinned_sha[65] = {0};
+    {
+        char rp[PATH_MAX];
+        snprintf(rp, sizeof(rp), "%s/recovery.img", PABL_PINNED_DIR);
+        uint8_t sha[32];
+        char err[128] = {0};
+        if (access(rp, R_OK) == 0 &&
+            verify_optional_sha256_sidecar(rp, sha, err, sizeof(err)) == 0) {
+            rec_pinned_present = 1;
+            pabl_sha256_hex(sha, rec_pinned_sha);
+        }
+    }
+    int rec_stock_present = 0;
+    char rec_stock_sha[65] = {0};
+    if (slot >= 0) {
+        char rs[PATH_MAX];
+        snprintf(rs, sizeof(rs), "%s/%s/recovery.img", PABL_STOCK_DIR, slot_name(slot));
+        uint8_t sha[32];
+        char err[128] = {0};
+        if (access(rs, R_OK) == 0 &&
+            verify_optional_sha256_sidecar(rs, sha, err, sizeof(err)) == 0) {
+            rec_stock_present = 1;
+            pabl_sha256_hex(sha, rec_stock_sha);
+        }
+    }
+
     static const char *const presets[] = { "abl", "xbl", "recovery", "vendor_boot", "dtbo" };
     const size_t num_presets = sizeof(presets) / sizeof(presets[0]);
 
@@ -5963,6 +6140,11 @@ static int cmd_config_get(int argc, char **argv)
         printf("\"init_boot_exists\":%s,", init_boot_exists ? "true" : "false");
         printf("\"init_boot_stock_present\":%s,", ib_stock_present ? "true" : "false");
         printf("\"init_boot_stock_sha256\":"); print_json_escaped(ib_stock_sha); printf(",");
+        printf("\"recovery_exists\":%s,", recovery_exists ? "true" : "false");
+        printf("\"recovery_pinned_present\":%s,", rec_pinned_present ? "true" : "false");
+        printf("\"recovery_pinned_sha256\":"); print_json_escaped(rec_pinned_sha); printf(",");
+        printf("\"recovery_stock_present\":%s,", rec_stock_present ? "true" : "false");
+        printf("\"recovery_stock_sha256\":"); print_json_escaped(rec_stock_sha); printf(",");
         printf("\"check_oem_pubkey\":%s,", g_cfg.check_oem_pubkey ? "true" : "false");
         printf("\"use_pinned_pabl_fb\":%s,", g_cfg.use_pinned_pabl_fb ? "true" : "false");
         printf("\"manifest_url\":"); print_json_escaped(g_cfg.update_manifest_url);

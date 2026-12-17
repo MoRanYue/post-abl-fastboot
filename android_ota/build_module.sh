@@ -151,6 +151,8 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
 "$BUILD_DIR/test_flash_pabl"
 "$BUILD_DIR/test_lun4_gpt"
 python3 - "$BUILD_DIR/pabld_host" "$STAGE_DIR/webroot" <<'PY'
+import base64
+import hashlib
 import json
 import os
 import re
@@ -172,6 +174,7 @@ with tempfile.TemporaryDirectory() as td:
     assert d["ksud_restore_init_boot"] is True, d
     assert d["ksud_patch_ota"] is True, d
     assert d["ksud_kmi"] == "auto", d
+    assert "recovery_exists" in d and "recovery_pinned_present" in d and "recovery_stock_present" in d, d
 
     with open(cfg, "w", encoding="utf-8") as f:
         f.write("# user comment\n")
@@ -234,6 +237,67 @@ with tempfile.TemporaryDirectory() as td:
         bad = subprocess.run([pabld_host, "config-set", "--config-file", cfg] + args,
                              capture_output=True, text=True)
         assert bad.returncode != 0, f"Expected failure for {args}"
+
+    # Verify stage-b64 --target import (>8 MiB exceeds PABL-FB 0x7FF000 cap) & init-baseline import
+    work_dir = os.path.join(td, "work")
+    stock_dir = os.path.join(td, "stock")
+    pinned_dir = os.path.join(td, "pinned")
+    ib_payload = b"ANDROID!" + (b"\x5A" * (8 * 1024 * 1024 + 4088))  # 8 MiB + 4 KiB
+    ib_sha = hashlib.sha256(ib_payload).hexdigest()
+    chunk_sz = 49152  # 48 KiB -> 64 KiB base64 (< 128 KiB Linux MAX_ARG_STRLEN)
+    for idx in range(0, len(ib_payload), chunk_sz):
+        flag = "--begin" if idx == 0 else "--append"
+        b64 = base64.b64encode(ib_payload[idx:idx + chunk_sz]).decode("ascii")
+        subprocess.run([
+            pabld_host, "stage-b64", "--target", "import", "--work-dir", work_dir, flag, b64
+        ], check=True, capture_output=True, text=True)
+    cr = subprocess.run([
+        pabld_host, "stage-b64", "--target", "import", "--work-dir", work_dir, "--commit"
+    ], check=True, capture_output=True, text=True)
+    assert ib_sha in cr.stdout, cr.stdout
+
+    staged_ib = os.path.join(work_dir, "import_stage.img")
+    twrp_img = os.path.join(td, "twrp.img")
+    twrp_payload = b"ANDROID!" + (b"\x3C" * (64 * 1024 - 8))
+    with open(twrp_img, "wb") as f:
+        f.write(twrp_payload)
+
+    subprocess.run([
+        pabld_host, "init-baseline", "--slot", "a",
+        "--stock-dir", stock_dir, "--pinned-dir", pinned_dir,
+        "--no-reload", "--no-capture",
+        "--stock-init-boot", staged_ib,
+        "--pinned-recovery", twrp_img,
+    ], check=True, capture_output=True, text=True)
+
+    out_ib = os.path.join(stock_dir, "slot_a", "init_boot.img")
+    out_rec = os.path.join(pinned_dir, "recovery.img")
+    assert os.path.isfile(out_ib) and os.path.isfile(out_ib + ".sha256")
+    assert os.path.isfile(out_rec) and os.path.isfile(out_rec + ".sha256")
+    assert open(out_ib + ".sha256", encoding="utf-8").read().strip() == ib_sha
+    assert open(out_rec + ".sha256", encoding="utf-8").read().strip() == hashlib.sha256(twrp_payload).hexdigest()
+
+    subprocess.run([
+        pabld_host, "stage-b64", "--target", "import", "--work-dir", work_dir, "--abort"
+    ], check=True, capture_output=True, text=True)
+    assert not os.path.exists(staged_ib)
+
+    bad_img = os.path.join(td, "garbage.img")
+    with open(bad_img, "wb") as f:
+        f.write(b"NOT_ANDROID" * 512)
+    for bad_flag in ("--stock-init-boot", "--pinned-recovery", "--stock-recovery"):
+        bad_imp = subprocess.run([
+            pabld_host, "init-baseline", "--slot", "a",
+            "--stock-dir", stock_dir, "--pinned-dir", pinned_dir,
+            "--no-reload", "--no-capture", bad_flag, bad_img,
+        ], capture_output=True, text=True)
+        assert bad_imp.returncode != 0, f"Expected failure for invalid magic on {bad_flag}"
+    bad_blk = subprocess.run([
+        pabld_host, "init-baseline", "--slot", "a",
+        "--stock-dir", stock_dir, "--pinned-dir", pinned_dir,
+        "--no-reload", "--no-capture", "--stock-init-boot", "/dev/block/fake_init_boot",
+    ], capture_output=True, text=True)
+    assert bad_blk.returncode != 0, "Expected /dev/block/ rejection for --stock-init-boot"
 
 def load_locale(path):
     txt = open(path, encoding="utf-8").read()
