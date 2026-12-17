@@ -88,6 +88,7 @@
 #include <Library/BootLinux.h>
 #include <Library/VerifiedBootMenu.h>
 #include <Library/Board.h>
+#include <Library/OemPlatformLib.h>
 #if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
 #include <Library/FrameBufferSerialPortLib.h>
 #endif
@@ -97,6 +98,7 @@
 
 STATIC UINT64 StartTimer;
 STATIC EFI_EVENT CallbackKeyDetection;
+STATIC BOOLEAN mWaitForKeyRelease = FALSE;
 STATIC BOOLEAN mBootToEspRequested = FALSE;
 STATIC BOOLEAN mBootToAndroidRequested = FALSE;
 STATIC BOOLEAN mBootToRecoveryRequested = FALSE;
@@ -996,6 +998,108 @@ VOID WaitForExitKeysDetection (VOID)
 }
 
 STATIC VOID
+StartRpmbResetRollbackFlow (VOID)
+{
+  EFI_STATUS Status;
+
+  if (GetDeviceInfoSource () != DEVICE_INFO_SOURCE_RPMB) {
+    DEBUG ((EFI_D_ERROR,
+            "[Fastboot] Reset Rollback unavailable: RPMB DeviceInfo source is %a\n",
+            GetDeviceInfoSourceString ()));
+    return;
+  }
+
+  Status = DisplayRpmbConfirmMenu (DISPLAY_MENU_RPMB_RESET_ROLLBACK, NULL, NULL);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "[Fastboot] Unable to show Reset Rollback confirm menu: %r\n",
+            Status));
+  }
+}
+
+STATIC VOID
+StartRpmbToggleRegionFlow (VOID)
+{
+  EFI_STATUS Status;
+  CHAR8      CurrentRegion[32] = "";
+  CHAR8      TargetRegion[32] = "";
+
+  if (!OemPlatformSupportsRpmbRegionToggle ()) {
+    DEBUG ((EFI_D_WARN,
+            "[Fastboot] Toggle Region is not supported on this platform\n"));
+    return;
+  }
+
+  if (GetDeviceInfoSource () != DEVICE_INFO_SOURCE_RPMB) {
+    DEBUG ((EFI_D_ERROR,
+            "[Fastboot] Toggle Region unavailable: RPMB DeviceInfo source is %a\n",
+            GetDeviceInfoSourceString ()));
+    return;
+  }
+
+  Status = OemPlatformGetRpmbRegionTogglePlan (GetOemBootOps (),
+                                               CurrentRegion,
+                                               sizeof (CurrentRegion),
+                                               TargetRegion,
+                                               sizeof (TargetRegion));
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_WARN,
+            "[Fastboot] Toggle Region requires valid RPMB region (got %a, %r)\n",
+            (CurrentRegion[0] != '\0') ? CurrentRegion : "unavailable",
+            Status));
+    return;
+  }
+
+  Status = DisplayRpmbConfirmMenu (DISPLAY_MENU_RPMB_TOGGLE_REGION,
+                                   CurrentRegion,
+                                   TargetRegion);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "[Fastboot] Unable to show Toggle Region confirm menu: %r\n",
+            Status));
+  }
+}
+
+STATIC VOID
+StartRpmbUnlockFlow (IN UINT32 UnlockType)
+{
+  EFI_STATUS Status;
+  BOOLEAN    AlreadyUnlocked;
+  UINT32     AllowUnlock = 0U;
+
+  if (GetDeviceInfoSource () != DEVICE_INFO_SOURCE_RPMB) {
+    DEBUG ((EFI_D_ERROR,
+            "[Fastboot] Unlock unavailable: RPMB DeviceInfo source is %a\n",
+            GetDeviceInfoSourceString ()));
+    return;
+  }
+
+  AlreadyUnlocked = (UnlockType == UNLOCK_CRITICAL) ? IsUnlockCritical ()
+                                                    : IsUnlocked ();
+  if (AlreadyUnlocked) {
+    DEBUG ((EFI_D_WARN,
+            "[Fastboot] Device %a is already unlocked\n",
+            (UnlockType == UNLOCK_CRITICAL) ? "critical" : "bootloader"));
+    return;
+  }
+
+  Status = ReadAllowUnlockFlag (&AllowUnlock);
+  if (EFI_ERROR (Status) || (AllowUnlock == 0U)) {
+    DEBUG ((EFI_D_WARN,
+            "[Fastboot] Flashing Unlock is not allowed (FRP=%u, status=%r)\n",
+            AllowUnlock, Status));
+    return;
+  }
+
+  Status = DisplayUnlockMenu ((INTN)UnlockType, TRUE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "[Fastboot] Unable to show unlock menu (type=%u): %r\n",
+            UnlockType, Status));
+  }
+}
+
+STATIC VOID
 UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
 {
   CHAR8 FfbmPageBuffer[FFBM_MODE_BUF_SIZE] = "";
@@ -1005,10 +1109,63 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
 
   switch (Reason) {
   case FASTBOOT_SUBMENU_REBOOT:
+    mWaitForKeyRelease = TRUE;
     EnterFastbootSubmenu (MsgInfo, FASTBOOT_MENU_PAGE_REBOOT);
     return;
+  case FASTBOOT_SUBMENU_RPMB:
+    mWaitForKeyRelease = TRUE;
+    EnterFastbootSubmenu (MsgInfo, FASTBOOT_MENU_PAGE_RPMB);
+    return;
   case FASTBOOT_SUBMENU_BACK:
+    mWaitForKeyRelease = TRUE;
     ExitFastbootSubmenu (MsgInfo);
+    return;
+  case RPMB_RESET_ROLLBACK:
+    StartRpmbResetRollbackFlow ();
+    return;
+  case RPMB_TOGGLE_REGION:
+    StartRpmbToggleRegionFlow ();
+    return;
+  case RPMB_UNLOCK_BOOTLOADER:
+    StartRpmbUnlockFlow (UNLOCK);
+    return;
+  case RPMB_UNLOCK_CRITICAL:
+    StartRpmbUnlockFlow (UNLOCK_CRITICAL);
+    return;
+  case RPMB_CONFIRM_RESET_ROLLBACK:
+    Status = ClearAllRollbackIndices ();
+    ResumeFastbootMenu ();
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR,
+              "[Fastboot] Failed to clear RPMB rollback indices: %r\n",
+              Status));
+    } else {
+      DEBUG ((EFI_D_WARN,
+              "[Fastboot] Cleared RPMB rollback indices: 0..31 (no reboot)\n"));
+    }
+    return;
+  case RPMB_CONFIRM_TOGGLE_REGION:
+    {
+      CHAR8 NewRegion[32] = "";
+      Status = OemPlatformToggleRpmbRegion (GetOemBootOps (),
+                                            WriteDeviceInfoOemPayload,
+                                            NewRegion,
+                                            sizeof (NewRegion));
+      ResumeFastbootMenu ();
+      if (EFI_ERROR (Status)) {
+        DEBUG ((EFI_D_ERROR,
+                "[Fastboot] Failed to toggle RPMB region: %r\n",
+                Status));
+      } else {
+        DEBUG ((EFI_D_WARN,
+                "[Fastboot] RPMB region toggled to %a (no reboot)\n",
+                NewRegion));
+      }
+    }
+    return;
+  case RPMB_CONFIRM_CANCEL:
+    ResumeFastbootMenu ();
+    DEBUG ((EFI_D_WARN, "[Fastboot] RPMB operation cancelled\n"));
     return;
   case REBOOT_RECOVERY:
     RebootToRecoveryCold ();
@@ -1045,7 +1202,13 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     }
     break;
   case RESTART:
-    if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP) {
+    if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
+        MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK_CRITICAL ||
+        MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
+        MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL) {
+      ResumeFastbootMenu ();
+      DEBUG ((EFI_D_WARN, "[Fastboot] Unlock operation cancelled\n"));
+    } else if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP) {
       RequestBootToEsp ();
       ExitMenuKeysDetection ();
     } else if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ANDROID) {
@@ -1229,6 +1392,8 @@ PowerKeyFunc (OPTION_MENU_INFO *MenuInfo)
   case DISPLAY_MENU_UNLOCK_CRITICAL:
   case DISPLAY_MENU_LOCK:
   case DISPLAY_MENU_LOCK_CRITICAL:
+  case DISPLAY_MENU_RPMB_RESET_ROLLBACK:
+  case DISPLAY_MENU_RPMB_TOGGLE_REGION:
   case DISPLAY_MENU_FASTBOOT:
     if (OptionIndex < MenuInfo->Info.OptionNum) {
       OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
@@ -1279,6 +1444,14 @@ STATIC PAGES_ACTION MenuPagesAction[] = {
                 MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
             },
         [DISPLAY_MENU_FASTBOOT] =
+            {
+                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
+            },
+        [DISPLAY_MENU_RPMB_RESET_ROLLBACK] =
+            {
+                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
+            },
+        [DISPLAY_MENU_RPMB_TOGGLE_REGION] =
             {
                 MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
             },
@@ -1336,6 +1509,16 @@ MenuKeysHandler (IN EFI_EVENT Event, IN VOID *Context)
     goto Exit;
   }
 
+  if (mWaitForKeyRelease) {
+    if (CurrentKey == SCAN_NULL) {
+      mWaitForKeyRelease = FALSE;
+      LastKey = SCAN_NULL;
+      KeyPressStartTime = GetTimerCountms ();
+    }
+    StartKeyDetectTimer ();
+    return;
+  }
+
   /* Initialize the key press start time when the key is pressed or released */
   if (LastKey != CurrentKey)
     KeyPressStartTime = GetTimerCountms ();
@@ -1365,6 +1548,9 @@ MenuKeysHandler (IN EFI_EVENT Event, IN VOID *Context)
     default:
       break;
     }
+    if (CurrentKey == SCAN_NULL) {
+      mWaitForKeyRelease = FALSE;
+    }
     KeyPressStartTime = GetTimerCountms ();
   }
 
@@ -1391,6 +1577,7 @@ MenuKeysDetectionInit (IN VOID *mMenuInfo)
 
   if (IsEnableDisplayMenuFlagSupported ()) {
     StartTimer = GetTimerCountms ();
+    mWaitForKeyRelease = TRUE;
 
     /* Close the timer and event firstly */
     if (CallbackKeyDetection) {

@@ -986,7 +986,7 @@
  struct verified_boot_verity_mode {
    BOOLEAN verity_mode_enforcing;
    CHAR8 *name;
-@@ -143,6 +159,11 @@
+@@ -143,6 +159,12 @@
  EFI_STATUS EnableEnforcingMode (BOOLEAN IsEnabled);
  EFI_STATUS SetDeviceUnlockValue (UINT32 Type, BOOLEAN State);
  EFI_STATUS DeviceInfoInit (VOID);
@@ -995,12 +995,24 @@
 +EFI_STATUS ReadDeviceInfoOemPayload (OUT VOID *OutBuf, IN UINT32 BufLen);
 +EFI_STATUS WriteDeviceInfoOemPayload (IN CONST VOID *InBuf, IN UINT32 BufLen);
 +EFI_STATUS ClearAllRollbackIndices (VOID);
++EFI_STATUS ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock);
  EFI_STATUS ReadRollbackIndex (UINT32 Loc, UINT64 *RollbackIndex);
  EFI_STATUS WriteRollbackIndex (UINT32 Loc, UINT64 RollbackIndex);
  EFI_STATUS StoreUserKey (CHAR8 *UserKey, UINT32 UserKeySize);
 --- a/QcomModulePkg/Include/Library/DrawUI.h
 +++ b/QcomModulePkg/Include/Library/DrawUI.h
-@@ -132,6 +132,7 @@
+@@ -119,7 +119,9 @@
+   DISPLAY_MENU_FASTBOOT,
+   DISPLAY_MENU_UNLOCK_CRITICAL,
+   DISPLAY_MENU_LOCK,
+-  DISPLAY_MENU_LOCK_CRITICAL
++  DISPLAY_MENU_LOCK_CRITICAL,
++  DISPLAY_MENU_RPMB_RESET_ROLLBACK,
++  DISPLAY_MENU_RPMB_TOGGLE_REGION
+ } DISPLAY_MENU_TYPE;
+ 
+ typedef enum {
+@@ -132,6 +134,7 @@
    BGR_BLUE,
    BGR_CYAN,
    BGR_SILVER,
@@ -1008,7 +1020,7 @@
  } COLOR_TYPE;
  
  typedef enum {
-@@ -150,7 +151,19 @@
+@@ -150,7 +153,27 @@
    FFBM,
    QMMI,
    ALTERNATESLOT,
@@ -1024,11 +1036,19 @@
 +  REBOOT_ANDROID,
 +  REBOOT_ESP,
 +  FASTBOOT_SUBMENU_REBOOT,
++  FASTBOOT_SUBMENU_RPMB,
 +  FASTBOOT_SUBMENU_BACK,
++  RPMB_RESET_ROLLBACK,
++  RPMB_TOGGLE_REGION,
++  RPMB_UNLOCK_BOOTLOADER,
++  RPMB_UNLOCK_CRITICAL,
++  RPMB_CONFIRM_RESET_ROLLBACK,
++  RPMB_CONFIRM_TOGGLE_REGION,
++  RPMB_CONFIRM_CANCEL,
    OPTION_ACTION_MAX,
  } OPTION_ITEM_ACTION;
  
-@@ -186,6 +199,12 @@
+@@ -186,6 +209,12 @@
    UINT32 LastMenuType;
  } OPTION_MENU_INFO;
  
@@ -1041,7 +1061,7 @@
  VOID
  SetMenuMsgInfo (MENU_MSG_INFO *MenuMsgInfo,
                  CHAR8 *Msg,
-@@ -198,6 +217,30 @@
+@@ -198,6 +227,30 @@
  EFI_STATUS
  DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *Height);
  EFI_STATUS
@@ -1074,7 +1094,7 @@
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,111 @@
+@@ -29,7 +29,114 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -1090,6 +1110,7 @@
 +typedef enum {
 +  FASTBOOT_MENU_PAGE_MAIN = 0,
 +  FASTBOOT_MENU_PAGE_REBOOT,
++  FASTBOOT_MENU_PAGE_RPMB,
 +  FASTBOOT_MENU_PAGE_MAX
 +} FASTBOOT_MENU_PAGE_ID;
 +
@@ -1142,6 +1163,8 @@
 +#pragma pack()
 +
  VOID DisplayFastbootMenu (VOID);
++VOID SuspendFastbootMenuDisplay (VOID);
++VOID ResumeFastbootMenu (VOID);
 +VOID RefreshFastbootDeviceInfo (VOID);
 +VOID RefreshFastbootTrailingBootInfo (VOID);
 +VOID RefreshFastbootRegionInfo (VOID);
@@ -1251,7 +1274,7 @@
                  UINT64 Address,
 --- a/QcomModulePkg/Include/Library/OemPlatformLib.h
 +++ b/QcomModulePkg/Include/Library/OemPlatformLib.h
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,168 @@
 +#ifndef __OEM_PLATFORM_LIB_H__
 +#define __OEM_PLATFORM_LIB_H__
 +
@@ -1377,6 +1400,28 @@
 +  OUT CHAR8              *Msg,
 +  IN  UINTN               MsgSize,
 +  OUT OEM_UI_COLOR       *OutColor
++  );
++
++BOOLEAN
++OemPlatformSupportsRpmbRegionToggle (
++  VOID
++  );
++
++EFI_STATUS
++OemPlatformGetRpmbRegionTogglePlan (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *CurrentRegion,
++  IN  UINT32              CurrentRegionLen,
++  OUT CHAR8              *TargetRegion,
++  IN  UINT32              TargetRegionLen
++  );
++
++EFI_STATUS
++OemPlatformToggleRpmbRegion (
++  IN  CONST OEM_BOOT_OPS              *Ops,
++  IN  OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload,
++  OUT CHAR8                           *NewRegion OPTIONAL,
++  IN  UINT32                           NewRegionLen
 +  );
 +
 +VOID
@@ -1847,6 +1892,26 @@
 +  );
 +
 +#endif
+--- a/QcomModulePkg/Include/Library/UnlockMenu.h
++++ b/QcomModulePkg/Include/Library/UnlockMenu.h
+@@ -29,6 +29,8 @@
+ #ifndef _UNLOCKMENU_H_
+ #define _UNLOCKMENU_H_
+ 
++#include <Library/DrawUI.h>
++
+ typedef struct {
+   INTN UnlockType;
+   BOOLEAN UnlockValue;
+@@ -38,4 +40,8 @@
+ ResetDeviceUnlockStatus (INTN Type);
+ EFI_STATUS
+ DisplayUnlockMenu (INTN Type, BOOLEAN Value);
++EFI_STATUS
++DisplayRpmbConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
++                        IN CONST CHAR8 *CurrentRegion OPTIONAL,
++                        IN CONST CHAR8 *TargetRegion OPTIONAL);
+ #endif
 --- a/QcomModulePkg/Include/Library/fdtcompat.h
 +++ b/QcomModulePkg/Include/Library/fdtcompat.h
 @@ -0,0 +1,10 @@
@@ -5269,6 +5334,66 @@
    }
  
    return Status;
+@@ -709,3 +915,59 @@
+ 
+   return Status;
+ }
++
++EFI_STATUS
++ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock)
++{
++  EFI_STATUS            Status;
++  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
++  PartiSelectFilter     HandleFilter;
++  HandleInfo            HandleInfoList[1];
++  UINT32                MaxHandles = ARRAY_SIZE (HandleInfoList);
++  UINT32                BlkIOAttrib = 0;
++  CHAR16                FrpLabel[] = L"frp";
++  UINT32                BlockSize;
++  UINT8                 *Buffer = NULL;
++
++  if (IsAllowUnlock == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++  *IsAllowUnlock = 0U;
++
++  BlkIOAttrib = BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
++                BLK_IO_SEL_PARTITIONED_GPT |
++                BLK_IO_SEL_MATCH_PARTITION_LABEL;
++
++  gBS->SetMem (&HandleFilter, sizeof (HandleFilter), 0);
++  HandleFilter.PartitionLabel = FrpLabel;
++
++  Status = GetBlkIOHandles (BlkIOAttrib, &HandleFilter, HandleInfoList, &MaxHandles);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  if (MaxHandles == 0) {
++    return EFI_NOT_FOUND;
++  }
++
++  BlkIo = HandleInfoList[0].BlkIo;
++  if ((BlkIo == NULL) || (BlkIo->Media == NULL) || (BlkIo->Media->BlockSize == 0)) {
++    return EFI_DEVICE_ERROR;
++  }
++
++  BlockSize = BlkIo->Media->BlockSize;
++  Buffer = AllocateZeroPool (BlockSize);
++  if (Buffer == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId,
++                              BlkIo->Media->LastBlock,
++                              BlockSize, Buffer);
++  if (!EFI_ERROR (Status)) {
++    *IsAllowUnlock = Buffer[BlockSize - 1U] & 0x01U;
++  }
++
++  FreePool (Buffer);
++  return Status;
++}
 --- a/QcomModulePkg/Library/BootLib/DrawUI.c
 +++ b/QcomModulePkg/Library/BootLib/DrawUI.c
 @@ -96,6 +96,7 @@
@@ -5713,7 +5838,7 @@
  #include <Library/BaseLib.h>
  #include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
-@@ -72,201 +76,705 @@
+@@ -72,201 +76,779 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
@@ -5773,6 +5898,7 @@
 +
 +#define FB_MENU_LABEL_START             "START"
 +#define FB_MENU_LABEL_REBOOT_SUBMENU    "Reboot >"
++#define FB_MENU_LABEL_RPMB_SUBMENU      "RPMB Operations >"
 +#define FB_MENU_LABEL_TOGGLE_PRIMARY_OS "Toggle Primary Boot OS"
 +
 +#define FB_MENU_LABEL_REBOOT_PABL_FB    "Reboot > PABL-FB"
@@ -5785,10 +5911,18 @@
 +#define FB_MENU_LABEL_REBOOT_POWEROFF   "Reboot > Power Off"
 +#define FB_MENU_LABEL_REBOOT_BACK       "Reboot > Back"
 +
++#define FB_MENU_LABEL_RPMB_RESET_ROLLBACK "RPMB > Reset Rollback"
++#define FB_MENU_LABEL_RPMB_TOGGLE_REGION  "RPMB > Toggle Region"
++#define FB_MENU_LABEL_RPMB_UNLOCK_BL      "RPMB > Unlock BL"
++#define FB_MENU_LABEL_RPMB_UNLOCK_CRIT    "RPMB > Unlock Critical"
++#define FB_MENU_LABEL_RPMB_BACK           "RPMB > Back"
++
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_START) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
 +               "Main menu START exceeds single line width");
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_SUBMENU) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
 +               "Main menu Reboot > exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_SUBMENU) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "Main menu RPMB Operations > exceeds single line width");
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_TOGGLE_PRIMARY_OS) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
 +               "Main menu Toggle Primary Boot OS exceeds single line width");
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_PABL_FB) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
@@ -5809,6 +5943,16 @@
 +               "Reboot submenu Power Off exceeds single line width");
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_BACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
 +               "Reboot submenu Back exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_RESET_ROLLBACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "RPMB submenu Reset Rollback exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_TOGGLE_REGION) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "RPMB submenu Toggle Region exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_BL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "RPMB submenu Unlock BL exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_CRIT) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "RPMB submenu Unlock Critical exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_BACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "RPMB submenu Back exceeds single line width");
  
 -STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
 -    {{"START"},
@@ -5828,6 +5972,13 @@
 +     OPTION_ITEM,
 +     0,
 +     FASTBOOT_SUBMENU_REBOOT},
++    {{FB_MENU_LABEL_RPMB_SUBMENU},
++     BIG_FACTOR,
++     BGR_ORANGE,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
++     FASTBOOT_SUBMENU_RPMB},
 +    {{FB_MENU_LABEL_TOGGLE_PRIMARY_OS},
 +     BIG_FACTOR,
 +     BGR_YELLOW,
@@ -5911,7 +6062,58 @@
 +     OPTION_ITEM,
 +     0,
 +     FASTBOOT_SUBMENU_BACK},
-+};
+ };
+ 
+-STATIC MENU_MSG_INFO mFastbootCommonWarnMsgInfo[] = {
+-    {{"Press volume key to select, "
+-      "and press power key to select."},
+-     COMMON_FACTOR,
+-     BGR_WHITE,
++STATIC CONST MENU_MSG_INFO mFastbootRpmbTemplateOptions[] = {
++    {{FB_MENU_LABEL_RPMB_RESET_ROLLBACK},
++     BIG_FACTOR,
++     BGR_RED,
+      BGR_BLACK,
+-     COMMON,
++     OPTION_ITEM,
+      0,
+-     NOACTION},
++     RPMB_RESET_ROLLBACK},
++    {{FB_MENU_LABEL_RPMB_TOGGLE_REGION},
++     BIG_FACTOR,
++     BGR_RED,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
++     RPMB_TOGGLE_REGION},
++    {{FB_MENU_LABEL_RPMB_UNLOCK_BL},
++     BIG_FACTOR,
++     BGR_RED,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
++     RPMB_UNLOCK_BOOTLOADER},
++    {{FB_MENU_LABEL_RPMB_UNLOCK_CRIT},
++     BIG_FACTOR,
++     BGR_RED,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
++     RPMB_UNLOCK_CRITICAL},
++    {{FB_MENU_LABEL_RPMB_BACK},
++     BIG_FACTOR,
++     BGR_YELLOW,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
++     FASTBOOT_SUBMENU_BACK},
+ };
+ 
+-STATIC MENU_MSG_INFO mFastbootAlternateWarnMsgInfo[] = {
+-     {{"Your device is unbootable. It may not work properly. "
+-     "If needed, please press power button to force boot "
+-     "from alternate slot."},
++STATIC MENU_MSG_INFO mFastbootRpmbOptions[ARRAY_SIZE (mFastbootRpmbTemplateOptions)];
 +
 +typedef struct {
 +  FASTBOOT_MENU_PAGE_ID PageId;
@@ -5934,18 +6136,23 @@
 +        mFastbootRebootOptions,
 +        (UINT32)ARRAY_SIZE (mFastbootRebootOptions),
 +        0U},
++    [FASTBOOT_MENU_PAGE_RPMB] = {
++        FASTBOOT_MENU_PAGE_RPMB,
++        FASTBOOT_MENU_PAGE_MAIN,
++        mFastbootRpmbOptions,
++        0U,
++        0U},
 +};
 +
 +STATIC FASTBOOT_MENU_PAGE_ID mActiveFastbootPage = FASTBOOT_MENU_PAGE_MAIN;
++STATIC BOOLEAN mFastbootMenuVisible = FALSE;
++STATIC FASTBOOT_MENU_PAGE_ID mReturnFastbootPage = FASTBOOT_MENU_PAGE_MAIN;
 +
 +STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
 +    {"Gemini", 0x4796E3U, 0x9177C7U},
 +    {"DeepSeek", 0x4D6BFEU, 0x4D6BFEU},
- };
- 
--STATIC MENU_MSG_INFO mFastbootCommonWarnMsgInfo[] = {
--    {{"Press volume key to select, "
--      "and press power key to select."},
++};
++
 +STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
 +    {{""},
       COMMON_FACTOR,
@@ -5956,31 +6163,23 @@
       NOACTION},
 -};
 -
--STATIC MENU_MSG_INFO mFastbootAlternateWarnMsgInfo[] = {
--     {{"Your device is unbootable. It may not work properly. "
--     "If needed, please press power button to force boot "
--     "from alternate slot."},
-+    {{"Device Info"},
-      COMMON_FACTOR,
--     BGR_WHITE,
-+     BGR_RED,
-      BGR_BLACK,
-      COMMON,
-      0,
-      NOACTION},
--};
--
 -STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
 -    {{"FastBoot Mode"},
-+    {{"Product Name - "},
++    {{"Device Info"},
       COMMON_FACTOR,
--     BGR_RED,
-+     BGR_WHITE,
+      BGR_RED,
       BGR_BLACK,
       COMMON,
       0,
       NOACTION},
 -    {{"PRODUCT_NAME - "},
++    {{"Product Name - "},
++     COMMON_FACTOR,
++     BGR_WHITE,
++     BGR_BLACK,
++     COMMON,
++     0,
++     NOACTION},
 +    {{"Variant - "},
       COMMON_FACTOR,
       BGR_WHITE,
@@ -6132,9 +6331,7 @@
 +  if (!EFI_ERROR (Status)) {
 +    AsciiSPrint (Msg, MsgSize, "Battery Voltage - %u mV", BattVoltage);
 +    *FgColor = BGR_WHITE;
-   }
--  for (Count = 0; Count < MessageLen; Count++) {
--    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
++  }
 +}
 +
 +STATIC BOOLEAN
@@ -6152,11 +6349,10 @@
 +  if (Msg == NULL || MsgSize == 0) {
 +    return FALSE;
    }
+-  for (Count = 0; Count < MessageLen; Count++) {
+-    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
 +  Msg[0] = '\0';
- 
--  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
--                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
--  Status = DrawMenu (MessageInfo, &Height);
++
 +  if (!mRtcAnchorLoaded) {
 +    Status = ReadPostAblRtcAnchor (&mRtcAnchor);
 +    mRtcAnchorLoaded = TRUE;
@@ -6164,10 +6360,11 @@
 +  }
 +  if (!mRtcAnchorValid) {
 +    return FALSE;
-+  }
+   }
  
--  FreePool (MessageInfo);
--  return Status;
+-  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
+-                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
+-  Status = DrawMenu (MessageInfo, &Height);
 +  Status = gBS->LocateProtocol (&gQcomPmicRtcProtocolGuid, NULL,
 +                                (VOID **)&PmicRtcProtocol);
 +  if (EFI_ERROR (Status) ||
@@ -6175,7 +6372,9 @@
 +      (PmicRtcProtocol->GetTimeValueRaw == NULL)) {
 +    return FALSE;
 +  }
-+
+ 
+-  FreePool (MessageInfo);
+-  return Status;
 +  Status = PmicRtcProtocol->GetTimeValueRaw (0U, &CurRtcSec);
 +  if (EFI_ERROR (Status) ||
 +      (CurRtcSec == 0U) ||
@@ -6491,7 +6690,7 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
-@@ -275,40 +783,11 @@
+@@ -275,40 +857,11 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -6535,7 +6734,7 @@
    FreePool (FastbootLineInfo);
    FastbootLineInfo = NULL;
  
-@@ -318,123 +797,496 @@
+@@ -318,124 +871,546 @@
    return Status;
  }
  
@@ -6545,6 +6744,27 @@
 -  @retval     EFI_SUCCESS     The entry point is executed successfully.
 -  @retval     other           Some error occurs when executing this entry point.
 - **/
++STATIC VOID
++InitFastbootRpmbPage (VOID)
++{
++  UINT32  i;
++  UINT32  Count = 0U;
++  BOOLEAN SupportsRegionToggle = OemPlatformSupportsRpmbRegionToggle ();
++
++  ZeroMem (mFastbootRpmbOptions, sizeof (mFastbootRpmbOptions));
++  for (i = 0; i < ARRAY_SIZE (mFastbootRpmbTemplateOptions); i++) {
++    if ((mFastbootRpmbTemplateOptions[i].Action == RPMB_TOGGLE_REGION) &&
++        !SupportsRegionToggle) {
++      continue;
++    }
++    CopyMem (&mFastbootRpmbOptions[Count],
++             &mFastbootRpmbTemplateOptions[i],
++             sizeof (MENU_MSG_INFO));
++    Count++;
++  }
++  mFastbootMenuPages[FASTBOOT_MENU_PAGE_RPMB].OptionCount = Count;
++}
++
 +STATIC EFI_STATUS
 +ApplyFastbootMenuPage (IN OPTION_MENU_INFO *OptionMenuInfo,
 +                       IN FASTBOOT_MENU_PAGE_ID PageId,
@@ -6615,7 +6835,11 @@
 +}
 +
  STATIC EFI_STATUS
- FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+-FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
++FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
++                        FASTBOOT_MENU_PAGE_ID InitialPage,
++                        UINT32 InitialIndex,
++                        BOOLEAN ResetSavedIndices)
  {
    EFI_STATUS Status = EFI_SUCCESS;
    UINT32 Location = 0;
@@ -6634,29 +6858,36 @@
 +  CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
  
    ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
+-
+-  /* Only add alternate boot option when device is unbootable */
+-  if (FixedPcdGetBool (EnableForceBootAlternateSlot) &&
+-     !IsSlotsUbootable ()) {
+-      OptionTotal = OptionTotal - 1;
 +  mRtcAnchorLoaded = FALSE;
 +  mRtcAnchorValid = FALSE;
 +  mLastLateNightRawMsg[0] = '\0';
 +  mLastLateNightShown = FALSE;
 +  mLateNightRefreshInitialized = FALSE;
- 
--  /* Only add alternate boot option when device is unbootable */
--  if (FixedPcdGetBool (EnableForceBootAlternateSlot) &&
--     !IsSlotsUbootable ()) {
--      OptionTotal = OptionTotal - 1;
-+  for (i = 0; i < FASTBOOT_MENU_PAGE_MAX; i++) {
-+    mFastbootMenuPages[i].SavedIndex = 0U;
++
++  InitFastbootRpmbPage ();
++  if (InitialPage >= FASTBOOT_MENU_PAGE_MAX) {
++    InitialPage = FASTBOOT_MENU_PAGE_MAIN;
    }
  
 -  /* Update fastboot option title */
 -  OptionMenuInfo->Info.MsgInfo = mFastbootOptionTitle;
 -  for (i = 0; i < OptionTotal; i++) {
 -    OptionMenuInfo->Info.OptionItems[i] = i;
--  }
++  if (ResetSavedIndices) {
++    for (i = 0; i < FASTBOOT_MENU_PAGE_MAX; i++) {
++      mFastbootMenuPages[i].SavedIndex = 0U;
++    }
+   }
 -  OptionItem =
 -      OptionMenuInfo->Info.OptionItems[OptionMenuInfo->Info.OptionIndex];
 -  Status = UpdateFastbootOptionItem (OptionItem, &Location);
-+  Status = ApplyFastbootMenuPage (OptionMenuInfo, FASTBOOT_MENU_PAGE_MAIN, 0U,
++
++  Status = ApplyFastbootMenuPage (OptionMenuInfo, InitialPage, InitialIndex,
 +                                  &Location);
    if (Status != EFI_SUCCESS)
      return Status;
@@ -6902,12 +7133,14 @@
    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
 -  OptionMenuInfo->Info.OptionNum = OptionTotal;
 +  OptionMenuInfo->Info.OptionNum =
-+      mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAIN].OptionCount;
++      mFastbootMenuPages[InitialPage].OptionCount;
++  mFastbootMenuVisible = TRUE;
  
    return Status;
  }
  
 -/* Draw the fastboot menu and start to detect the key's status */
+-VOID DisplayFastbootMenu (VOID)
 +VOID RefreshFastbootDeviceInfo (VOID)
 +{
 +  EFI_STATUS Status;
@@ -6919,6 +7152,7 @@
 +  BOOLEAN ShowLateNightNow = FALSE;
 +
 +  if (!IsEnableDisplayMenuFlagSupported () ||
++      !mFastbootMenuVisible ||
 +      !mBatteryRefreshInitialized ||
 +      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
 +      (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Location == 0)) {
@@ -6973,6 +7207,7 @@
 +  CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
 +
 +  if (!IsEnableDisplayMenuFlagSupported () ||
++      !mFastbootMenuVisible ||
 +      !mTrailingBootRefreshInitialized ||
 +      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT)) {
 +    return;
@@ -7040,6 +7275,7 @@
 +  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
 +
 +  if (!IsEnableDisplayMenuFlagSupported () ||
++      !mFastbootMenuVisible ||
 +      !mRegionRefreshInitialized ||
 +      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
 +      (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Location == 0)) {
@@ -7076,6 +7312,7 @@
 +  CHAR8 RawMsg[MAX_MSG_SIZE] = "";
 +
 +  if (!IsEnableDisplayMenuFlagSupported () ||
++      !mFastbootMenuVisible ||
 +      !mSuperRefreshInitialized ||
 +      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
 +      (mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].Location == 0)) {
@@ -7098,18 +7335,39 @@
 +  }
 +}
 +
- VOID DisplayFastbootMenu (VOID)
++VOID SuspendFastbootMenuDisplay (VOID)
++{
++  mFastbootMenuVisible = FALSE;
++  if (mActiveFastbootPage < FASTBOOT_MENU_PAGE_MAX) {
++    mReturnFastbootPage = mActiveFastbootPage;
++    mFastbootMenuPages[mActiveFastbootPage].SavedIndex =
++        gMenuInfo.Info.OptionIndex;
++  }
++}
++
++STATIC VOID
++DisplayFastbootMenuInternal (IN FASTBOOT_MENU_PAGE_ID InitialPage,
++                             IN UINT32 InitialIndex,
++                             IN BOOLEAN ResetSavedIndices)
  {
    EFI_STATUS Status;
-@@ -443,6 +1295,7 @@
+   OPTION_MENU_INFO *OptionMenuInfo;
+@@ -443,9 +1418,13 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
 +    DEBUG ((EFI_D_WARN, "\v[Fastboot] Log output confined to bottom 1/3\n"));
      OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
  
-     Status = FastbootMenuShowScreen (OptionMenuInfo);
-@@ -454,7 +1307,5 @@
+-    Status = FastbootMenuShowScreen (OptionMenuInfo);
++    Status = FastbootMenuShowScreen (OptionMenuInfo,
++                                     InitialPage,
++                                     InitialIndex,
++                                     ResetSavedIndices);
+     if (Status != EFI_SUCCESS) {
+       DEBUG ((EFI_D_ERROR, "Unable to show fastboot menu on screen: %r\n",
+               Status));
+@@ -454,7 +1433,23 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -7117,6 +7375,24 @@
 -    DEBUG ((EFI_D_INFO, "Display menu is not enabled!\n"));
    }
  }
++
++VOID DisplayFastbootMenu (VOID)
++{
++  mReturnFastbootPage = FASTBOOT_MENU_PAGE_MAIN;
++  DisplayFastbootMenuInternal (FASTBOOT_MENU_PAGE_MAIN, 0U, TRUE);
++}
++
++VOID ResumeFastbootMenu (VOID)
++{
++  FASTBOOT_MENU_PAGE_ID Page = FASTBOOT_MENU_PAGE_MAIN;
++  UINT32                Idx = 0U;
++
++  if (mReturnFastbootPage < FASTBOOT_MENU_PAGE_MAX) {
++    Page = mReturnFastbootPage;
++    Idx = mFastbootMenuPages[Page].SavedIndex;
++  }
++  DisplayFastbootMenuInternal (Page, Idx, FALSE);
++}
 --- a/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h
 +++ b/QcomModulePkg/Library/BootLib/FastbootVersionInfo.h
 @@ -0,0 +1,12 @@
@@ -7124,12 +7400,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     114U
-+#define PABL_FB_VERSION_CODE_STR "114"
++#define PABL_FB_VERSION_CODE     115U
++#define PABL_FB_VERSION_CODE_STR "115"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "d13975c"
++#define PABL_FB_GIT_SHA1         "aa1bb9e"
 +#define PABL_FB_BUILD_DATE       "2026-12-18"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#114, d13975c, 2026-12-18)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#115, aa1bb9e, 2026-12-18)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -8471,10 +8747,11 @@
  #include <Library/KeyPad.h>
  #include <Library/LinuxLoaderLib.h>
  #include <Library/MenuKeysDetection.h>
-@@ -79,12 +88,862 @@
+@@ -79,12 +88,864 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
++#include <Library/OemPlatformLib.h>
 +#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
 +#include <Library/FrameBufferSerialPortLib.h>
 +#endif
@@ -8484,6 +8761,7 @@
  
  STATIC UINT64 StartTimer;
  STATIC EFI_EVENT CallbackKeyDetection;
++STATIC BOOLEAN mWaitForKeyRelease = FALSE;
 +STATIC BOOLEAN mBootToEspRequested = FALSE;
 +STATIC BOOLEAN mBootToAndroidRequested = FALSE;
 +STATIC BOOLEAN mBootToRecoveryRequested = FALSE;
@@ -9334,16 +9612,178 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -144,6 +1003,29 @@
+@@ -137,6 +998,108 @@
+ }
+ 
+ STATIC VOID
++StartRpmbResetRollbackFlow (VOID)
++{
++  EFI_STATUS Status;
++
++  if (GetDeviceInfoSource () != DEVICE_INFO_SOURCE_RPMB) {
++    DEBUG ((EFI_D_ERROR,
++            "[Fastboot] Reset Rollback unavailable: RPMB DeviceInfo source is %a\n",
++            GetDeviceInfoSourceString ()));
++    return;
++  }
++
++  Status = DisplayRpmbConfirmMenu (DISPLAY_MENU_RPMB_RESET_ROLLBACK, NULL, NULL);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "[Fastboot] Unable to show Reset Rollback confirm menu: %r\n",
++            Status));
++  }
++}
++
++STATIC VOID
++StartRpmbToggleRegionFlow (VOID)
++{
++  EFI_STATUS Status;
++  CHAR8      CurrentRegion[32] = "";
++  CHAR8      TargetRegion[32] = "";
++
++  if (!OemPlatformSupportsRpmbRegionToggle ()) {
++    DEBUG ((EFI_D_WARN,
++            "[Fastboot] Toggle Region is not supported on this platform\n"));
++    return;
++  }
++
++  if (GetDeviceInfoSource () != DEVICE_INFO_SOURCE_RPMB) {
++    DEBUG ((EFI_D_ERROR,
++            "[Fastboot] Toggle Region unavailable: RPMB DeviceInfo source is %a\n",
++            GetDeviceInfoSourceString ()));
++    return;
++  }
++
++  Status = OemPlatformGetRpmbRegionTogglePlan (GetOemBootOps (),
++                                               CurrentRegion,
++                                               sizeof (CurrentRegion),
++                                               TargetRegion,
++                                               sizeof (TargetRegion));
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_WARN,
++            "[Fastboot] Toggle Region requires valid RPMB region (got %a, %r)\n",
++            (CurrentRegion[0] != '\0') ? CurrentRegion : "unavailable",
++            Status));
++    return;
++  }
++
++  Status = DisplayRpmbConfirmMenu (DISPLAY_MENU_RPMB_TOGGLE_REGION,
++                                   CurrentRegion,
++                                   TargetRegion);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "[Fastboot] Unable to show Toggle Region confirm menu: %r\n",
++            Status));
++  }
++}
++
++STATIC VOID
++StartRpmbUnlockFlow (IN UINT32 UnlockType)
++{
++  EFI_STATUS Status;
++  BOOLEAN    AlreadyUnlocked;
++  UINT32     AllowUnlock = 0U;
++
++  if (GetDeviceInfoSource () != DEVICE_INFO_SOURCE_RPMB) {
++    DEBUG ((EFI_D_ERROR,
++            "[Fastboot] Unlock unavailable: RPMB DeviceInfo source is %a\n",
++            GetDeviceInfoSourceString ()));
++    return;
++  }
++
++  AlreadyUnlocked = (UnlockType == UNLOCK_CRITICAL) ? IsUnlockCritical ()
++                                                    : IsUnlocked ();
++  if (AlreadyUnlocked) {
++    DEBUG ((EFI_D_WARN,
++            "[Fastboot] Device %a is already unlocked\n",
++            (UnlockType == UNLOCK_CRITICAL) ? "critical" : "bootloader"));
++    return;
++  }
++
++  Status = ReadAllowUnlockFlag (&AllowUnlock);
++  if (EFI_ERROR (Status) || (AllowUnlock == 0U)) {
++    DEBUG ((EFI_D_WARN,
++            "[Fastboot] Flashing Unlock is not allowed (FRP=%u, status=%r)\n",
++            AllowUnlock, Status));
++    return;
++  }
++
++  Status = DisplayUnlockMenu ((INTN)UnlockType, TRUE);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "[Fastboot] Unable to show unlock menu (type=%u): %r\n",
++            UnlockType, Status));
++  }
++}
++
++STATIC VOID
+ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
+ {
+   CHAR8 FfbmPageBuffer[FFBM_MODE_BUF_SIZE] = "";
+@@ -144,6 +1107,82 @@
    EFI_GUID Ptype = gEfiMiscPartitionGuid;
    MemCardType CardType = UNKNOWN;
  
 +  switch (Reason) {
 +  case FASTBOOT_SUBMENU_REBOOT:
++    mWaitForKeyRelease = TRUE;
 +    EnterFastbootSubmenu (MsgInfo, FASTBOOT_MENU_PAGE_REBOOT);
 +    return;
++  case FASTBOOT_SUBMENU_RPMB:
++    mWaitForKeyRelease = TRUE;
++    EnterFastbootSubmenu (MsgInfo, FASTBOOT_MENU_PAGE_RPMB);
++    return;
 +  case FASTBOOT_SUBMENU_BACK:
++    mWaitForKeyRelease = TRUE;
 +    ExitFastbootSubmenu (MsgInfo);
++    return;
++  case RPMB_RESET_ROLLBACK:
++    StartRpmbResetRollbackFlow ();
++    return;
++  case RPMB_TOGGLE_REGION:
++    StartRpmbToggleRegionFlow ();
++    return;
++  case RPMB_UNLOCK_BOOTLOADER:
++    StartRpmbUnlockFlow (UNLOCK);
++    return;
++  case RPMB_UNLOCK_CRITICAL:
++    StartRpmbUnlockFlow (UNLOCK_CRITICAL);
++    return;
++  case RPMB_CONFIRM_RESET_ROLLBACK:
++    Status = ClearAllRollbackIndices ();
++    ResumeFastbootMenu ();
++    if (EFI_ERROR (Status)) {
++      DEBUG ((EFI_D_ERROR,
++              "[Fastboot] Failed to clear RPMB rollback indices: %r\n",
++              Status));
++    } else {
++      DEBUG ((EFI_D_WARN,
++              "[Fastboot] Cleared RPMB rollback indices: 0..31 (no reboot)\n"));
++    }
++    return;
++  case RPMB_CONFIRM_TOGGLE_REGION:
++    {
++      CHAR8 NewRegion[32] = "";
++      Status = OemPlatformToggleRpmbRegion (GetOemBootOps (),
++                                            WriteDeviceInfoOemPayload,
++                                            NewRegion,
++                                            sizeof (NewRegion));
++      ResumeFastbootMenu ();
++      if (EFI_ERROR (Status)) {
++        DEBUG ((EFI_D_ERROR,
++                "[Fastboot] Failed to toggle RPMB region: %r\n",
++                Status));
++      } else {
++        DEBUG ((EFI_D_WARN,
++                "[Fastboot] RPMB region toggled to %a (no reboot)\n",
++                NewRegion));
++      }
++    }
++    return;
++  case RPMB_CONFIRM_CANCEL:
++    ResumeFastbootMenu ();
++    DEBUG ((EFI_D_WARN, "[Fastboot] RPMB operation cancelled\n"));
 +    return;
 +  case REBOOT_RECOVERY:
 +    RebootToRecoveryCold ();
@@ -9364,7 +9804,7 @@
    /* Clear the screen */
    gST->ConOut->ClearScreen (gST->ConOut);
  
-@@ -154,13 +1036,26 @@
+@@ -154,13 +1193,32 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -9381,7 +9821,13 @@
      break;
    case RESTART:
 -    RebootDevice (NORMAL_MODE);
-+    if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP) {
++    if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
++        MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK_CRITICAL ||
++        MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
++        MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL) {
++      ResumeFastbootMenu ();
++      DEBUG ((EFI_D_WARN, "[Fastboot] Unlock operation cancelled\n"));
++    } else if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP) {
 +      RequestBootToEsp ();
 +      ExitMenuKeysDetection ();
 +    } else if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ANDROID) {
@@ -9395,7 +9841,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +1063,12 @@
+@@ -168,6 +1226,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -9408,7 +9854,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +1103,21 @@
+@@ -202,6 +1266,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -9430,6 +9876,65 @@
    }
  }
  
+@@ -313,6 +1392,8 @@
+   case DISPLAY_MENU_UNLOCK_CRITICAL:
+   case DISPLAY_MENU_LOCK:
+   case DISPLAY_MENU_LOCK_CRITICAL:
++  case DISPLAY_MENU_RPMB_RESET_ROLLBACK:
++  case DISPLAY_MENU_RPMB_TOGGLE_REGION:
+   case DISPLAY_MENU_FASTBOOT:
+     if (OptionIndex < MenuInfo->Info.OptionNum) {
+       OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
+@@ -366,6 +1447,14 @@
+             {
+                 MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
+             },
++        [DISPLAY_MENU_RPMB_RESET_ROLLBACK] =
++            {
++                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
++            },
++        [DISPLAY_MENU_RPMB_TOGGLE_REGION] =
++            {
++                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
++            },
+ };
+ 
+ /* Start key detection timer
+@@ -420,6 +1509,16 @@
+     goto Exit;
+   }
+ 
++  if (mWaitForKeyRelease) {
++    if (CurrentKey == SCAN_NULL) {
++      mWaitForKeyRelease = FALSE;
++      LastKey = SCAN_NULL;
++      KeyPressStartTime = GetTimerCountms ();
++    }
++    StartKeyDetectTimer ();
++    return;
++  }
++
+   /* Initialize the key press start time when the key is pressed or released */
+   if (LastKey != CurrentKey)
+     KeyPressStartTime = GetTimerCountms ();
+@@ -449,6 +1548,9 @@
+     default:
+       break;
+     }
++    if (CurrentKey == SCAN_NULL) {
++      mWaitForKeyRelease = FALSE;
++    }
+     KeyPressStartTime = GetTimerCountms ();
+   }
+ 
+@@ -475,6 +1577,7 @@
+ 
+   if (IsEnableDisplayMenuFlagSupported ()) {
+     StartTimer = GetTimerCountms ();
++    mWaitForKeyRelease = TRUE;
+ 
+     /* Close the timer and event firstly */
+     if (CallbackKeyDetection) {
 --- a/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h
 +++ b/QcomModulePkg/Library/BootLib/NoAvbPreInitBlob.h
 @@ -0,0 +1,273 @@
@@ -14501,6 +15006,272 @@
 +
 +  return EFI_SUCCESS;
 +}
+--- a/QcomModulePkg/Library/BootLib/UnlockMenu.c
++++ b/QcomModulePkg/Library/BootLib/UnlockMenu.c
+@@ -69,8 +69,10 @@
+ #include <Library/Debug.h>
+ #include <Library/DeviceInfo.h>
+ #include <Library/DrawUI.h>
++#include <Library/FastbootMenu.h>
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/MenuKeysDetection.h>
++#include <Library/PrintLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
+ #include <Library/UnlockMenu.h>
+ #include <Library/UpdateDeviceTree.h>
+@@ -371,6 +373,14 @@
+   EFI_STATUS Result;
+   DeviceInfo *DevInfo = NULL;
+ 
++  if ((Type != DISPLAY_MENU_UNLOCK) &&
++      (Type != DISPLAY_MENU_UNLOCK_CRITICAL) &&
++      (Type != DISPLAY_MENU_LOCK) &&
++      (Type != DISPLAY_MENU_LOCK_CRITICAL)) {
++    DEBUG ((EFI_D_ERROR, "Invalid unlock menu type: %d\n", Type));
++    return;
++  }
++
+   /* Read Device Info */
+   DevInfo = AllocateZeroPool (sizeof (DeviceInfo));
+   if (DevInfo == NULL) {
+@@ -396,35 +406,29 @@
+   }
+ }
+ 
+-/**
+-  Draw the unlock menu
+-  @param[in] type               Unlock menu type
+-  @param[out] OptionMenuInfo    Unlock option info
+-  @retval     EFI_SUCCESS       The entry point is executed successfully.
+-  @retval     other	        Some error occurs when executing this entry point.
+- **/
++#define RPMB_CONFIRM_LINE_COUNT 9U
++
++STATIC MENU_MSG_INFO mRpmbConfirmMsgInfo[RPMB_CONFIRM_LINE_COUNT];
++
+ STATIC EFI_STATUS
+-UnlockMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
+-                      INTN Type,
+-                      BOOLEAN Value)
++RenderTwoOptionConfirmScreen (OPTION_MENU_INFO *OptionMenuInfo,
++                              MENU_MSG_INFO *MsgInfo,
++                              UINT32 MaxLine,
++                              DISPLAY_MENU_TYPE MenuType)
+ {
+   EFI_STATUS Status = EFI_SUCCESS;
+   UINT32 Location = 0;
+   UINT32 Height = 0;
+   UINT32 i = 0;
+   UINT32 j = 0;
+-  UINT32 MaxLine = 0;
+-
+-  ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
+ 
+-  if (Value) {
+-    OptionMenuInfo->Info.MsgInfo = mUnlockMenuMsgInfo;
+-    MaxLine = ARRAY_SIZE (mUnlockMenuMsgInfo);
+-  } else {
+-    OptionMenuInfo->Info.MsgInfo = mLockMenuMsgInfo;
+-    MaxLine = ARRAY_SIZE (mLockMenuMsgInfo);
++  if ((OptionMenuInfo == NULL) || (MsgInfo == NULL) || (MaxLine == 0U)) {
++    return EFI_INVALID_PARAMETER;
+   }
+ 
++  ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
++  OptionMenuInfo->Info.MsgInfo = MsgInfo;
++
+   for (i = 0; i < MaxLine; i++) {
+     if (OptionMenuInfo->Info.MsgInfo[i].Attribute == OPTION_ITEM) {
+       if (j < UNLOCK_OPTION_NUM) {
+@@ -434,30 +438,53 @@
+     }
+     OptionMenuInfo->Info.MsgInfo[i].Location = Location;
+     Status = DrawMenu (&OptionMenuInfo->Info.MsgInfo[i], &Height);
+-    if (Status != EFI_SUCCESS)
++    if (Status != EFI_SUCCESS) {
+       return Status;
++    }
+     Location += Height;
+   }
+ 
+-  if (Type == UNLOCK) {
+-    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_UNLOCK;
+-    if (!Value)
+-      OptionMenuInfo->Info.MenuType = DISPLAY_MENU_LOCK;
+-  } else if (Type == UNLOCK_CRITICAL) {
+-    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_UNLOCK_CRITICAL;
+-    if (!Value)
+-      OptionMenuInfo->Info.MenuType = DISPLAY_MENU_LOCK_CRITICAL;
+-  }
+-
++  OptionMenuInfo->Info.MenuType = MenuType;
+   OptionMenuInfo->Info.OptionNum = UNLOCK_OPTION_NUM;
+-
+-  /* Initialize the option index */
+   OptionMenuInfo->Info.OptionIndex = UNLOCK_OPTION_NUM;
+ 
+   return Status;
+ }
+ 
+ /**
++  Draw the unlock menu
++  @param[in] type               Unlock menu type
++  @param[out] OptionMenuInfo    Unlock option info
++  @retval     EFI_SUCCESS       The entry point is executed successfully.
++  @retval     other	        Some error occurs when executing this entry point.
++ **/
++STATIC EFI_STATUS
++UnlockMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
++                      INTN Type,
++                      BOOLEAN Value)
++{
++  MENU_MSG_INFO *MsgInfo = NULL;
++  UINT32 MaxLine = 0;
++  DISPLAY_MENU_TYPE MenuType = DISPLAY_MENU_UNLOCK;
++
++  if (Value) {
++    MsgInfo = mUnlockMenuMsgInfo;
++    MaxLine = ARRAY_SIZE (mUnlockMenuMsgInfo);
++  } else {
++    MsgInfo = mLockMenuMsgInfo;
++    MaxLine = ARRAY_SIZE (mLockMenuMsgInfo);
++  }
++
++  if (Type == UNLOCK) {
++    MenuType = Value ? DISPLAY_MENU_UNLOCK : DISPLAY_MENU_LOCK;
++  } else if (Type == UNLOCK_CRITICAL) {
++    MenuType = Value ? DISPLAY_MENU_UNLOCK_CRITICAL : DISPLAY_MENU_LOCK_CRITICAL;
++  }
++
++  return RenderTwoOptionConfirmScreen (OptionMenuInfo, MsgInfo, MaxLine, MenuType);
++}
++
++/**
+   Draw the unlock menu and start to detect the key's status
+   @param[in] Type       The type of the unlock menu
+                         [UNLOCK]: The normal unlock menu
+@@ -475,6 +502,7 @@
+ 
+   if (IsEnableDisplayMenuFlagSupported ()) {
+     OptionMenuInfo = &gMenuInfo;
++    SuspendFastbootMenuDisplay ();
+     DrawMenuInit ();
+ 
+     /* Initialize the last menu type */
+@@ -496,3 +524,113 @@
+ 
+   return Status;
+ }
++
++EFI_STATUS
++DisplayRpmbConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
++                        IN CONST CHAR8 *CurrentRegion OPTIONAL,
++                        IN CONST CHAR8 *TargetRegion OPTIONAL)
++{
++  EFI_STATUS Status = EFI_SUCCESS;
++  OPTION_MENU_INFO *OptionMenuInfo;
++  UINT32 i;
++
++  if ((MenuType != DISPLAY_MENU_RPMB_RESET_ROLLBACK) &&
++      (MenuType != DISPLAY_MENU_RPMB_TOGGLE_REGION)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  if (MenuType == DISPLAY_MENU_RPMB_TOGGLE_REGION) {
++    if ((CurrentRegion == NULL) || (CurrentRegion[0] == '\0') ||
++        (TargetRegion == NULL) || (TargetRegion[0] == '\0')) {
++      return EFI_INVALID_PARAMETER;
++    }
++  }
++
++  if (!IsEnableDisplayMenuFlagSupported ()) {
++    DEBUG ((EFI_D_INFO, "Display menu is not enabled!\n"));
++    return EFI_NOT_STARTED;
++  }
++
++  ZeroMem (mRpmbConfirmMsgInfo, sizeof (mRpmbConfirmMsgInfo));
++  for (i = 0; i < RPMB_CONFIRM_LINE_COUNT; i++) {
++    mRpmbConfirmMsgInfo[i].ScaleFactorType = COMMON_FACTOR;
++    mRpmbConfirmMsgInfo[i].FgColor = BGR_WHITE;
++    mRpmbConfirmMsgInfo[i].BgColor = BGR_BLACK;
++    mRpmbConfirmMsgInfo[i].Attribute = COMMON;
++    mRpmbConfirmMsgInfo[i].Location = 0;
++    mRpmbConfirmMsgInfo[i].Action = NOACTION;
++  }
++
++  AsciiStrCpyS (mRpmbConfirmMsgInfo[0].Msg, sizeof (mRpmbConfirmMsgInfo[0].Msg), "<!>");
++  mRpmbConfirmMsgInfo[0].ScaleFactorType = BIG_FACTOR;
++  mRpmbConfirmMsgInfo[0].FgColor = BGR_RED;
++
++  if (MenuType == DISPLAY_MENU_RPMB_RESET_ROLLBACK) {
++    AsciiStrCpyS (
++        mRpmbConfirmMsgInfo[1].Msg, sizeof (mRpmbConfirmMsgInfo[1].Msg),
++        "\n\nResetting AVB rollback indices will zero all 32 rollback index "
++        "slots (0..31) stored in RPMB DeviceInfo.\n");
++    AsciiStrCpyS (
++        mRpmbConfirmMsgInfo[2].Msg, sizeof (mRpmbConfirmMsgInfo[2].Msg),
++        "\nThis weakens anti-rollback protection until new rollback indices are "
++        "written. The device will return to the Fastboot menu without rebooting.\n");
++    AsciiStrCpyS (
++        mRpmbConfirmMsgInfo[3].Msg, sizeof (mRpmbConfirmMsgInfo[3].Msg),
++        "\nPress the Volume keys to select whether to reset rollback indices, "
++        "then the Power Button to continue.\n\n");
++    AsciiStrCpyS (mRpmbConfirmMsgInfo[5].Msg, sizeof (mRpmbConfirmMsgInfo[5].Msg),
++                  "DO NOT RESET ROLLBACK INDEX");
++    mRpmbConfirmMsgInfo[5].Attribute = OPTION_ITEM;
++    mRpmbConfirmMsgInfo[5].Action = RPMB_CONFIRM_CANCEL;
++    AsciiStrCpyS (mRpmbConfirmMsgInfo[7].Msg, sizeof (mRpmbConfirmMsgInfo[7].Msg),
++                  "RESET ROLLBACK INDEX");
++    mRpmbConfirmMsgInfo[7].Attribute = OPTION_ITEM;
++    mRpmbConfirmMsgInfo[7].Action = RPMB_CONFIRM_RESET_ROLLBACK;
++  } else {
++    AsciiSPrint (
++        mRpmbConfirmMsgInfo[1].Msg, sizeof (mRpmbConfirmMsgInfo[1].Msg),
++        "\n\nToggling the RPMB region lock will change the device region in "
++        "RPMB DeviceInfo from %a to %a.\n",
++        CurrentRegion, TargetRegion);
++    AsciiStrCpyS (
++        mRpmbConfirmMsgInfo[2].Msg, sizeof (mRpmbConfirmMsgInfo[2].Msg),
++        "\nChanging the RPMB region takes effect immediately and affects regional "
++        "firmware checks. The device will return to the Fastboot menu without rebooting.\n");
++    AsciiStrCpyS (
++        mRpmbConfirmMsgInfo[3].Msg, sizeof (mRpmbConfirmMsgInfo[3].Msg),
++        "\nPress the Volume keys to select whether to toggle the RPMB region, "
++        "then the Power Button to continue.\n\n");
++    AsciiStrCpyS (mRpmbConfirmMsgInfo[5].Msg, sizeof (mRpmbConfirmMsgInfo[5].Msg),
++                  "DO NOT TOGGLE RPMB REGION");
++    mRpmbConfirmMsgInfo[5].Attribute = OPTION_ITEM;
++    mRpmbConfirmMsgInfo[5].Action = RPMB_CONFIRM_CANCEL;
++    AsciiSPrint (mRpmbConfirmMsgInfo[7].Msg, sizeof (mRpmbConfirmMsgInfo[7].Msg),
++                 "TOGGLE REGION TO %a", TargetRegion);
++    mRpmbConfirmMsgInfo[7].Attribute = OPTION_ITEM;
++    mRpmbConfirmMsgInfo[7].Action = RPMB_CONFIRM_TOGGLE_REGION;
++  }
++
++  for (i = 4; i <= 8; i += 2) {
++    AsciiStrCpyS (mRpmbConfirmMsgInfo[i].Msg, sizeof (mRpmbConfirmMsgInfo[i].Msg),
++                  "__________");
++    mRpmbConfirmMsgInfo[i].Attribute = LINEATION;
++  }
++
++  OptionMenuInfo = &gMenuInfo;
++  SuspendFastbootMenuDisplay ();
++  DrawMenuInit ();
++
++  OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
++  Status = RenderTwoOptionConfirmScreen (OptionMenuInfo,
++                                         mRpmbConfirmMsgInfo,
++                                         RPMB_CONFIRM_LINE_COUNT,
++                                         MenuType);
++  if (Status != EFI_SUCCESS) {
++    DEBUG ((EFI_D_ERROR, "Unable to show RPMB confirm menu on screen: %r\n", Status));
++    return Status;
++  }
++
++  MenuKeysDetectionInit (OptionMenuInfo);
++  DEBUG ((EFI_D_VERBOSE, "Creating RPMB confirm keys detect event\n"));
++  return Status;
++}
 --- a/QcomModulePkg/Library/BootLib/UpdateCmdLine.c
 +++ b/QcomModulePkg/Library/BootLib/UpdateCmdLine.c
 @@ -65,6 +65,7 @@
@@ -18631,7 +19402,7 @@
    }
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.c
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.c
-@@ -0,0 +1,1426 @@
+@@ -0,0 +1,1538 @@
 +#include <Library/BaseLib.h>
 +#include <Library/BaseMemoryLib.h>
 +#include <Library/DebugLib.h>
@@ -19356,15 +20127,15 @@
 +}
 +
 +STATIC EFI_STATUS
-+WriteLenovoRpmbRegion (
-+  IN CONST OEM_FASTBOOT_OPS *Ops,
-+  IN CONST CHAR8            *Region
++WriteLenovoRpmbRegionPayload (
++  IN OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload,
++  IN CONST CHAR8                     *Region
 +  )
 +{
 +  LENOVO_OEM_REGION_INFO Info;
 +  UINTN RegionLen;
 +
-+  if ((Ops == NULL) || (Ops->WriteDevInfoOemPayload == NULL)) {
++  if (WriteDevInfoOemPayload == NULL) {
 +    return EFI_UNSUPPORTED;
 +  }
 +
@@ -19383,7 +20154,19 @@
 +  AsciiStrnCpyS (Info.Region, sizeof (Info.Region), Region, RegionLen);
 +  CopyMem (Info.Magic2, LENOVO_REGION_MAGIC2, LENOVO_REGION_MAGIC_LEN);
 +
-+  return Ops->WriteDevInfoOemPayload (&Info, sizeof (Info));
++  return WriteDevInfoOemPayload (&Info, sizeof (Info));
++}
++
++STATIC EFI_STATUS
++WriteLenovoRpmbRegion (
++  IN CONST OEM_FASTBOOT_OPS *Ops,
++  IN CONST CHAR8            *Region
++  )
++{
++  if (Ops == NULL) {
++    return EFI_UNSUPPORTED;
++  }
++  return WriteLenovoRpmbRegionPayload (Ops->WriteDevInfoOemPayload, Region);
 +}
 +
 +STATIC CONST CHAR8 *
@@ -20001,6 +20784,106 @@
 +  return TRUE;
 +}
 +
++BOOLEAN
++OemPlatformSupportsRpmbRegionToggle (
++  VOID
++  )
++{
++  return FixedPcdGetBool (PcdOemLenovoHasRpmbRegion);
++}
++
++EFI_STATUS
++OemPlatformGetRpmbRegionTogglePlan (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *CurrentRegion,
++  IN  UINT32              CurrentRegionLen,
++  OUT CHAR8              *TargetRegion,
++  IN  UINT32              TargetRegionLen
++  )
++{
++  EFI_STATUS Status;
++  CHAR8      RegionBuf[LENOVO_VAR_BUF_SIZE];
++
++  if ((CurrentRegion == NULL) || (TargetRegion == NULL) ||
++      (CurrentRegionLen < 4U) || (TargetRegionLen < 4U)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  CurrentRegion[0] = '\0';
++  TargetRegion[0] = '\0';
++
++  if (!FixedPcdGetBool (PcdOemLenovoHasRpmbRegion)) {
++    return EFI_UNSUPPORTED;
++  }
++
++  ZeroMem (RegionBuf, sizeof (RegionBuf));
++  Status = ReadLenovoRpmbRegion (Ops, RegionBuf, sizeof (RegionBuf), NULL);
++  if (RegionBuf[0] != '\0') {
++    AsciiStrnCpyS (CurrentRegion, CurrentRegionLen, RegionBuf,
++                   CurrentRegionLen - 1U);
++  }
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  if (AsciiStriCmp (RegionBuf, "PRC") == 0) {
++    AsciiStrCpyS (CurrentRegion, CurrentRegionLen, "PRC");
++    AsciiStrCpyS (TargetRegion, TargetRegionLen, "ROW");
++    return EFI_SUCCESS;
++  }
++  if (AsciiStriCmp (RegionBuf, "ROW") == 0) {
++    AsciiStrCpyS (CurrentRegion, CurrentRegionLen, "ROW");
++    AsciiStrCpyS (TargetRegion, TargetRegionLen, "PRC");
++    return EFI_SUCCESS;
++  }
++
++  return EFI_COMPROMISED_DATA;
++}
++
++EFI_STATUS
++OemPlatformToggleRpmbRegion (
++  IN  CONST OEM_BOOT_OPS              *Ops,
++  IN  OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload,
++  OUT CHAR8                           *NewRegion OPTIONAL,
++  IN  UINT32                           NewRegionLen
++  )
++{
++  EFI_STATUS Status;
++  CHAR8      CurrentRegion[LENOVO_VAR_BUF_SIZE];
++  CHAR8      TargetRegion[LENOVO_VAR_BUF_SIZE];
++
++  if ((NewRegion != NULL) && (NewRegionLen > 0U)) {
++    NewRegion[0] = '\0';
++  }
++
++  if (!FixedPcdGetBool (PcdOemLenovoHasRpmbRegion) ||
++      (Ops == NULL) || (WriteDevInfoOemPayload == NULL)) {
++    return EFI_UNSUPPORTED;
++  }
++
++  ZeroMem (CurrentRegion, sizeof (CurrentRegion));
++  ZeroMem (TargetRegion, sizeof (TargetRegion));
++  Status = OemPlatformGetRpmbRegionTogglePlan (Ops,
++                                               CurrentRegion,
++                                               sizeof (CurrentRegion),
++                                               TargetRegion,
++                                               sizeof (TargetRegion));
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  Status = WriteLenovoRpmbRegionPayload (WriteDevInfoOemPayload, TargetRegion);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  AsciiStrCpyS (mStrRpmbRegion, sizeof (mStrRpmbRegion), TargetRegion);
++  if ((NewRegion != NULL) && (NewRegionLen > AsciiStrLen (TargetRegion))) {
++    AsciiStrCpyS (NewRegion, NewRegionLen, TargetRegion);
++  }
++  return EFI_SUCCESS;
++}
++
 +VOID
 +OemPlatformAppendBootParams (
 +  IN CONST OEM_BOOT_OPS     *Ops,
@@ -20095,7 +20978,7 @@
 +  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.c
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.c
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,193 @@
 +#include <Library/BaseLib.h>
 +#include <Library/OemPlatformLib.h>
 +#include <Library/PrintLib.h>
@@ -20216,6 +21099,49 @@
 +  return FALSE;
 +}
 +
++BOOLEAN
++OemPlatformSupportsRpmbRegionToggle (
++  VOID
++  )
++{
++  return FALSE;
++}
++
++EFI_STATUS
++OemPlatformGetRpmbRegionTogglePlan (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *CurrentRegion,
++  IN  UINT32              CurrentRegionLen,
++  OUT CHAR8              *TargetRegion,
++  IN  UINT32              TargetRegionLen
++  )
++{
++  (VOID)Ops;
++  if ((CurrentRegion != NULL) && (CurrentRegionLen > 0U)) {
++    CurrentRegion[0] = '\0';
++  }
++  if ((TargetRegion != NULL) && (TargetRegionLen > 0U)) {
++    TargetRegion[0] = '\0';
++  }
++  return EFI_UNSUPPORTED;
++}
++
++EFI_STATUS
++OemPlatformToggleRpmbRegion (
++  IN  CONST OEM_BOOT_OPS              *Ops,
++  IN  OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload,
++  OUT CHAR8                           *NewRegion OPTIONAL,
++  IN  UINT32                           NewRegionLen
++  )
++{
++  (VOID)Ops;
++  (VOID)WriteDevInfoOemPayload;
++  if ((NewRegion != NULL) && (NewRegionLen > 0U)) {
++    NewRegion[0] = '\0';
++  }
++  return EFI_UNSUPPORTED;
++}
++
 +VOID
 +OemPlatformAppendBootParams (
 +  IN CONST OEM_BOOT_OPS     *Ops,
@@ -20269,7 +21195,7 @@
 +  PrintLib
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.c
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.c
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,281 @@
 +#include <Library/BaseLib.h>
 +#include <Library/BaseMemoryLib.h>
 +#include <Library/DebugLib.h>
@@ -20415,6 +21341,49 @@
 +    *OutColor = OEM_UI_COLOR_WHITE;
 +  }
 +  return FALSE;
++}
++
++BOOLEAN
++OemPlatformSupportsRpmbRegionToggle (
++  VOID
++  )
++{
++  return FALSE;
++}
++
++EFI_STATUS
++OemPlatformGetRpmbRegionTogglePlan (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *CurrentRegion,
++  IN  UINT32              CurrentRegionLen,
++  OUT CHAR8              *TargetRegion,
++  IN  UINT32              TargetRegionLen
++  )
++{
++  (VOID)Ops;
++  if ((CurrentRegion != NULL) && (CurrentRegionLen > 0U)) {
++    CurrentRegion[0] = '\0';
++  }
++  if ((TargetRegion != NULL) && (TargetRegionLen > 0U)) {
++    TargetRegion[0] = '\0';
++  }
++  return EFI_UNSUPPORTED;
++}
++
++EFI_STATUS
++OemPlatformToggleRpmbRegion (
++  IN  CONST OEM_BOOT_OPS              *Ops,
++  IN  OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload,
++  OUT CHAR8                           *NewRegion OPTIONAL,
++  IN  UINT32                           NewRegionLen
++  )
++{
++  (VOID)Ops;
++  (VOID)WriteDevInfoOemPayload;
++  if ((NewRegion != NULL) && (NewRegionLen > 0U)) {
++    NewRegion[0] = '\0';
++  }
++  return EFI_UNSUPPORTED;
 +}
 +
 +VOID

@@ -128,7 +128,7 @@ fastboot oem rpmb-info                 # 汇总查看回滚索引与区域锁状
 fastboot getvar rollback-index:0       # 按需单点查询（不出现在 getvar all 中），返回 0
 ```
 
-该命令会整体重写 3352 字节 `DeviceInfo`，其余字段（解锁状态、user key、persistent value、区域锁）沿用内存中的当前值。
+该命令会整体重写 3352 字节 `DeviceInfo`，其余字段（解锁状态、user key、persistent value、区域锁）沿用内存中的当前值。也可在设备端 Fastboot 菜单进入 `RPMB Operations >` 选择 `RPMB > Reset Rollback` 经两步按键确认直接执行（无需开启 USB `allow-rpmb-operations`，完成后返回菜单且不自动重启）。
 
 ## `fastboot oem toggle-region <PRC|ROW>`（切换联想区域锁）
 
@@ -142,6 +142,8 @@ fastboot getvar rpmb-region            # 返回 PRC
 
 > [!WARNING]
 > 区域锁写入 RPMB 后立即生效且会改变设备地区判定，**错误的区域值可能导致系统或原厂组件行为异常，且无法在丢失 RPMB 写权限后回退**。请在确认目标地区后再执行。
+
+在支持联想区域锁的设备上，也可在设备端 Fastboot 菜单进入 `RPMB Operations >` 选择 `RPMB > Toggle Region` 经两步按键确认在 `PRC` 与 `ROW` 之间直接切换（无需开启 USB `allow-rpmb-operations`，完成后返回菜单刷新地区状态且不自动重启）。
 
 ## `fastboot oem toggle-log-display <0|1>`（持久化屏幕日志开关）
 

@@ -125,6 +125,28 @@ OemPlatformFormatRegionLine (
   OUT OEM_UI_COLOR       *OutColor
   );
 
+BOOLEAN
+OemPlatformSupportsRpmbRegionToggle (
+  VOID
+  );
+
+EFI_STATUS
+OemPlatformGetRpmbRegionTogglePlan (
+  IN  CONST OEM_BOOT_OPS *Ops,
+  OUT CHAR8              *CurrentRegion,
+  IN  UINT32              CurrentRegionLen,
+  OUT CHAR8              *TargetRegion,
+  IN  UINT32              TargetRegionLen
+  );
+
+EFI_STATUS
+OemPlatformToggleRpmbRegion (
+  IN  CONST OEM_BOOT_OPS              *Ops,
+  IN  OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload,
+  OUT CHAR8                           *NewRegion OPTIONAL,
+  IN  UINT32                           NewRegionLen
+  );
+
 VOID
 OemPlatformAppendBootParams (
   IN CONST OEM_BOOT_OPS     *Ops,

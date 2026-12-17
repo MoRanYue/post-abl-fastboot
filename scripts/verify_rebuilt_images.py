@@ -439,6 +439,7 @@ def verify_universal_core(
     menu_labels = [
         "START",
         "Reboot >",
+        "RPMB Operations >",
         "Toggle Primary Boot OS",
         "Reboot > PABL-FB",
         "Reboot > Bootloader",
@@ -449,6 +450,11 @@ def verify_universal_core(
         "Reboot > EDL",
         "Reboot > Power Off",
         "Reboot > Back",
+        "RPMB > Reset Rollback",
+        "RPMB > Toggle Region",
+        "RPMB > Unlock BL",
+        "RPMB > Unlock Critical",
+        "RPMB > Back",
     ]
     exp_res = vcfg.get("expected_resolution") or []
     max_chars_big = 22
@@ -476,6 +482,7 @@ def verify_universal_core(
     core_ll_strings = [
         b"START\x00",
         b"Reboot >\x00",
+        b"RPMB Operations >\x00",
         b"Toggle Primary Boot OS\x00",
         b"Reboot > PABL-FB\x00",
         b"Reboot > Bootloader\x00",
@@ -486,6 +493,17 @@ def verify_universal_core(
         b"Reboot > EDL\x00",
         b"Reboot > Power Off\x00",
         b"Reboot > Back\x00",
+        b"RPMB > Reset Rollback\x00",
+        b"RPMB > Toggle Region\x00",
+        b"RPMB > Unlock BL\x00",
+        b"RPMB > Unlock Critical\x00",
+        b"RPMB > Back\x00",
+        b"DO NOT RESET ROLLBACK INDEX\x00",
+        b"RESET ROLLBACK INDEX\x00",
+        b"[Fastboot] Cleared RPMB rollback indices: 0..31 (no reboot)\n",
+        b"[Fastboot] RPMB operation cancelled\n",
+        b"[Fastboot] Unlock operation cancelled\n",
+        b"[Fastboot] Flashing Unlock is not allowed (FRP=%u, status=%r)\n",
         b"Android (Trailing Boot)",
         b"oem reboot-post-abl",
         b"oem reboot-edl\x00",
@@ -846,6 +864,9 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             b"RPMB region set to %a\x00",
             b"rpmb_region: %a (ver=%u)\x00",
             b"No region lock info detected in RPMB, this is abnormal!\n",
+            b"DO NOT TOGGLE RPMB REGION\x00",
+            b"TOGGLE REGION TO %a\x00",
+            b"[Fastboot] RPMB region toggled to %a (no reboot)\n",
         ]:
             assert s in ll_pe, f"{img_path.name}: LinuxLoader missing RPMB region symbol {s!r}"
         if has_owninfo:

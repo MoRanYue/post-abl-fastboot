@@ -132,6 +132,7 @@ STATIC BOOLEAN mLateNightRefreshInitialized;
 
 #define FB_MENU_LABEL_START             "START"
 #define FB_MENU_LABEL_REBOOT_SUBMENU    "Reboot >"
+#define FB_MENU_LABEL_RPMB_SUBMENU      "RPMB Operations >"
 #define FB_MENU_LABEL_TOGGLE_PRIMARY_OS "Toggle Primary Boot OS"
 
 #define FB_MENU_LABEL_REBOOT_PABL_FB    "Reboot > PABL-FB"
@@ -144,10 +145,18 @@ STATIC BOOLEAN mLateNightRefreshInitialized;
 #define FB_MENU_LABEL_REBOOT_POWEROFF   "Reboot > Power Off"
 #define FB_MENU_LABEL_REBOOT_BACK       "Reboot > Back"
 
+#define FB_MENU_LABEL_RPMB_RESET_ROLLBACK "RPMB > Reset Rollback"
+#define FB_MENU_LABEL_RPMB_TOGGLE_REGION  "RPMB > Toggle Region"
+#define FB_MENU_LABEL_RPMB_UNLOCK_BL      "RPMB > Unlock BL"
+#define FB_MENU_LABEL_RPMB_UNLOCK_CRIT    "RPMB > Unlock Critical"
+#define FB_MENU_LABEL_RPMB_BACK           "RPMB > Back"
+
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_START) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
                "Main menu START exceeds single line width");
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_SUBMENU) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
                "Main menu Reboot > exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_SUBMENU) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Main menu RPMB Operations > exceeds single line width");
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_TOGGLE_PRIMARY_OS) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
                "Main menu Toggle Primary Boot OS exceeds single line width");
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_PABL_FB) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
@@ -168,6 +177,16 @@ STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_POWEROFF) - 1U) <= FASTBOOT_MENU_MA
                "Reboot submenu Power Off exceeds single line width");
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_BACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
                "Reboot submenu Back exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_RESET_ROLLBACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "RPMB submenu Reset Rollback exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_TOGGLE_REGION) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "RPMB submenu Toggle Region exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_BL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "RPMB submenu Unlock BL exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_CRIT) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "RPMB submenu Unlock Critical exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_BACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "RPMB submenu Back exceeds single line width");
 
 STATIC MENU_MSG_INFO mFastbootMainOptions[] = {
     {{FB_MENU_LABEL_START},
@@ -184,6 +203,13 @@ STATIC MENU_MSG_INFO mFastbootMainOptions[] = {
      OPTION_ITEM,
      0,
      FASTBOOT_SUBMENU_REBOOT},
+    {{FB_MENU_LABEL_RPMB_SUBMENU},
+     BIG_FACTOR,
+     BGR_ORANGE,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     FASTBOOT_SUBMENU_RPMB},
     {{FB_MENU_LABEL_TOGGLE_PRIMARY_OS},
      BIG_FACTOR,
      BGR_YELLOW,
@@ -259,6 +285,46 @@ STATIC MENU_MSG_INFO mFastbootRebootOptions[] = {
      FASTBOOT_SUBMENU_BACK},
 };
 
+STATIC CONST MENU_MSG_INFO mFastbootRpmbTemplateOptions[] = {
+    {{FB_MENU_LABEL_RPMB_RESET_ROLLBACK},
+     BIG_FACTOR,
+     BGR_RED,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     RPMB_RESET_ROLLBACK},
+    {{FB_MENU_LABEL_RPMB_TOGGLE_REGION},
+     BIG_FACTOR,
+     BGR_RED,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     RPMB_TOGGLE_REGION},
+    {{FB_MENU_LABEL_RPMB_UNLOCK_BL},
+     BIG_FACTOR,
+     BGR_RED,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     RPMB_UNLOCK_BOOTLOADER},
+    {{FB_MENU_LABEL_RPMB_UNLOCK_CRIT},
+     BIG_FACTOR,
+     BGR_RED,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     RPMB_UNLOCK_CRITICAL},
+    {{FB_MENU_LABEL_RPMB_BACK},
+     BIG_FACTOR,
+     BGR_YELLOW,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     FASTBOOT_SUBMENU_BACK},
+};
+
+STATIC MENU_MSG_INFO mFastbootRpmbOptions[ARRAY_SIZE (mFastbootRpmbTemplateOptions)];
+
 typedef struct {
   FASTBOOT_MENU_PAGE_ID PageId;
   FASTBOOT_MENU_PAGE_ID ParentPageId;
@@ -280,9 +346,17 @@ STATIC FASTBOOT_MENU_PAGE mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAX] = {
         mFastbootRebootOptions,
         (UINT32)ARRAY_SIZE (mFastbootRebootOptions),
         0U},
+    [FASTBOOT_MENU_PAGE_RPMB] = {
+        FASTBOOT_MENU_PAGE_RPMB,
+        FASTBOOT_MENU_PAGE_MAIN,
+        mFastbootRpmbOptions,
+        0U,
+        0U},
 };
 
 STATIC FASTBOOT_MENU_PAGE_ID mActiveFastbootPage = FASTBOOT_MENU_PAGE_MAIN;
+STATIC BOOLEAN mFastbootMenuVisible = FALSE;
+STATIC FASTBOOT_MENU_PAGE_ID mReturnFastbootPage = FASTBOOT_MENU_PAGE_MAIN;
 
 STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
     {"Gemini", 0x4796E3U, 0x9177C7U},
@@ -797,6 +871,27 @@ Exit:
   return Status;
 }
 
+STATIC VOID
+InitFastbootRpmbPage (VOID)
+{
+  UINT32  i;
+  UINT32  Count = 0U;
+  BOOLEAN SupportsRegionToggle = OemPlatformSupportsRpmbRegionToggle ();
+
+  ZeroMem (mFastbootRpmbOptions, sizeof (mFastbootRpmbOptions));
+  for (i = 0; i < ARRAY_SIZE (mFastbootRpmbTemplateOptions); i++) {
+    if ((mFastbootRpmbTemplateOptions[i].Action == RPMB_TOGGLE_REGION) &&
+        !SupportsRegionToggle) {
+      continue;
+    }
+    CopyMem (&mFastbootRpmbOptions[Count],
+             &mFastbootRpmbTemplateOptions[i],
+             sizeof (MENU_MSG_INFO));
+    Count++;
+  }
+  mFastbootMenuPages[FASTBOOT_MENU_PAGE_RPMB].OptionCount = Count;
+}
+
 STATIC EFI_STATUS
 ApplyFastbootMenuPage (IN OPTION_MENU_INFO *OptionMenuInfo,
                        IN FASTBOOT_MENU_PAGE_ID PageId,
@@ -867,7 +962,10 @@ ExitFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo)
 }
 
 STATIC EFI_STATUS
-FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
+FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
+                        FASTBOOT_MENU_PAGE_ID InitialPage,
+                        UINT32 InitialIndex,
+                        BOOLEAN ResetSavedIndices)
 {
   EFI_STATUS Status = EFI_SUCCESS;
   UINT32 Location = 0;
@@ -889,11 +987,18 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   mLastLateNightShown = FALSE;
   mLateNightRefreshInitialized = FALSE;
 
-  for (i = 0; i < FASTBOOT_MENU_PAGE_MAX; i++) {
-    mFastbootMenuPages[i].SavedIndex = 0U;
+  InitFastbootRpmbPage ();
+  if (InitialPage >= FASTBOOT_MENU_PAGE_MAX) {
+    InitialPage = FASTBOOT_MENU_PAGE_MAIN;
   }
 
-  Status = ApplyFastbootMenuPage (OptionMenuInfo, FASTBOOT_MENU_PAGE_MAIN, 0U,
+  if (ResetSavedIndices) {
+    for (i = 0; i < FASTBOOT_MENU_PAGE_MAX; i++) {
+      mFastbootMenuPages[i].SavedIndex = 0U;
+    }
+  }
+
+  Status = ApplyFastbootMenuPage (OptionMenuInfo, InitialPage, InitialIndex,
                                   &Location);
   if (Status != EFI_SUCCESS)
     return Status;
@@ -1092,7 +1197,8 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
 
   OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
   OptionMenuInfo->Info.OptionNum =
-      mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAIN].OptionCount;
+      mFastbootMenuPages[InitialPage].OptionCount;
+  mFastbootMenuVisible = TRUE;
 
   return Status;
 }
@@ -1108,6 +1214,7 @@ VOID RefreshFastbootDeviceInfo (VOID)
   BOOLEAN ShowLateNightNow = FALSE;
 
   if (!IsEnableDisplayMenuFlagSupported () ||
+      !mFastbootMenuVisible ||
       !mBatteryRefreshInitialized ||
       (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
       (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Location == 0)) {
@@ -1162,6 +1269,7 @@ VOID RefreshFastbootTrailingBootInfo (VOID)
   CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
 
   if (!IsEnableDisplayMenuFlagSupported () ||
+      !mFastbootMenuVisible ||
       !mTrailingBootRefreshInitialized ||
       (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT)) {
     return;
@@ -1229,6 +1337,7 @@ VOID RefreshFastbootRegionInfo (VOID)
   CHAR8 RawMsg[MAX_MSG_SIZE] = "";
 
   if (!IsEnableDisplayMenuFlagSupported () ||
+      !mFastbootMenuVisible ||
       !mRegionRefreshInitialized ||
       (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
       (mFastbootCommonMsgInfo[FASTBOOT_REGION_INFO_INDEX].Location == 0)) {
@@ -1265,6 +1374,7 @@ VOID RefreshFastbootSuperInfo (VOID)
   CHAR8 RawMsg[MAX_MSG_SIZE] = "";
 
   if (!IsEnableDisplayMenuFlagSupported () ||
+      !mFastbootMenuVisible ||
       !mSuperRefreshInitialized ||
       (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT) ||
       (mFastbootCommonMsgInfo[FASTBOOT_SUPER_INFO_INDEX].Location == 0)) {
@@ -1287,7 +1397,20 @@ VOID RefreshFastbootSuperInfo (VOID)
   }
 }
 
-VOID DisplayFastbootMenu (VOID)
+VOID SuspendFastbootMenuDisplay (VOID)
+{
+  mFastbootMenuVisible = FALSE;
+  if (mActiveFastbootPage < FASTBOOT_MENU_PAGE_MAX) {
+    mReturnFastbootPage = mActiveFastbootPage;
+    mFastbootMenuPages[mActiveFastbootPage].SavedIndex =
+        gMenuInfo.Info.OptionIndex;
+  }
+}
+
+STATIC VOID
+DisplayFastbootMenuInternal (IN FASTBOOT_MENU_PAGE_ID InitialPage,
+                             IN UINT32 InitialIndex,
+                             IN BOOLEAN ResetSavedIndices)
 {
   EFI_STATUS Status;
   OPTION_MENU_INFO *OptionMenuInfo;
@@ -1298,7 +1421,10 @@ VOID DisplayFastbootMenu (VOID)
     DEBUG ((EFI_D_WARN, "\v[Fastboot] Log output confined to bottom 1/3\n"));
     OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
 
-    Status = FastbootMenuShowScreen (OptionMenuInfo);
+    Status = FastbootMenuShowScreen (OptionMenuInfo,
+                                     InitialPage,
+                                     InitialIndex,
+                                     ResetSavedIndices);
     if (Status != EFI_SUCCESS) {
       DEBUG ((EFI_D_ERROR, "Unable to show fastboot menu on screen: %r\n",
               Status));
@@ -1308,4 +1434,22 @@ VOID DisplayFastbootMenu (VOID)
     MenuKeysDetectionInit (OptionMenuInfo);
     DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
   }
+}
+
+VOID DisplayFastbootMenu (VOID)
+{
+  mReturnFastbootPage = FASTBOOT_MENU_PAGE_MAIN;
+  DisplayFastbootMenuInternal (FASTBOOT_MENU_PAGE_MAIN, 0U, TRUE);
+}
+
+VOID ResumeFastbootMenu (VOID)
+{
+  FASTBOOT_MENU_PAGE_ID Page = FASTBOOT_MENU_PAGE_MAIN;
+  UINT32                Idx = 0U;
+
+  if (mReturnFastbootPage < FASTBOOT_MENU_PAGE_MAX) {
+    Page = mReturnFastbootPage;
+    Idx = mFastbootMenuPages[Page].SavedIndex;
+  }
+  DisplayFastbootMenuInternal (Page, Idx, FALSE);
 }

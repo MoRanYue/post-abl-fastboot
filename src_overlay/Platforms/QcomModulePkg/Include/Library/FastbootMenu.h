@@ -41,6 +41,7 @@
 typedef enum {
   FASTBOOT_MENU_PAGE_MAIN = 0,
   FASTBOOT_MENU_PAGE_REBOOT,
+  FASTBOOT_MENU_PAGE_RPMB,
   FASTBOOT_MENU_PAGE_MAX
 } FASTBOOT_MENU_PAGE_ID;
 
@@ -93,6 +94,8 @@ typedef struct {
 #pragma pack()
 
 VOID DisplayFastbootMenu (VOID);
+VOID SuspendFastbootMenuDisplay (VOID);
+VOID ResumeFastbootMenu (VOID);
 VOID RefreshFastbootDeviceInfo (VOID);
 VOID RefreshFastbootTrailingBootInfo (VOID);
 VOID RefreshFastbootRegionInfo (VOID);

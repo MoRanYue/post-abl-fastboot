@@ -722,15 +722,15 @@ ReadLenovoRpmbRegion (
 }
 
 STATIC EFI_STATUS
-WriteLenovoRpmbRegion (
-  IN CONST OEM_FASTBOOT_OPS *Ops,
-  IN CONST CHAR8            *Region
+WriteLenovoRpmbRegionPayload (
+  IN OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload,
+  IN CONST CHAR8                     *Region
   )
 {
   LENOVO_OEM_REGION_INFO Info;
   UINTN RegionLen;
 
-  if ((Ops == NULL) || (Ops->WriteDevInfoOemPayload == NULL)) {
+  if (WriteDevInfoOemPayload == NULL) {
     return EFI_UNSUPPORTED;
   }
 
@@ -749,7 +749,19 @@ WriteLenovoRpmbRegion (
   AsciiStrnCpyS (Info.Region, sizeof (Info.Region), Region, RegionLen);
   CopyMem (Info.Magic2, LENOVO_REGION_MAGIC2, LENOVO_REGION_MAGIC_LEN);
 
-  return Ops->WriteDevInfoOemPayload (&Info, sizeof (Info));
+  return WriteDevInfoOemPayload (&Info, sizeof (Info));
+}
+
+STATIC EFI_STATUS
+WriteLenovoRpmbRegion (
+  IN CONST OEM_FASTBOOT_OPS *Ops,
+  IN CONST CHAR8            *Region
+  )
+{
+  if (Ops == NULL) {
+    return EFI_UNSUPPORTED;
+  }
+  return WriteLenovoRpmbRegionPayload (Ops->WriteDevInfoOemPayload, Region);
 }
 
 STATIC CONST CHAR8 *
@@ -1365,6 +1377,106 @@ OemPlatformFormatRegionLine (
   }
 
   return TRUE;
+}
+
+BOOLEAN
+OemPlatformSupportsRpmbRegionToggle (
+  VOID
+  )
+{
+  return FixedPcdGetBool (PcdOemLenovoHasRpmbRegion);
+}
+
+EFI_STATUS
+OemPlatformGetRpmbRegionTogglePlan (
+  IN  CONST OEM_BOOT_OPS *Ops,
+  OUT CHAR8              *CurrentRegion,
+  IN  UINT32              CurrentRegionLen,
+  OUT CHAR8              *TargetRegion,
+  IN  UINT32              TargetRegionLen
+  )
+{
+  EFI_STATUS Status;
+  CHAR8      RegionBuf[LENOVO_VAR_BUF_SIZE];
+
+  if ((CurrentRegion == NULL) || (TargetRegion == NULL) ||
+      (CurrentRegionLen < 4U) || (TargetRegionLen < 4U)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  CurrentRegion[0] = '\0';
+  TargetRegion[0] = '\0';
+
+  if (!FixedPcdGetBool (PcdOemLenovoHasRpmbRegion)) {
+    return EFI_UNSUPPORTED;
+  }
+
+  ZeroMem (RegionBuf, sizeof (RegionBuf));
+  Status = ReadLenovoRpmbRegion (Ops, RegionBuf, sizeof (RegionBuf), NULL);
+  if (RegionBuf[0] != '\0') {
+    AsciiStrnCpyS (CurrentRegion, CurrentRegionLen, RegionBuf,
+                   CurrentRegionLen - 1U);
+  }
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if (AsciiStriCmp (RegionBuf, "PRC") == 0) {
+    AsciiStrCpyS (CurrentRegion, CurrentRegionLen, "PRC");
+    AsciiStrCpyS (TargetRegion, TargetRegionLen, "ROW");
+    return EFI_SUCCESS;
+  }
+  if (AsciiStriCmp (RegionBuf, "ROW") == 0) {
+    AsciiStrCpyS (CurrentRegion, CurrentRegionLen, "ROW");
+    AsciiStrCpyS (TargetRegion, TargetRegionLen, "PRC");
+    return EFI_SUCCESS;
+  }
+
+  return EFI_COMPROMISED_DATA;
+}
+
+EFI_STATUS
+OemPlatformToggleRpmbRegion (
+  IN  CONST OEM_BOOT_OPS              *Ops,
+  IN  OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload,
+  OUT CHAR8                           *NewRegion OPTIONAL,
+  IN  UINT32                           NewRegionLen
+  )
+{
+  EFI_STATUS Status;
+  CHAR8      CurrentRegion[LENOVO_VAR_BUF_SIZE];
+  CHAR8      TargetRegion[LENOVO_VAR_BUF_SIZE];
+
+  if ((NewRegion != NULL) && (NewRegionLen > 0U)) {
+    NewRegion[0] = '\0';
+  }
+
+  if (!FixedPcdGetBool (PcdOemLenovoHasRpmbRegion) ||
+      (Ops == NULL) || (WriteDevInfoOemPayload == NULL)) {
+    return EFI_UNSUPPORTED;
+  }
+
+  ZeroMem (CurrentRegion, sizeof (CurrentRegion));
+  ZeroMem (TargetRegion, sizeof (TargetRegion));
+  Status = OemPlatformGetRpmbRegionTogglePlan (Ops,
+                                               CurrentRegion,
+                                               sizeof (CurrentRegion),
+                                               TargetRegion,
+                                               sizeof (TargetRegion));
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = WriteLenovoRpmbRegionPayload (WriteDevInfoOemPayload, TargetRegion);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  AsciiStrCpyS (mStrRpmbRegion, sizeof (mStrRpmbRegion), TargetRegion);
+  if ((NewRegion != NULL) && (NewRegionLen > AsciiStrLen (TargetRegion))) {
+    AsciiStrCpyS (NewRegion, NewRegionLen, TargetRegion);
+  }
+  return EFI_SUCCESS;
 }
 
 VOID

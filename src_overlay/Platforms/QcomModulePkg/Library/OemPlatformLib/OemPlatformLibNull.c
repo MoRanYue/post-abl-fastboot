@@ -118,6 +118,49 @@ OemPlatformFormatRegionLine (
   return FALSE;
 }
 
+BOOLEAN
+OemPlatformSupportsRpmbRegionToggle (
+  VOID
+  )
+{
+  return FALSE;
+}
+
+EFI_STATUS
+OemPlatformGetRpmbRegionTogglePlan (
+  IN  CONST OEM_BOOT_OPS *Ops,
+  OUT CHAR8              *CurrentRegion,
+  IN  UINT32              CurrentRegionLen,
+  OUT CHAR8              *TargetRegion,
+  IN  UINT32              TargetRegionLen
+  )
+{
+  (VOID)Ops;
+  if ((CurrentRegion != NULL) && (CurrentRegionLen > 0U)) {
+    CurrentRegion[0] = '\0';
+  }
+  if ((TargetRegion != NULL) && (TargetRegionLen > 0U)) {
+    TargetRegion[0] = '\0';
+  }
+  return EFI_UNSUPPORTED;
+}
+
+EFI_STATUS
+OemPlatformToggleRpmbRegion (
+  IN  CONST OEM_BOOT_OPS              *Ops,
+  IN  OEM_WRITE_DEVINFO_OEM_PAYLOAD_FN WriteDevInfoOemPayload,
+  OUT CHAR8                           *NewRegion OPTIONAL,
+  IN  UINT32                           NewRegionLen
+  )
+{
+  (VOID)Ops;
+  (VOID)WriteDevInfoOemPayload;
+  if ((NewRegion != NULL) && (NewRegionLen > 0U)) {
+    NewRegion[0] = '\0';
+  }
+  return EFI_UNSUPPORTED;
+}
+
 VOID
 OemPlatformAppendBootParams (
   IN CONST OEM_BOOT_OPS     *Ops,

@@ -915,3 +915,59 @@ SetFDRFlag (VOID)
 
   return Status;
 }
+
+EFI_STATUS
+ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock)
+{
+  EFI_STATUS            Status;
+  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+  PartiSelectFilter     HandleFilter;
+  HandleInfo            HandleInfoList[1];
+  UINT32                MaxHandles = ARRAY_SIZE (HandleInfoList);
+  UINT32                BlkIOAttrib = 0;
+  CHAR16                FrpLabel[] = L"frp";
+  UINT32                BlockSize;
+  UINT8                 *Buffer = NULL;
+
+  if (IsAllowUnlock == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  *IsAllowUnlock = 0U;
+
+  BlkIOAttrib = BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
+                BLK_IO_SEL_PARTITIONED_GPT |
+                BLK_IO_SEL_MATCH_PARTITION_LABEL;
+
+  gBS->SetMem (&HandleFilter, sizeof (HandleFilter), 0);
+  HandleFilter.PartitionLabel = FrpLabel;
+
+  Status = GetBlkIOHandles (BlkIOAttrib, &HandleFilter, HandleInfoList, &MaxHandles);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if (MaxHandles == 0) {
+    return EFI_NOT_FOUND;
+  }
+
+  BlkIo = HandleInfoList[0].BlkIo;
+  if ((BlkIo == NULL) || (BlkIo->Media == NULL) || (BlkIo->Media->BlockSize == 0)) {
+    return EFI_DEVICE_ERROR;
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  Buffer = AllocateZeroPool (BlockSize);
+  if (Buffer == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId,
+                              BlkIo->Media->LastBlock,
+                              BlockSize, Buffer);
+  if (!EFI_ERROR (Status)) {
+    *IsAllowUnlock = Buffer[BlockSize - 1U] & 0x01U;
+  }
+
+  FreePool (Buffer);
+  return Status;
+}
