@@ -1,6 +1,7 @@
 #include <Library/BaseLib.h>
 #include <Library/OemPlatformLib.h>
 #include <Library/PrintLib.h>
+#include <Protocol/SimpleTextIn.h>
 
 EFI_STATUS
 OemPlatformGetSerialNum (
@@ -138,4 +139,12 @@ OemPlatformPatchFirstStageInit (
   (VOID)InitBuf;
   (VOID)InitSize;
   return 0;
+}
+
+UINT32
+OemPlatformGetFastbootHotkey (
+  VOID
+  )
+{
+  return SCAN_DOWN;
 }

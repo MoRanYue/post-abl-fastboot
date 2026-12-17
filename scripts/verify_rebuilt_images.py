@@ -840,6 +840,19 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             f"{img_path.name}: LinuxLoader unexpectedly leaked Xiaomi NO_AVB init patch"
         )
 
+    assert b"KeyPress:%u, FastbootHotkey:%u, BootReason:%u, SilentBoot:%u" in ll_pe, (
+        f"{img_path.name}: LinuxLoader missing FastbootHotkey dispatch log"
+    )
+    fastboot_hotkey = str(oem.get("fastboot_hotkey", "vol_down"))
+    if fastboot_hotkey == "vol_up_down":
+        assert b"OemXiaomi: PABL fastboot hotkey = VolUp+VolDown (SCAN_ESC=0x%x)" in ll_pe, (
+            f"{img_path.name}: LinuxLoader missing Xiaomi VolUp+VolDown PABL hotkey symbol"
+        )
+    else:
+        assert b"OemXiaomi: PABL fastboot hotkey = VolUp+VolDown" not in ll_pe, (
+            f"{img_path.name}: LinuxLoader unexpectedly leaked Xiaomi VolUp+VolDown PABL hotkey"
+        )
+
 
 def inspect_target_image(img_path: Path, cfg: dict) -> dict:
     boot = parse_bootimg(img_path)

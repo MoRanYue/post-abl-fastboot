@@ -138,4 +138,9 @@ OemPlatformPatchFirstStageInit (
   IN     UINTN   InitSize
   );
 
+UINT32
+OemPlatformGetFastbootHotkey (
+  VOID
+  );
+
 #endif /* __OEM_PLATFORM_LIB_H__ */

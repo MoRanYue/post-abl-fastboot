@@ -6,7 +6,7 @@
 
 通用前提与说明：
 
-- 硬件组合键：原厂进入 `Bootloader` 为 `Power + Vol Up`，原厂进入 `Recovery` 为 `Power + Vol Up + Vol Down`；设备启动后保持按住 `Vol Down` 可稳定拦截并进入 `PABL-FB`。
+- 硬件组合键：原厂进入 `Bootloader` 为 `Power + Vol Up`（小米设备原厂 Fastboot 为 `Vol Down`），原厂进入 `Recovery` 为 `Power + Vol Up + Vol Down`（小米设备原厂 Recovery 为 `Vol Up`）；设备启动后保持按住 `Vol Down` 可稳定拦截并进入 `PABL-FB`（小米设备如 `sm8750/xiaomi-haotian` 改用同时按住 `Vol Up + Vol Down`，对应 `SCAN_ESC`，避免与原厂 ABL Fastboot 快捷键冲突）。
 - 涉及 `fastboot reboot fastboot` 均需要较高版本的 `platform-tools`。
 - 从 `UEFI ESP` 命令行直达的用法暂未纳入本矩阵；从 `PABL-FB` 触发 `Boot to Android` / `Boot to ESP` / `Recovery mode` / `oem boot-android` / `oem boot-recovery` 均为当前生命周期直接引导，无需额外冷重启。
 - 有关各扩展命令的参数与安全门控细节，请参阅 [Fastboot 扩展命令与安全门控](fastboot-commands.md) 与 [启动流程、菜单与分区状态管理](boot-and-partition-management.md)。

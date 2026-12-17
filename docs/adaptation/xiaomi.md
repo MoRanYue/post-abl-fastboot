@@ -14,7 +14,7 @@
 - SoC / 平台：Qualcomm SM8750（`Pakala`）
 - 显示面板：`1440x3200` LTPO Single-DSI Command-Mode OLED（`Panel_O2_42_02_0a_ltpo_dsc_cmd.xml` 与 `sprconfig_o2_42_02_0a_dsc_cmd.xml`，启用 `DSIEnableAutoRefresh` 与 DSC 1.2）
 - 引导分区布局：LUN4 上的 `boot_a`/`boot_b`（96 MiB）承载内核、`init_boot_a`/`init_boot_b`（8 MiB）承载通用 GKI ramdisk、`vendor_boot_a`/`vendor_boot_b`（96 MiB）与 `dtbo_a` 承载厂商 ramdisk 与设备树；原厂固件包包含 `logfs`（8 MiB）与 `misc`（4 MiB）分区
-- BootImg 与厂商库：Android Boot Image v4（`pagesize=4096`，`uefi_haotian_nosb_v4.img`），绑定 `OemPlatformLibXiaomi.inf`（全部联想私有 `PcdOemLenovo*` 与 `PcdOemReportWifiOnlyNoImei` 保持 `FALSE`，并启用 Xiaomi NO_AVB 一阶段 `init` 补丁扩展）
+- BootImg 与厂商库：Android Boot Image v4（`pagesize=4096`，`uefi_haotian_nosb_v4.img`），绑定 `OemPlatformLibXiaomi.inf`（全部联想私有 `PcdOemLenovo*` 与 `PcdOemReportWifiOnlyNoImei` 保持 `FALSE`，启用 Xiaomi NO_AVB 一阶段 `init` 补丁扩展，并将进入 PABL-FB 的快捷键从 `Vol Down` 覆盖为同时按住 `Vol Up + Vol Down`）
 - 字体驱动回退：`haotian` 原厂 `uefi.elf` 未打包 `FontDxe`（`ed15ffd5-bc96-4107-9118-95366600188e`），而 PABL-FB Fastboot 菜单在 `1440x3200` 分辨率下需要 `SYSFONT_3x` 等缩放位图字体包；因此从 `nubia-rm10` 复用高通 SM8750 通用纯 HII 字体驱动 `FontDxe`（仅依赖 `HiiString` / `HiiDatabase` / `HiiConfigRouting`，不访问任何硬件寄存器）
 
 ## 内存映射与 `HWFence Shmem` 隔离
@@ -43,6 +43,14 @@ HyperOS 4（如 `OS4.0.5.0.XOBCN`）一阶段 `/init`（或 KSU-LKM 下的 `/ini
 
 - 仅当 ELF 中存在 `"InjectMiProductMountEntries"` 符号特征串时才启用扫描（HyperOS 3 不触发，安全跳过）。
 - 匹配装载 `0x0004D401` 的 AArch64 指令对（`MOVZ Wd, #0xD401` + `MOVK Wd, #0x4, LSL #16` 及其反序形式），将低 16 位立即数改写为 `0x9401`（即 `0x0004D401 -> 0x00049401`），精准清除 bit 14 `avb` 标志位并保留其余标志（`wait`、`first_stage_mount`、`slotselect`、`logical`、`nofail`）。
+
+### PABL-FB 专用快捷键覆写（`Vol Up + Vol Down`）
+
+小米设备原厂 ABL 将单按 `Vol Down` 固定分配给原厂 Fastboot、单按 `Vol Up` 分配给原厂 Recovery，若沿用通用 `SCAN_DOWN` 快捷键会在按键阶段直接与原厂 ABL 快捷键冲突。`OemPlatformLibXiaomi` 通过 `OemPlatformGetFastbootHotkey()` 将 `LinuxLoader` 判定进入 PABL-FB 菜单的快捷键覆写为 `SCAN_ESC`（`0x17`）：
+
+- 依据 `haotian` 原厂 `ButtonsDxe.efi` 键码映射（`ConvertEfiKeyCode`），同时按住音量上与音量下（`VOL+` + `VOL-`）时驱动输出 `ScanCode = 0x17`（`SCAN_ESC`）。
+- 正常开机或重启过程中，在原厂 ABL 移交至 Post-ABL UEFI 后同时按住 `Vol Up + Vol Down`，即可拦截并进入 PABL-FB Fastboot 菜单（包括从 Recovery 接力或默认目标为 Android / UEFI ESP 时）。
+- `MenuKeysDetection` 对 `SCAN_ESC` 不执行任何菜单移动或确认动作，同时 `GetKeyPress()` 在读取后立即重置按键缓冲，不会导致进入菜单后误触发操作。
 
 ## Post-ABL DXE 二进制兼容性补丁（共 8 个驱动）
 
@@ -87,7 +95,7 @@ fastboot boot output/target/product/sm8750/xiaomi-haotian/nosb_debug/images/uefi
 待进一步细测项目：
 
 - `EXFG` 只读 `EFI_GetOneVbat` 经 `PmicDxe` 跳板在 Fastboot 菜单中上报的实时电池电压长期精度及 `UFS` / `USB` 在 Post-ABL 下的热插拔与高速传输稳定性。
-- 按键驱动（`ButtonsDxe` 音量上下键与电源键）响应及 `PM_PON_SOFT_SPARE(0x7148)` 定向重启标志兼容性细节。
+- 按键驱动（`ButtonsDxe` 音量上下键与电源键）响应、`Vol Up + Vol Down`（`SCAN_ESC`）冷启动/重启进入 PABL-FB 快捷键实机触发时机，及 `PM_PON_SOFT_SPARE(0x7148)` 定向重启标志兼容性细节。
 
 ## 构建与校验命令
 

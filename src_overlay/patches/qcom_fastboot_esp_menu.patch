@@ -1,6 +1,6 @@
 --- a/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
 +++ b/QcomModulePkg/Application/LinuxLoader/LinuxLoader.c
-@@ -83,6 +83,12 @@
+@@ -83,6 +83,13 @@
  #include <Library/HypervisorMvCalls.h>
  #include <Library/UpdateCmdLine.h>
  #include <Protocol/EFICardInfo.h>
@@ -8,12 +8,13 @@
 +#include <Protocol/SimpleFileSystem.h>
 +#include <Library/DevicePathLib.h>
 +#include <Library/FastbootMenu.h>
++#include <Library/OemPlatformLib.h>
 +#include <Library/TrailingBoot.h>
 +#include <Library/UefiLib.h>
  
  #define MAX_APP_STR_LEN 64
  #define MAX_NUM_FS 10
-@@ -93,12 +99,13 @@
+@@ -93,12 +100,13 @@
                                 BOOLEAN *SetRotAndBootStateAndVBH);
  #endif
  
@@ -28,7 +29,7 @@
  STATIC UINT32 BootDeviceType = EFI_MAX_FLASH_TYPE;
  
  // This function is used to Deactivate MDTP by entering recovery UI
-@@ -149,54 +156,6 @@
+@@ -149,54 +157,6 @@
    return Status;
  }
  
@@ -83,7 +84,7 @@
  BOOLEAN IsABRetryCountUpdateRequired (VOID)
  {
   BOOLEAN BatteryStatus;
-@@ -248,28 +207,226 @@
+@@ -248,28 +208,227 @@
  
   **/
  
@@ -301,6 +302,7 @@
 -  UINT32 BootReason = NORMAL_MODE;
 +  UINT32 BootReason = FASTBOOT_MODE;
    UINT32 KeyPressed = SCAN_NULL;
++  UINT32 FastbootHotkey = SCAN_DOWN;
 +  UINT8 OneShotAction = POST_ABL_ONESHOT_NONE;
    /* SilentMode Boot */
    CHAR8 SilentBootMode = NON_SILENT_MODE;
@@ -323,7 +325,7 @@
  
    BootStatsSetInitTimeStamp ();
  
-@@ -278,66 +435,62 @@
+@@ -278,66 +437,64 @@
    if (Status != EFI_SUCCESS) {
      DEBUG ((EFI_D_ERROR, "Unable to Allocate memory for Unsafe Stack: %r\n",
              Status));
@@ -345,10 +347,10 @@
 -    goto flashless_boot;
 -  }
 +  ConnectAllBlockDevices ();
++
++  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
  
 -  // Initialize verified boot & Read Device Info
-+  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
-+
 +  // Initialize verified boot & Read Device Info (non-fatal)
    Status = DeviceInfoInit ();
    if (Status != EFI_SUCCESS) {
@@ -364,14 +366,6 @@
 +    DEBUG ((EFI_D_ERROR, "LinuxLoader: Could not enumerate partitions (non-fatal): %r\n",
              Status));
 -    goto stack_guard_update_default;
--  }
--
--  UpdatePartitionEntries ();
--  /*Check for multislot boot support*/
--  MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
--  if (MultiSlotBoot) {
--    DEBUG ((EFI_D_VERBOSE, "Multi Slot boot is supported\n"));
--    FindPtnActiveSlot ();
 +  } else {
 +    UpdatePartitionEntries ();
 +    MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
@@ -387,6 +381,15 @@
 +    }
    }
  
+-  UpdatePartitionEntries ();
+-  /*Check for multislot boot support*/
+-  MultiSlotBoot = PartitionHasMultiSlot ((CONST CHAR16 *)L"boot");
+-  if (MultiSlotBoot) {
+-    DEBUG ((EFI_D_VERBOSE, "Multi Slot boot is supported\n"));
+-    FindPtnActiveSlot ();
+-  }
++  FastbootHotkey = OemPlatformGetFastbootHotkey ();
+ 
 -  Status = GetKeyPress (&KeyPressed);
 -  if (Status == EFI_SUCCESS) {
 -    if (KeyPressed == SCAN_DOWN)
@@ -396,7 +399,7 @@
 +    BootIntoFastboot = TRUE;
 +  } else if (GetPrimaryBootTarget () != POST_ABL_PRIMARY_BOOT_FASTBOOT) {
 +    Status = GetKeyPress (&KeyPressed);
-+    if (Status == EFI_SUCCESS && KeyPressed == SCAN_DOWN) {
++    if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
        BootIntoFastboot = TRUE;
 -    if (KeyPressed == SCAN_UP)
 -      BootIntoRecovery = TRUE;
@@ -425,7 +428,7 @@
    }
  
    switch (BootReason) {
-@@ -346,34 +499,38 @@
+@@ -346,34 +503,38 @@
      break;
    case RECOVERY_MODE:
      BootIntoRecovery = TRUE;
@@ -433,7 +436,7 @@
 +      if (KeyPressed == SCAN_NULL) {
 +        GetKeyPress (&KeyPressed);
 +      }
-+      if (KeyPressed != SCAN_DOWN) {
++      if (KeyPressed != FastbootHotkey) {
 +        BootIntoFastboot = FALSE;
 +      }
 +    }
@@ -474,7 +477,7 @@
      }
      break;
    case SILENT_MODE:
-@@ -391,7 +548,7 @@
+@@ -391,7 +552,7 @@
    default:
      if (BootReason != NORMAL_MODE) {
        DEBUG ((EFI_D_ERROR,
@@ -483,7 +486,7 @@
               BootReason));
      }
      break;
-@@ -401,84 +558,102 @@
+@@ -401,84 +562,102 @@
    if (Status != EFI_SUCCESS)
      DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
  
@@ -552,13 +555,13 @@
 +    if (KeyPressed == SCAN_NULL) {
 +      GetKeyPress (&KeyPressed);
      }
-+    if (KeyPressed != SCAN_DOWN) {
++    if (KeyPressed != FastbootHotkey) {
 +      BootIntoFastboot = FALSE;
 +    }
 +  }
 +
-+  DEBUG ((EFI_D_WARN, "KeyPress:%u, BootReason:%u, SilentBoot:%u\n",
-+          KeyPressed, BootReason, SilentBootMode));
++  DEBUG ((EFI_D_WARN, "KeyPress:%u, FastbootHotkey:%u, BootReason:%u, SilentBoot:%u\n",
++          KeyPressed, FastbootHotkey, BootReason, SilentBootMode));
 +  DEBUG ((EFI_D_WARN, "Fastboot=%d, Recovery:%d\n",
 +          BootIntoFastboot, BootIntoRecovery));
 +
@@ -724,7 +727,7 @@
  
  [Packages]
  	ArmPkg/ArmPkg.dec
-@@ -102,12 +127,6 @@
+@@ -102,12 +127,7 @@
  	StackCanary
  	FastbootLib
  	UbsanLib
@@ -734,10 +737,11 @@
 -	AesLib
 -	OpenDice
 -	Lz4Lib
++	OemPlatformLib
  
  [Guids]
  	gEfiFileInfoGuid
-@@ -135,7 +154,7 @@
+@@ -135,7 +155,7 @@
  	gEfiUfsLU5Guid
  	gEfiUfsLU6Guid
  	gEfiUfsLU7Guid
@@ -746,7 +750,7 @@
  
  [Protocols]
  	gEfiSimpleTextInputExProtocolGuid
-@@ -158,7 +177,7 @@
+@@ -158,7 +178,7 @@
  	gQcomRngProtocolGuid
  
  [FixedPcd]
@@ -1197,7 +1201,7 @@
                  UINT64 Address,
 --- a/QcomModulePkg/Include/Library/OemPlatformLib.h
 +++ b/QcomModulePkg/Include/Library/OemPlatformLib.h
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,146 @@
 +#ifndef __OEM_PLATFORM_LIB_H__
 +#define __OEM_PLATFORM_LIB_H__
 +
@@ -1336,6 +1340,11 @@
 +OemPlatformPatchFirstStageInit (
 +  IN OUT UINT8  *InitBuf,
 +  IN     UINTN   InitSize
++  );
++
++UINT32
++OemPlatformGetFastbootHotkey (
++  VOID
 +  );
 +
 +#endif /* __OEM_PLATFORM_LIB_H__ */
@@ -6853,12 +6862,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     105U
-+#define PABL_FB_VERSION_CODE_STR "105"
++#define PABL_FB_VERSION_CODE     108U
++#define PABL_FB_VERSION_CODE_STR "108"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "4c2e1d5"
++#define PABL_FB_GIT_SHA1         "8120291"
 +#define PABL_FB_BUILD_DATE       "2026-12-17"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#105, 4c2e1d5, 2026-12-17)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#108, 8120291, 2026-12-17)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -18067,7 +18076,7 @@
    }
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.c
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.c
-@@ -0,0 +1,1417 @@
+@@ -0,0 +1,1426 @@
 +#include <Library/BaseLib.h>
 +#include <Library/BaseMemoryLib.h>
 +#include <Library/DebugLib.h>
@@ -18077,6 +18086,7 @@
 +#include <Library/PrintLib.h>
 +#include <Library/UefiBootServicesTableLib.h>
 +#include <Protocol/EFIChipInfo.h>
++#include <Protocol/SimpleTextIn.h>
 +
 +#define LENOVO_OEMOWNINFO_PARTITION_LABEL          L"oemowninfo"
 +#define LENOVO_OEMOWNINFO_GSN_OFFSET               0x0000
@@ -19485,6 +19495,14 @@
 +  (VOID)InitSize;
 +  return 0;
 +}
++
++UINT32
++OemPlatformGetFastbootHotkey (
++  VOID
++  )
++{
++  return SCAN_DOWN;
++}
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.inf
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.inf
 @@ -0,0 +1,32 @@
@@ -19522,10 +19540,11 @@
 +  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.c
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.c
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,150 @@
 +#include <Library/BaseLib.h>
 +#include <Library/OemPlatformLib.h>
 +#include <Library/PrintLib.h>
++#include <Protocol/SimpleTextIn.h>
 +
 +EFI_STATUS
 +OemPlatformGetSerialNum (
@@ -19664,6 +19683,14 @@
 +  (VOID)InitSize;
 +  return 0;
 +}
++
++UINT32
++OemPlatformGetFastbootHotkey (
++  VOID
++  )
++{
++  return SCAN_DOWN;
++}
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.inf
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.inf
 @@ -0,0 +1,18 @@
@@ -19687,12 +19714,13 @@
 +  PrintLib
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.c
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.c
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,238 @@
 +#include <Library/BaseLib.h>
 +#include <Library/BaseMemoryLib.h>
 +#include <Library/DebugLib.h>
 +#include <Library/OemPlatformLib.h>
 +#include <Library/PrintLib.h>
++#include <Protocol/SimpleTextIn.h>
 +
 +STATIC BOOLEAN
 +ContainsAsciiMarker (
@@ -19913,6 +19941,17 @@
 +  }
 +
 +  return Hits;
++}
++
++UINT32
++OemPlatformGetFastbootHotkey (
++  VOID
++  )
++{
++  DEBUG ((EFI_D_WARN,
++          "OemXiaomi: PABL fastboot hotkey = VolUp+VolDown (SCAN_ESC=0x%x)\n",
++          SCAN_ESC));
++  return SCAN_ESC;
 +}
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.inf
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.inf

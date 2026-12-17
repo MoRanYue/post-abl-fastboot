@@ -127,6 +127,7 @@
 	StackCanary
 	FastbootLib
 	UbsanLib
+	OemPlatformLib
 
 [Guids]
 	gEfiFileInfoGuid

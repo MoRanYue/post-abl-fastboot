@@ -3,6 +3,7 @@
 #include <Library/DebugLib.h>
 #include <Library/OemPlatformLib.h>
 #include <Library/PrintLib.h>
+#include <Protocol/SimpleTextIn.h>
 
 STATIC BOOLEAN
 ContainsAsciiMarker (
@@ -223,4 +224,15 @@ OemPlatformPatchFirstStageInit (
   }
 
   return Hits;
+}
+
+UINT32
+OemPlatformGetFastbootHotkey (
+  VOID
+  )
+{
+  DEBUG ((EFI_D_WARN,
+          "OemXiaomi: PABL fastboot hotkey = VolUp+VolDown (SCAN_ESC=0x%x)\n",
+          SCAN_ESC));
+  return SCAN_ESC;
 }

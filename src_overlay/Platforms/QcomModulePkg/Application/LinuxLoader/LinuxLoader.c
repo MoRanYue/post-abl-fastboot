@@ -87,6 +87,7 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <Library/DevicePathLib.h>
 #include <Library/FastbootMenu.h>
+#include <Library/OemPlatformLib.h>
 #include <Library/TrailingBoot.h>
 #include <Library/UefiLib.h>
 
@@ -420,6 +421,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   EFI_STATUS Status;
   UINT32 BootReason = FASTBOOT_MODE;
   UINT32 KeyPressed = SCAN_NULL;
+  UINT32 FastbootHotkey = SCAN_DOWN;
   UINT8 OneShotAction = POST_ABL_ONESHOT_NONE;
   /* SilentMode Boot */
   CHAR8 SilentBootMode = NON_SILENT_MODE;
@@ -471,13 +473,15 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     }
   }
 
+  FastbootHotkey = OemPlatformGetFastbootHotkey ();
+
   if (OneShotAction == POST_ABL_ONESHOT_FASTBOOT_MENU) {
     DEBUG ((EFI_D_WARN,
             "LinuxLoader: Post-ABL Fastboot one-shot flag detected\n"));
     BootIntoFastboot = TRUE;
   } else if (GetPrimaryBootTarget () != POST_ABL_PRIMARY_BOOT_FASTBOOT) {
     Status = GetKeyPress (&KeyPressed);
-    if (Status == EFI_SUCCESS && KeyPressed == SCAN_DOWN) {
+    if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
       BootIntoFastboot = TRUE;
     } else {
       BootIntoFastboot = FALSE;
@@ -503,7 +507,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
       if (KeyPressed == SCAN_NULL) {
         GetKeyPress (&KeyPressed);
       }
-      if (KeyPressed != SCAN_DOWN) {
+      if (KeyPressed != FastbootHotkey) {
         BootIntoFastboot = FALSE;
       }
     }
@@ -576,13 +580,13 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     if (KeyPressed == SCAN_NULL) {
       GetKeyPress (&KeyPressed);
     }
-    if (KeyPressed != SCAN_DOWN) {
+    if (KeyPressed != FastbootHotkey) {
       BootIntoFastboot = FALSE;
     }
   }
 
-  DEBUG ((EFI_D_WARN, "KeyPress:%u, BootReason:%u, SilentBoot:%u\n",
-          KeyPressed, BootReason, SilentBootMode));
+  DEBUG ((EFI_D_WARN, "KeyPress:%u, FastbootHotkey:%u, BootReason:%u, SilentBoot:%u\n",
+          KeyPressed, FastbootHotkey, BootReason, SilentBootMode));
   DEBUG ((EFI_D_WARN, "Fastboot=%d, Recovery:%d\n",
           BootIntoFastboot, BootIntoRecovery));
 

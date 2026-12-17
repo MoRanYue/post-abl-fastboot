@@ -7,6 +7,7 @@
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Protocol/EFIChipInfo.h>
+#include <Protocol/SimpleTextIn.h>
 
 #define LENOVO_OEMOWNINFO_PARTITION_LABEL          L"oemowninfo"
 #define LENOVO_OEMOWNINFO_GSN_OFFSET               0x0000
@@ -1414,4 +1415,12 @@ OemPlatformPatchFirstStageInit (
   (VOID)InitBuf;
   (VOID)InitSize;
   return 0;
+}
+
+UINT32
+OemPlatformGetFastbootHotkey (
+  VOID
+  )
+{
+  return SCAN_DOWN;
 }
