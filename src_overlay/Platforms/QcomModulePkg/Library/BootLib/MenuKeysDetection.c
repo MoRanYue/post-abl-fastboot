@@ -1061,42 +1061,77 @@ StartRpmbToggleRegionFlow (VOID)
 }
 
 STATIC VOID
-StartRpmbUnlockFlow (IN UINT32 UnlockType)
+StartRpmbLockUnlockFlow (IN UINT32 UnlockType, IN BOOLEAN UnlockState)
 {
   EFI_STATUS Status;
-  BOOLEAN    AlreadyUnlocked;
+  BOOLEAN    CurrentUnlocked;
   UINT32     AllowUnlock = 0U;
 
   if (GetDeviceInfoSource () != DEVICE_INFO_SOURCE_RPMB) {
     DEBUG ((EFI_D_ERROR,
-            "[Fastboot] Unlock unavailable: RPMB DeviceInfo source is %a\n",
+            "[Fastboot] %a unavailable: RPMB DeviceInfo source is %a\n",
+            UnlockState ? "Unlock" : "Lock",
             GetDeviceInfoSourceString ()));
     return;
   }
 
-  AlreadyUnlocked = (UnlockType == UNLOCK_CRITICAL) ? IsUnlockCritical ()
-                                                    : IsUnlocked ();
-  if (AlreadyUnlocked) {
+  CurrentUnlocked = (UnlockType == UNLOCK_CRITICAL) ? IsUnlockCritical ()
+                                                      : IsUnlocked ();
+  if (CurrentUnlocked == UnlockState) {
     DEBUG ((EFI_D_WARN,
-            "[Fastboot] Device %a is already unlocked\n",
-            (UnlockType == UNLOCK_CRITICAL) ? "critical" : "bootloader"));
+            "[Fastboot] Device %a is already %a\n",
+            (UnlockType == UNLOCK_CRITICAL) ? "critical" : "bootloader",
+            UnlockState ? "unlocked" : "locked"));
     return;
   }
 
-  Status = ReadAllowUnlockFlag (&AllowUnlock);
-  if (EFI_ERROR (Status) || (AllowUnlock == 0U)) {
-    DEBUG ((EFI_D_WARN,
-            "[Fastboot] Flashing Unlock is not allowed (FRP=%u, status=%r)\n",
-            AllowUnlock, Status));
-    return;
+  if (UnlockState) {
+    Status = ReadAllowUnlockFlag (&AllowUnlock);
+    if (EFI_ERROR (Status) || (AllowUnlock == 0U)) {
+      DEBUG ((EFI_D_WARN,
+              "[Fastboot] Flashing Unlock is not allowed (FRP=%u, status=%r)\n",
+              AllowUnlock, Status));
+      return;
+    }
   }
 
-  Status = DisplayUnlockMenu ((INTN)UnlockType, TRUE);
+  Status = DisplayUnlockMenu ((INTN)UnlockType, UnlockState);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
-            "[Fastboot] Unable to show unlock menu (type=%u): %r\n",
-            UnlockType, Status));
+            "[Fastboot] Unable to show %a menu (type=%u): %r\n",
+            UnlockState ? "unlock" : "lock", UnlockType, Status));
   }
+}
+
+STATIC VOID
+ToggleRpmbOemUnlockSwitch (IN OPTION_MENU_INFO *MsgInfo)
+{
+  EFI_STATUS Status;
+  UINT32     CurAllow = 0U;
+  BOOLEAN    NewAllow;
+
+  Status = ReadAllowUnlockFlag (&CurAllow);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "[Fastboot] Failed to read FRP OEM Unlock Switch: %r\n",
+            Status));
+    return;
+  }
+
+  NewAllow = (CurAllow == 0U);
+  Status = WriteAllowUnlockFlag (NewAllow);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "[Fastboot] Failed to write FRP OEM Unlock Switch: %r\n",
+            Status));
+    return;
+  }
+
+  RefreshFastbootRpmbSubmenu (MsgInfo);
+  DEBUG ((EFI_D_WARN,
+          "[Fastboot] FRP OEM Unlock Switch: 0x%02x (%a)\n",
+          NewAllow ? 0x01U : 0x00U,
+          NewAllow ? "Allow" : "Dismiss"));
 }
 
 STATIC VOID
@@ -1126,11 +1161,20 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
   case RPMB_TOGGLE_REGION:
     StartRpmbToggleRegionFlow ();
     return;
+  case RPMB_TOGGLE_OEM_UNLOCK:
+    ToggleRpmbOemUnlockSwitch (MsgInfo);
+    return;
   case RPMB_UNLOCK_BOOTLOADER:
-    StartRpmbUnlockFlow (UNLOCK);
+    StartRpmbLockUnlockFlow (UNLOCK, TRUE);
+    return;
+  case RPMB_LOCK_BOOTLOADER:
+    StartRpmbLockUnlockFlow (UNLOCK, FALSE);
     return;
   case RPMB_UNLOCK_CRITICAL:
-    StartRpmbUnlockFlow (UNLOCK_CRITICAL);
+    StartRpmbLockUnlockFlow (UNLOCK_CRITICAL, TRUE);
+    return;
+  case RPMB_LOCK_CRITICAL:
+    StartRpmbLockUnlockFlow (UNLOCK_CRITICAL, FALSE);
     return;
   case RPMB_CONFIRM_RESET_ROLLBACK:
     Status = ClearAllRollbackIndices ();
@@ -1207,7 +1251,12 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
         MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
         MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL) {
       ResumeFastbootMenu ();
-      DEBUG ((EFI_D_WARN, "[Fastboot] Unlock operation cancelled\n"));
+      DEBUG ((EFI_D_WARN,
+              "[Fastboot] %a operation cancelled\n",
+              (MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
+               MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL)
+                  ? "Lock"
+                  : "Unlock"));
     } else if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP) {
       RequestBootToEsp ();
       ExitMenuKeysDetection ();

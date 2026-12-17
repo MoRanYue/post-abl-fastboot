@@ -107,6 +107,8 @@ EnterFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo,
                       IN FASTBOOT_MENU_PAGE_ID PageId);
 EFI_STATUS
 ExitFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo);
+EFI_STATUS
+RefreshFastbootRpmbSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo);
 BOOLEAN IsBootToEspRequested (VOID);
 VOID RequestBootToEsp (VOID);
 VOID ClearBootToEspRequest (VOID);

@@ -14,7 +14,8 @@ BDS 阶段移除了多余的启动项，直接引导 `LinuxLoader.efi`，进入�
 
 - `RPMB > Reset Rollback`：进入前校验当前 `DeviceInfo` 数据源为 `rpmb`；随后复用与 Bootloader 解锁一致的两步确认全屏界面（`DISPLAY_MENU_RPMB_RESET_ROLLBACK`），需先按音量键选择确认再按电源键执行 `ClearAllRollbackIndices()` 清零 `rollback_index[0..31]`，完成后自动返回 Fastboot 菜单而不触发重启（取消亦直接返回当前子菜单）。
 - `RPMB > Toggle Region`：仅在 `OemPlatformSupportsRpmbRegionToggle()` 返回 `TRUE` 的设备（当前为启用了 `PcdOemLenovoHasRpmbRegion` 的联想设备）显示；进入前校验 `devinfo-source == rpmb` 且当前 RPMB 区域锁为有效 `PRC` 或 `ROW`，并在复用解锁样式的确认画面（`DISPLAY_MENU_RPMB_TOGGLE_REGION`）中明确展示 `<当前区域> -> <目标区域>`，确认后通过 `OemPlatformToggleRpmbRegion()` 切换写入 RPMB、同步刷新 `getvar rpmb-region` 缓存并返回 Fastboot 菜单刷新 `RPMB/oemowninfo Region -` 状态行，不自动重启。
-- `RPMB > Unlock BL` 与 `RPMB > Unlock Critical`：进入前校验 `devinfo-source == rpmb`、设备尚未处于对应解锁态且 `frp` 分区末字节允许解锁位为 `1`，校验通过后复用 `DisplayUnlockMenu()` 进入标准 AOSP 解锁确认画面；选择取消返回 Fastboot 菜单，确认解锁仍沿用标准 AOSP 逻辑写入状态并重启进入 Recovery 执行数据擦除。
+- `RPMB > OEM Unlock: Off` / `RPMB > OEM Unlock: On`：读取 `frp` 分区最后一个块末字节的 LSB 并就地切换 `0x00`（Dismiss，黄色）与 `0x01`（Allow，绿色），无需重启即可立即刷新当前菜单标签，并与 USB 侧 `fastboot flashing get_unlock_ability`、`fastboot flashing unlock` 及 `fastboot flashing unlock_critical` 实时同步。
+- `RPMB > Unlock BL` / `RPMB > Lock BL` 与 `RPMB > Unlock Critical` / `RPMB > Lock Critical`：进入子菜单时按 `IsUnlocked()` 与 `IsUnlockCritical()` 动态注册为解锁或回锁条目。解锁前校验 `devinfo-source == rpmb` 且 `frp` 分区末字节允许解锁位为 `1`，回锁无需 `frp == 1` 即可进入确认画面；两者均复用 `DisplayUnlockMenu()` 进入标准 AOSP 确认画面，选择取消返回 Fastboot 菜单，确认则按标准 AOSP 逻辑写入状态并重启进入 Recovery 执行数据擦除。**在当前槽位使用尾随内核布局或非原厂完整签名 `boot` 镜像期间切勿执行回锁，否则设备将因校验失败无法启动且可能失去 Fastboot 恢复能力。**
 - `RPMB > Back`：返回主菜单并恢复 `RPMB Operations >` 光标位置。
 - 画面保护与防连击：进入任意两步确认界面期间，通过 `SuspendFastbootMenuDisplay()` 暂停后台电池 / 区域 / 尾随启动 / `super` 行刷新以免覆写确认界面，并在菜单切换后启用按键松开去抖以避免长按误触发下一级选项。
 

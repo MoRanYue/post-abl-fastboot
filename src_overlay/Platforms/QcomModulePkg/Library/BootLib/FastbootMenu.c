@@ -147,8 +147,12 @@ STATIC BOOLEAN mLateNightRefreshInitialized;
 
 #define FB_MENU_LABEL_RPMB_RESET_ROLLBACK "RPMB > Reset Rollback"
 #define FB_MENU_LABEL_RPMB_TOGGLE_REGION  "RPMB > Toggle Region"
+#define FB_MENU_LABEL_RPMB_OEM_UNLOCK_OFF "RPMB > OEM Unlock: Off"
+#define FB_MENU_LABEL_RPMB_OEM_UNLOCK_ON  "RPMB > OEM Unlock: On"
 #define FB_MENU_LABEL_RPMB_UNLOCK_BL      "RPMB > Unlock BL"
+#define FB_MENU_LABEL_RPMB_LOCK_BL        "RPMB > Lock BL"
 #define FB_MENU_LABEL_RPMB_UNLOCK_CRIT    "RPMB > Unlock Critical"
+#define FB_MENU_LABEL_RPMB_LOCK_CRIT      "RPMB > Lock Critical"
 #define FB_MENU_LABEL_RPMB_BACK           "RPMB > Back"
 
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_START) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
@@ -181,10 +185,18 @@ STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_RESET_ROLLBACK) - 1U) <= FASTBOOT_MEN
                "RPMB submenu Reset Rollback exceeds single line width");
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_TOGGLE_REGION) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
                "RPMB submenu Toggle Region exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_OEM_UNLOCK_OFF) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "RPMB submenu OEM Unlock Off exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_OEM_UNLOCK_ON) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "RPMB submenu OEM Unlock On exceeds single line width");
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_BL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
                "RPMB submenu Unlock BL exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_LOCK_BL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "RPMB submenu Lock BL exceeds single line width");
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_CRIT) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
                "RPMB submenu Unlock Critical exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_LOCK_CRIT) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "RPMB submenu Lock Critical exceeds single line width");
 STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_BACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
                "RPMB submenu Back exceeds single line width");
 
@@ -285,45 +297,88 @@ STATIC MENU_MSG_INFO mFastbootRebootOptions[] = {
      FASTBOOT_SUBMENU_BACK},
 };
 
-STATIC CONST MENU_MSG_INFO mFastbootRpmbTemplateOptions[] = {
-    {{FB_MENU_LABEL_RPMB_RESET_ROLLBACK},
-     BIG_FACTOR,
-     BGR_RED,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     RPMB_RESET_ROLLBACK},
-    {{FB_MENU_LABEL_RPMB_TOGGLE_REGION},
-     BIG_FACTOR,
-     BGR_RED,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     RPMB_TOGGLE_REGION},
-    {{FB_MENU_LABEL_RPMB_UNLOCK_BL},
-     BIG_FACTOR,
-     BGR_RED,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     RPMB_UNLOCK_BOOTLOADER},
-    {{FB_MENU_LABEL_RPMB_UNLOCK_CRIT},
-     BIG_FACTOR,
-     BGR_RED,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     RPMB_UNLOCK_CRITICAL},
-    {{FB_MENU_LABEL_RPMB_BACK},
-     BIG_FACTOR,
-     BGR_YELLOW,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     FASTBOOT_SUBMENU_BACK},
-};
+STATIC CONST MENU_MSG_INFO mFastbootRpmbItemResetRollback = {
+    {FB_MENU_LABEL_RPMB_RESET_ROLLBACK},
+    BIG_FACTOR,
+    BGR_RED,
+    BGR_BLACK,
+    OPTION_ITEM,
+    0,
+    RPMB_RESET_ROLLBACK};
 
-STATIC MENU_MSG_INFO mFastbootRpmbOptions[ARRAY_SIZE (mFastbootRpmbTemplateOptions)];
+STATIC CONST MENU_MSG_INFO mFastbootRpmbItemToggleRegion = {
+    {FB_MENU_LABEL_RPMB_TOGGLE_REGION},
+    BIG_FACTOR,
+    BGR_RED,
+    BGR_BLACK,
+    OPTION_ITEM,
+    0,
+    RPMB_TOGGLE_REGION};
+
+STATIC CONST MENU_MSG_INFO mFastbootRpmbItemOemUnlockOff = {
+    {FB_MENU_LABEL_RPMB_OEM_UNLOCK_OFF},
+    BIG_FACTOR,
+    BGR_YELLOW,
+    BGR_BLACK,
+    OPTION_ITEM,
+    0,
+    RPMB_TOGGLE_OEM_UNLOCK};
+
+STATIC CONST MENU_MSG_INFO mFastbootRpmbItemOemUnlockOn = {
+    {FB_MENU_LABEL_RPMB_OEM_UNLOCK_ON},
+    BIG_FACTOR,
+    BGR_GREEN,
+    BGR_BLACK,
+    OPTION_ITEM,
+    0,
+    RPMB_TOGGLE_OEM_UNLOCK};
+
+STATIC CONST MENU_MSG_INFO mFastbootRpmbItemUnlockBl = {
+    {FB_MENU_LABEL_RPMB_UNLOCK_BL},
+    BIG_FACTOR,
+    BGR_RED,
+    BGR_BLACK,
+    OPTION_ITEM,
+    0,
+    RPMB_UNLOCK_BOOTLOADER};
+
+STATIC CONST MENU_MSG_INFO mFastbootRpmbItemLockBl = {
+    {FB_MENU_LABEL_RPMB_LOCK_BL},
+    BIG_FACTOR,
+    BGR_RED,
+    BGR_BLACK,
+    OPTION_ITEM,
+    0,
+    RPMB_LOCK_BOOTLOADER};
+
+STATIC CONST MENU_MSG_INFO mFastbootRpmbItemUnlockCrit = {
+    {FB_MENU_LABEL_RPMB_UNLOCK_CRIT},
+    BIG_FACTOR,
+    BGR_RED,
+    BGR_BLACK,
+    OPTION_ITEM,
+    0,
+    RPMB_UNLOCK_CRITICAL};
+
+STATIC CONST MENU_MSG_INFO mFastbootRpmbItemLockCrit = {
+    {FB_MENU_LABEL_RPMB_LOCK_CRIT},
+    BIG_FACTOR,
+    BGR_RED,
+    BGR_BLACK,
+    OPTION_ITEM,
+    0,
+    RPMB_LOCK_CRITICAL};
+
+STATIC CONST MENU_MSG_INFO mFastbootRpmbItemBack = {
+    {FB_MENU_LABEL_RPMB_BACK},
+    BIG_FACTOR,
+    BGR_YELLOW,
+    BGR_BLACK,
+    OPTION_ITEM,
+    0,
+    FASTBOOT_SUBMENU_BACK};
+
+STATIC MENU_MSG_INFO mFastbootRpmbOptions[6];
 
 typedef struct {
   FASTBOOT_MENU_PAGE_ID PageId;
@@ -872,23 +927,46 @@ Exit:
 }
 
 STATIC VOID
+AppendFastbootRpmbOption (IN OUT UINT32 *Count,
+                          IN CONST MENU_MSG_INFO *Item)
+{
+  if ((*Count < ARRAY_SIZE (mFastbootRpmbOptions)) && (Item != NULL)) {
+    CopyMem (&mFastbootRpmbOptions[*Count], Item, sizeof (MENU_MSG_INFO));
+    (*Count)++;
+  }
+}
+
+STATIC VOID
 InitFastbootRpmbPage (VOID)
 {
-  UINT32  i;
-  UINT32  Count = 0U;
-  BOOLEAN SupportsRegionToggle = OemPlatformSupportsRpmbRegionToggle ();
+  UINT32 Count = 0U;
+  UINT32 AllowUnlock = 0U;
 
   ZeroMem (mFastbootRpmbOptions, sizeof (mFastbootRpmbOptions));
-  for (i = 0; i < ARRAY_SIZE (mFastbootRpmbTemplateOptions); i++) {
-    if ((mFastbootRpmbTemplateOptions[i].Action == RPMB_TOGGLE_REGION) &&
-        !SupportsRegionToggle) {
-      continue;
-    }
-    CopyMem (&mFastbootRpmbOptions[Count],
-             &mFastbootRpmbTemplateOptions[i],
-             sizeof (MENU_MSG_INFO));
-    Count++;
+
+  AppendFastbootRpmbOption (&Count, &mFastbootRpmbItemResetRollback);
+  if (OemPlatformSupportsRpmbRegionToggle ()) {
+    AppendFastbootRpmbOption (&Count, &mFastbootRpmbItemToggleRegion);
   }
+
+  if (EFI_ERROR (ReadAllowUnlockFlag (&AllowUnlock))) {
+    AllowUnlock = 0U;
+  }
+  AppendFastbootRpmbOption (
+      &Count,
+      (AllowUnlock != 0U) ? &mFastbootRpmbItemOemUnlockOn
+                          : &mFastbootRpmbItemOemUnlockOff);
+
+  AppendFastbootRpmbOption (
+      &Count,
+      IsUnlocked () ? &mFastbootRpmbItemLockBl
+                    : &mFastbootRpmbItemUnlockBl);
+  AppendFastbootRpmbOption (
+      &Count,
+      IsUnlockCritical () ? &mFastbootRpmbItemLockCrit
+                          : &mFastbootRpmbItemUnlockCrit);
+  AppendFastbootRpmbOption (&Count, &mFastbootRpmbItemBack);
+
   mFastbootMenuPages[FASTBOOT_MENU_PAGE_RPMB].OptionCount = Count;
 }
 
@@ -939,7 +1017,24 @@ EnterFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo,
 
   mFastbootMenuPages[mActiveFastbootPage].SavedIndex =
       OptionMenuInfo->Info.OptionIndex;
+  if (PageId == FASTBOOT_MENU_PAGE_RPMB) {
+    InitFastbootRpmbPage ();
+  }
   return ApplyFastbootMenuPage (OptionMenuInfo, PageId, 0U, NULL);
+}
+
+EFI_STATUS
+RefreshFastbootRpmbSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo)
+{
+  InitFastbootRpmbPage ();
+  if ((OptionMenuInfo != NULL) &&
+      (mActiveFastbootPage == FASTBOOT_MENU_PAGE_RPMB)) {
+    return ApplyFastbootMenuPage (OptionMenuInfo,
+                                  FASTBOOT_MENU_PAGE_RPMB,
+                                  OptionMenuInfo->Info.OptionIndex,
+                                  NULL);
+  }
+  return EFI_SUCCESS;
 }
 
 EFI_STATUS

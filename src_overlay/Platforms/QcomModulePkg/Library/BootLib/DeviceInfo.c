@@ -916,8 +916,8 @@ SetFDRFlag (VOID)
   return Status;
 }
 
-EFI_STATUS
-ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock)
+STATIC EFI_STATUS
+LocateFrpPartitionBlkIo (OUT EFI_BLOCK_IO_PROTOCOL **OutBlkIo)
 {
   EFI_STATUS            Status;
   EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
@@ -926,13 +926,11 @@ ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock)
   UINT32                MaxHandles = ARRAY_SIZE (HandleInfoList);
   UINT32                BlkIOAttrib = 0;
   CHAR16                FrpLabel[] = L"frp";
-  UINT32                BlockSize;
-  UINT8                 *Buffer = NULL;
 
-  if (IsAllowUnlock == NULL) {
+  if (OutBlkIo == NULL) {
     return EFI_INVALID_PARAMETER;
   }
-  *IsAllowUnlock = 0U;
+  *OutBlkIo = NULL;
 
   BlkIOAttrib = BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
                 BLK_IO_SEL_PARTITIONED_GPT |
@@ -955,6 +953,28 @@ ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock)
     return EFI_DEVICE_ERROR;
   }
 
+  *OutBlkIo = BlkIo;
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock)
+{
+  EFI_STATUS            Status;
+  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+  UINT32                BlockSize;
+  UINT8                 *Buffer = NULL;
+
+  if (IsAllowUnlock == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+  *IsAllowUnlock = 0U;
+
+  Status = LocateFrpPartitionBlkIo (&BlkIo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
   BlockSize = BlkIo->Media->BlockSize;
   Buffer = AllocateZeroPool (BlockSize);
   if (Buffer == NULL) {
@@ -966,6 +986,53 @@ ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock)
                               BlockSize, Buffer);
   if (!EFI_ERROR (Status)) {
     *IsAllowUnlock = Buffer[BlockSize - 1U] & 0x01U;
+  }
+
+  FreePool (Buffer);
+  return Status;
+}
+
+EFI_STATUS
+WriteAllowUnlockFlag (IN BOOLEAN AllowUnlock)
+{
+  EFI_STATUS            Status;
+  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+  UINT32                BlockSize;
+  UINT8                 *Buffer = NULL;
+  UINT8                 TargetByte;
+
+  Status = LocateFrpPartitionBlkIo (&BlkIo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  if (BlkIo->Media->ReadOnly) {
+    return EFI_WRITE_PROTECTED;
+  }
+
+  BlockSize = BlkIo->Media->BlockSize;
+  Buffer = AllocateZeroPool (BlockSize);
+  if (Buffer == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId,
+                              BlkIo->Media->LastBlock,
+                              BlockSize, Buffer);
+  if (EFI_ERROR (Status)) {
+    FreePool (Buffer);
+    return Status;
+  }
+
+  TargetByte = AllowUnlock ? 0x01U : 0x00U;
+  if (Buffer[BlockSize - 1U] != TargetByte) {
+    Buffer[BlockSize - 1U] = TargetByte;
+    Status = BlkIo->WriteBlocks (BlkIo, BlkIo->Media->MediaId,
+                                 BlkIo->Media->LastBlock,
+                                 BlockSize, Buffer);
+    if (!EFI_ERROR (Status) && (BlkIo->FlushBlocks != NULL)) {
+      Status = BlkIo->FlushBlocks (BlkIo);
+    }
   }
 
   FreePool (Buffer);

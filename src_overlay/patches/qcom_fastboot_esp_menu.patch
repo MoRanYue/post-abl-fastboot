@@ -986,7 +986,7 @@
  struct verified_boot_verity_mode {
    BOOLEAN verity_mode_enforcing;
    CHAR8 *name;
-@@ -143,6 +159,12 @@
+@@ -143,6 +159,13 @@
  EFI_STATUS EnableEnforcingMode (BOOLEAN IsEnabled);
  EFI_STATUS SetDeviceUnlockValue (UINT32 Type, BOOLEAN State);
  EFI_STATUS DeviceInfoInit (VOID);
@@ -996,6 +996,7 @@
 +EFI_STATUS WriteDeviceInfoOemPayload (IN CONST VOID *InBuf, IN UINT32 BufLen);
 +EFI_STATUS ClearAllRollbackIndices (VOID);
 +EFI_STATUS ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock);
++EFI_STATUS WriteAllowUnlockFlag (IN BOOLEAN AllowUnlock);
  EFI_STATUS ReadRollbackIndex (UINT32 Loc, UINT64 *RollbackIndex);
  EFI_STATUS WriteRollbackIndex (UINT32 Loc, UINT64 RollbackIndex);
  EFI_STATUS StoreUserKey (CHAR8 *UserKey, UINT32 UserKeySize);
@@ -1020,7 +1021,7 @@
  } COLOR_TYPE;
  
  typedef enum {
-@@ -150,7 +153,27 @@
+@@ -150,7 +153,30 @@
    FFBM,
    QMMI,
    ALTERNATESLOT,
@@ -1040,15 +1041,18 @@
 +  FASTBOOT_SUBMENU_BACK,
 +  RPMB_RESET_ROLLBACK,
 +  RPMB_TOGGLE_REGION,
++  RPMB_TOGGLE_OEM_UNLOCK,
 +  RPMB_UNLOCK_BOOTLOADER,
++  RPMB_LOCK_BOOTLOADER,
 +  RPMB_UNLOCK_CRITICAL,
++  RPMB_LOCK_CRITICAL,
 +  RPMB_CONFIRM_RESET_ROLLBACK,
 +  RPMB_CONFIRM_TOGGLE_REGION,
 +  RPMB_CONFIRM_CANCEL,
    OPTION_ACTION_MAX,
  } OPTION_ITEM_ACTION;
  
-@@ -186,6 +209,12 @@
+@@ -186,6 +212,12 @@
    UINT32 LastMenuType;
  } OPTION_MENU_INFO;
  
@@ -1061,7 +1065,7 @@
  VOID
  SetMenuMsgInfo (MENU_MSG_INFO *MenuMsgInfo,
                  CHAR8 *Msg,
-@@ -198,6 +227,30 @@
+@@ -198,6 +230,30 @@
  EFI_STATUS
  DrawMenu (MENU_MSG_INFO *TargetMenu, UINT32 *Height);
  EFI_STATUS
@@ -1094,7 +1098,7 @@
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,114 @@
+@@ -29,7 +29,116 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -1176,6 +1180,8 @@
 +                      IN FASTBOOT_MENU_PAGE_ID PageId);
 +EFI_STATUS
 +ExitFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo);
++EFI_STATUS
++RefreshFastbootRpmbSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo);
 +BOOLEAN IsBootToEspRequested (VOID);
 +VOID RequestBootToEsp (VOID);
 +VOID ClearBootToEspRequest (VOID);
@@ -5334,13 +5340,13 @@
    }
  
    return Status;
-@@ -709,3 +915,59 @@
+@@ -709,3 +915,126 @@
  
    return Status;
  }
 +
-+EFI_STATUS
-+ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock)
++STATIC EFI_STATUS
++LocateFrpPartitionBlkIo (OUT EFI_BLOCK_IO_PROTOCOL **OutBlkIo)
 +{
 +  EFI_STATUS            Status;
 +  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
@@ -5349,13 +5355,11 @@
 +  UINT32                MaxHandles = ARRAY_SIZE (HandleInfoList);
 +  UINT32                BlkIOAttrib = 0;
 +  CHAR16                FrpLabel[] = L"frp";
-+  UINT32                BlockSize;
-+  UINT8                 *Buffer = NULL;
 +
-+  if (IsAllowUnlock == NULL) {
++  if (OutBlkIo == NULL) {
 +    return EFI_INVALID_PARAMETER;
 +  }
-+  *IsAllowUnlock = 0U;
++  *OutBlkIo = NULL;
 +
 +  BlkIOAttrib = BLK_IO_SEL_MEDIA_TYPE_NON_REMOVABLE |
 +                BLK_IO_SEL_PARTITIONED_GPT |
@@ -5378,6 +5382,28 @@
 +    return EFI_DEVICE_ERROR;
 +  }
 +
++  *OutBlkIo = BlkIo;
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
++ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock)
++{
++  EFI_STATUS            Status;
++  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
++  UINT32                BlockSize;
++  UINT8                 *Buffer = NULL;
++
++  if (IsAllowUnlock == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++  *IsAllowUnlock = 0U;
++
++  Status = LocateFrpPartitionBlkIo (&BlkIo);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
 +  BlockSize = BlkIo->Media->BlockSize;
 +  Buffer = AllocateZeroPool (BlockSize);
 +  if (Buffer == NULL) {
@@ -5389,6 +5415,53 @@
 +                              BlockSize, Buffer);
 +  if (!EFI_ERROR (Status)) {
 +    *IsAllowUnlock = Buffer[BlockSize - 1U] & 0x01U;
++  }
++
++  FreePool (Buffer);
++  return Status;
++}
++
++EFI_STATUS
++WriteAllowUnlockFlag (IN BOOLEAN AllowUnlock)
++{
++  EFI_STATUS            Status;
++  EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
++  UINT32                BlockSize;
++  UINT8                 *Buffer = NULL;
++  UINT8                 TargetByte;
++
++  Status = LocateFrpPartitionBlkIo (&BlkIo);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  if (BlkIo->Media->ReadOnly) {
++    return EFI_WRITE_PROTECTED;
++  }
++
++  BlockSize = BlkIo->Media->BlockSize;
++  Buffer = AllocateZeroPool (BlockSize);
++  if (Buffer == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = BlkIo->ReadBlocks (BlkIo, BlkIo->Media->MediaId,
++                              BlkIo->Media->LastBlock,
++                              BlockSize, Buffer);
++  if (EFI_ERROR (Status)) {
++    FreePool (Buffer);
++    return Status;
++  }
++
++  TargetByte = AllowUnlock ? 0x01U : 0x00U;
++  if (Buffer[BlockSize - 1U] != TargetByte) {
++    Buffer[BlockSize - 1U] = TargetByte;
++    Status = BlkIo->WriteBlocks (BlkIo, BlkIo->Media->MediaId,
++                                 BlkIo->Media->LastBlock,
++                                 BlockSize, Buffer);
++    if (!EFI_ERROR (Status) && (BlkIo->FlushBlocks != NULL)) {
++      Status = BlkIo->FlushBlocks (BlkIo);
++    }
 +  }
 +
 +  FreePool (Buffer);
@@ -5838,7 +5911,7 @@
  #include <Library/BaseLib.h>
  #include <Library/BaseMemoryLib.h>
  #include <Library/DebugLib.h>
-@@ -72,201 +76,779 @@
+@@ -72,201 +76,834 @@
  #include <Library/FastbootMenu.h>
  #include <Library/MemoryAllocationLib.h>
  #include <Library/MenuKeysDetection.h>
@@ -5913,8 +5986,12 @@
 +
 +#define FB_MENU_LABEL_RPMB_RESET_ROLLBACK "RPMB > Reset Rollback"
 +#define FB_MENU_LABEL_RPMB_TOGGLE_REGION  "RPMB > Toggle Region"
++#define FB_MENU_LABEL_RPMB_OEM_UNLOCK_OFF "RPMB > OEM Unlock: Off"
++#define FB_MENU_LABEL_RPMB_OEM_UNLOCK_ON  "RPMB > OEM Unlock: On"
 +#define FB_MENU_LABEL_RPMB_UNLOCK_BL      "RPMB > Unlock BL"
++#define FB_MENU_LABEL_RPMB_LOCK_BL        "RPMB > Lock BL"
 +#define FB_MENU_LABEL_RPMB_UNLOCK_CRIT    "RPMB > Unlock Critical"
++#define FB_MENU_LABEL_RPMB_LOCK_CRIT      "RPMB > Lock Critical"
 +#define FB_MENU_LABEL_RPMB_BACK           "RPMB > Back"
 +
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_START) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
@@ -5947,10 +6024,18 @@
 +               "RPMB submenu Reset Rollback exceeds single line width");
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_TOGGLE_REGION) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
 +               "RPMB submenu Toggle Region exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_OEM_UNLOCK_OFF) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "RPMB submenu OEM Unlock Off exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_OEM_UNLOCK_ON) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "RPMB submenu OEM Unlock On exceeds single line width");
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_BL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
 +               "RPMB submenu Unlock BL exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_LOCK_BL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "RPMB submenu Lock BL exceeds single line width");
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_CRIT) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
 +               "RPMB submenu Unlock Critical exceeds single line width");
++STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_LOCK_CRIT) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
++               "RPMB submenu Lock Critical exceeds single line width");
 +STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_BACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
 +               "RPMB submenu Back exceeds single line width");
  
@@ -6005,13 +6090,11 @@
       FASTBOOT},
 -    {{"Recovery mode"},
 +    {{FB_MENU_LABEL_REBOOT_RECOVERY},
-      BIG_FACTOR,
-      BGR_RED,
-      BGR_BLACK,
-      OPTION_ITEM,
-      0,
--     RECOVER},
--    {{"Power off"},
++     BIG_FACTOR,
++     BGR_RED,
++     BGR_BLACK,
++     OPTION_ITEM,
++     0,
 +     REBOOT_RECOVERY},
 +    {{FB_MENU_LABEL_REBOOT_FASTBOOTD},
 +     BIG_FACTOR,
@@ -6035,11 +6118,13 @@
 +     0,
 +     REBOOT_ESP},
 +    {{FB_MENU_LABEL_REBOOT_EDL},
-+     BIG_FACTOR,
-+     BGR_RED,
-+     BGR_BLACK,
-+     OPTION_ITEM,
-+     0,
+      BIG_FACTOR,
+      BGR_RED,
+      BGR_BLACK,
+      OPTION_ITEM,
+      0,
+-     RECOVER},
+-    {{"Power off"},
 +     REBOOT_EDL},
 +    {{FB_MENU_LABEL_REBOOT_POWEROFF},
       BIG_FACTOR,
@@ -6062,58 +6147,90 @@
 +     OPTION_ITEM,
 +     0,
 +     FASTBOOT_SUBMENU_BACK},
- };
- 
--STATIC MENU_MSG_INFO mFastbootCommonWarnMsgInfo[] = {
--    {{"Press volume key to select, "
--      "and press power key to select."},
--     COMMON_FACTOR,
--     BGR_WHITE,
-+STATIC CONST MENU_MSG_INFO mFastbootRpmbTemplateOptions[] = {
-+    {{FB_MENU_LABEL_RPMB_RESET_ROLLBACK},
-+     BIG_FACTOR,
-+     BGR_RED,
-      BGR_BLACK,
--     COMMON,
-+     OPTION_ITEM,
-      0,
--     NOACTION},
-+     RPMB_RESET_ROLLBACK},
-+    {{FB_MENU_LABEL_RPMB_TOGGLE_REGION},
-+     BIG_FACTOR,
-+     BGR_RED,
-+     BGR_BLACK,
-+     OPTION_ITEM,
-+     0,
-+     RPMB_TOGGLE_REGION},
-+    {{FB_MENU_LABEL_RPMB_UNLOCK_BL},
-+     BIG_FACTOR,
-+     BGR_RED,
-+     BGR_BLACK,
-+     OPTION_ITEM,
-+     0,
-+     RPMB_UNLOCK_BOOTLOADER},
-+    {{FB_MENU_LABEL_RPMB_UNLOCK_CRIT},
-+     BIG_FACTOR,
-+     BGR_RED,
-+     BGR_BLACK,
-+     OPTION_ITEM,
-+     0,
-+     RPMB_UNLOCK_CRITICAL},
-+    {{FB_MENU_LABEL_RPMB_BACK},
-+     BIG_FACTOR,
-+     BGR_YELLOW,
-+     BGR_BLACK,
-+     OPTION_ITEM,
-+     0,
-+     FASTBOOT_SUBMENU_BACK},
- };
- 
--STATIC MENU_MSG_INFO mFastbootAlternateWarnMsgInfo[] = {
--     {{"Your device is unbootable. It may not work properly. "
--     "If needed, please press power button to force boot "
--     "from alternate slot."},
-+STATIC MENU_MSG_INFO mFastbootRpmbOptions[ARRAY_SIZE (mFastbootRpmbTemplateOptions)];
++};
++
++STATIC CONST MENU_MSG_INFO mFastbootRpmbItemResetRollback = {
++    {FB_MENU_LABEL_RPMB_RESET_ROLLBACK},
++    BIG_FACTOR,
++    BGR_RED,
++    BGR_BLACK,
++    OPTION_ITEM,
++    0,
++    RPMB_RESET_ROLLBACK};
++
++STATIC CONST MENU_MSG_INFO mFastbootRpmbItemToggleRegion = {
++    {FB_MENU_LABEL_RPMB_TOGGLE_REGION},
++    BIG_FACTOR,
++    BGR_RED,
++    BGR_BLACK,
++    OPTION_ITEM,
++    0,
++    RPMB_TOGGLE_REGION};
++
++STATIC CONST MENU_MSG_INFO mFastbootRpmbItemOemUnlockOff = {
++    {FB_MENU_LABEL_RPMB_OEM_UNLOCK_OFF},
++    BIG_FACTOR,
++    BGR_YELLOW,
++    BGR_BLACK,
++    OPTION_ITEM,
++    0,
++    RPMB_TOGGLE_OEM_UNLOCK};
++
++STATIC CONST MENU_MSG_INFO mFastbootRpmbItemOemUnlockOn = {
++    {FB_MENU_LABEL_RPMB_OEM_UNLOCK_ON},
++    BIG_FACTOR,
++    BGR_GREEN,
++    BGR_BLACK,
++    OPTION_ITEM,
++    0,
++    RPMB_TOGGLE_OEM_UNLOCK};
++
++STATIC CONST MENU_MSG_INFO mFastbootRpmbItemUnlockBl = {
++    {FB_MENU_LABEL_RPMB_UNLOCK_BL},
++    BIG_FACTOR,
++    BGR_RED,
++    BGR_BLACK,
++    OPTION_ITEM,
++    0,
++    RPMB_UNLOCK_BOOTLOADER};
++
++STATIC CONST MENU_MSG_INFO mFastbootRpmbItemLockBl = {
++    {FB_MENU_LABEL_RPMB_LOCK_BL},
++    BIG_FACTOR,
++    BGR_RED,
++    BGR_BLACK,
++    OPTION_ITEM,
++    0,
++    RPMB_LOCK_BOOTLOADER};
++
++STATIC CONST MENU_MSG_INFO mFastbootRpmbItemUnlockCrit = {
++    {FB_MENU_LABEL_RPMB_UNLOCK_CRIT},
++    BIG_FACTOR,
++    BGR_RED,
++    BGR_BLACK,
++    OPTION_ITEM,
++    0,
++    RPMB_UNLOCK_CRITICAL};
++
++STATIC CONST MENU_MSG_INFO mFastbootRpmbItemLockCrit = {
++    {FB_MENU_LABEL_RPMB_LOCK_CRIT},
++    BIG_FACTOR,
++    BGR_RED,
++    BGR_BLACK,
++    OPTION_ITEM,
++    0,
++    RPMB_LOCK_CRITICAL};
++
++STATIC CONST MENU_MSG_INFO mFastbootRpmbItemBack = {
++    {FB_MENU_LABEL_RPMB_BACK},
++    BIG_FACTOR,
++    BGR_YELLOW,
++    BGR_BLACK,
++    OPTION_ITEM,
++    0,
++    FASTBOOT_SUBMENU_BACK};
++
++STATIC MENU_MSG_INFO mFastbootRpmbOptions[6];
 +
 +typedef struct {
 +  FASTBOOT_MENU_PAGE_ID PageId;
@@ -6151,8 +6268,11 @@
 +STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
 +    {"Gemini", 0x4796E3U, 0x9177C7U},
 +    {"DeepSeek", 0x4D6BFEU, 0x4D6BFEU},
-+};
-+
+ };
+ 
+-STATIC MENU_MSG_INFO mFastbootCommonWarnMsgInfo[] = {
+-    {{"Press volume key to select, "
+-      "and press power key to select."},
 +STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
 +    {{""},
       COMMON_FACTOR,
@@ -6163,23 +6283,31 @@
       NOACTION},
 -};
 -
--STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
--    {{"FastBoot Mode"},
+-STATIC MENU_MSG_INFO mFastbootAlternateWarnMsgInfo[] = {
+-     {{"Your device is unbootable. It may not work properly. "
+-     "If needed, please press power button to force boot "
+-     "from alternate slot."},
 +    {{"Device Info"},
       COMMON_FACTOR,
-      BGR_RED,
+-     BGR_WHITE,
++     BGR_RED,
+      BGR_BLACK,
+      COMMON,
+      0,
+      NOACTION},
+-};
+-
+-STATIC MENU_MSG_INFO mFastbootCommonMsgInfo[] = {
+-    {{"FastBoot Mode"},
++    {{"Product Name - "},
+      COMMON_FACTOR,
+-     BGR_RED,
++     BGR_WHITE,
       BGR_BLACK,
       COMMON,
       0,
       NOACTION},
 -    {{"PRODUCT_NAME - "},
-+    {{"Product Name - "},
-+     COMMON_FACTOR,
-+     BGR_WHITE,
-+     BGR_BLACK,
-+     COMMON,
-+     0,
-+     NOACTION},
 +    {{"Variant - "},
       COMMON_FACTOR,
       BGR_WHITE,
@@ -6331,7 +6459,9 @@
 +  if (!EFI_ERROR (Status)) {
 +    AsciiSPrint (Msg, MsgSize, "Battery Voltage - %u mV", BattVoltage);
 +    *FgColor = BGR_WHITE;
-+  }
+   }
+-  for (Count = 0; Count < MessageLen; Count++) {
+-    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
 +}
 +
 +STATIC BOOLEAN
@@ -6349,10 +6479,11 @@
 +  if (Msg == NULL || MsgSize == 0) {
 +    return FALSE;
    }
--  for (Count = 0; Count < MessageLen; Count++) {
--    AsciiStrnCatS (MessageInfo->Msg, sizeof (MessageInfo->Msg), " ", 1);
 +  Msg[0] = '\0';
-+
+ 
+-  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
+-                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
+-  Status = DrawMenu (MessageInfo, &Height);
 +  if (!mRtcAnchorLoaded) {
 +    Status = ReadPostAblRtcAnchor (&mRtcAnchor);
 +    mRtcAnchorLoaded = TRUE;
@@ -6360,11 +6491,10 @@
 +  }
 +  if (!mRtcAnchorValid) {
 +    return FALSE;
-   }
++  }
  
--  SetMenuMsgInfo (MessageInfo, MessageInfo->Msg, COMMON_FACTOR,
--                  BGR_WHITE, BGR_BLACK, COMMON, Location, NOACTION);
--  Status = DrawMenu (MessageInfo, &Height);
+-  FreePool (MessageInfo);
+-  return Status;
 +  Status = gBS->LocateProtocol (&gQcomPmicRtcProtocolGuid, NULL,
 +                                (VOID **)&PmicRtcProtocol);
 +  if (EFI_ERROR (Status) ||
@@ -6372,9 +6502,7 @@
 +      (PmicRtcProtocol->GetTimeValueRaw == NULL)) {
 +    return FALSE;
 +  }
- 
--  FreePool (MessageInfo);
--  return Status;
++
 +  Status = PmicRtcProtocol->GetTimeValueRaw (0U, &CurRtcSec);
 +  if (EFI_ERROR (Status) ||
 +      (CurRtcSec == 0U) ||
@@ -6690,7 +6818,7 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
-@@ -275,40 +857,11 @@
+@@ -275,40 +912,11 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
@@ -6734,7 +6862,7 @@
    FreePool (FastbootLineInfo);
    FastbootLineInfo = NULL;
  
-@@ -318,124 +871,546 @@
+@@ -318,124 +926,586 @@
    return Status;
  }
  
@@ -6745,27 +6873,51 @@
 -  @retval     other           Some error occurs when executing this entry point.
 - **/
 +STATIC VOID
++AppendFastbootRpmbOption (IN OUT UINT32 *Count,
++                          IN CONST MENU_MSG_INFO *Item)
++{
++  if ((*Count < ARRAY_SIZE (mFastbootRpmbOptions)) && (Item != NULL)) {
++    CopyMem (&mFastbootRpmbOptions[*Count], Item, sizeof (MENU_MSG_INFO));
++    (*Count)++;
++  }
++}
++
++STATIC VOID
 +InitFastbootRpmbPage (VOID)
 +{
-+  UINT32  i;
-+  UINT32  Count = 0U;
-+  BOOLEAN SupportsRegionToggle = OemPlatformSupportsRpmbRegionToggle ();
++  UINT32 Count = 0U;
++  UINT32 AllowUnlock = 0U;
 +
 +  ZeroMem (mFastbootRpmbOptions, sizeof (mFastbootRpmbOptions));
-+  for (i = 0; i < ARRAY_SIZE (mFastbootRpmbTemplateOptions); i++) {
-+    if ((mFastbootRpmbTemplateOptions[i].Action == RPMB_TOGGLE_REGION) &&
-+        !SupportsRegionToggle) {
-+      continue;
-+    }
-+    CopyMem (&mFastbootRpmbOptions[Count],
-+             &mFastbootRpmbTemplateOptions[i],
-+             sizeof (MENU_MSG_INFO));
-+    Count++;
++
++  AppendFastbootRpmbOption (&Count, &mFastbootRpmbItemResetRollback);
++  if (OemPlatformSupportsRpmbRegionToggle ()) {
++    AppendFastbootRpmbOption (&Count, &mFastbootRpmbItemToggleRegion);
 +  }
++
++  if (EFI_ERROR (ReadAllowUnlockFlag (&AllowUnlock))) {
++    AllowUnlock = 0U;
++  }
++  AppendFastbootRpmbOption (
++      &Count,
++      (AllowUnlock != 0U) ? &mFastbootRpmbItemOemUnlockOn
++                          : &mFastbootRpmbItemOemUnlockOff);
++
++  AppendFastbootRpmbOption (
++      &Count,
++      IsUnlocked () ? &mFastbootRpmbItemLockBl
++                    : &mFastbootRpmbItemUnlockBl);
++  AppendFastbootRpmbOption (
++      &Count,
++      IsUnlockCritical () ? &mFastbootRpmbItemLockCrit
++                          : &mFastbootRpmbItemUnlockCrit);
++  AppendFastbootRpmbOption (&Count, &mFastbootRpmbItemBack);
++
 +  mFastbootMenuPages[FASTBOOT_MENU_PAGE_RPMB].OptionCount = Count;
 +}
 +
-+STATIC EFI_STATUS
+ STATIC EFI_STATUS
+-FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
 +ApplyFastbootMenuPage (IN OPTION_MENU_INFO *OptionMenuInfo,
 +                       IN FASTBOOT_MENU_PAGE_ID PageId,
 +                       IN UINT32 InitialIndex,
@@ -6812,7 +6964,24 @@
 +
 +  mFastbootMenuPages[mActiveFastbootPage].SavedIndex =
 +      OptionMenuInfo->Info.OptionIndex;
++  if (PageId == FASTBOOT_MENU_PAGE_RPMB) {
++    InitFastbootRpmbPage ();
++  }
 +  return ApplyFastbootMenuPage (OptionMenuInfo, PageId, 0U, NULL);
++}
++
++EFI_STATUS
++RefreshFastbootRpmbSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo)
++{
++  InitFastbootRpmbPage ();
++  if ((OptionMenuInfo != NULL) &&
++      (mActiveFastbootPage == FASTBOOT_MENU_PAGE_RPMB)) {
++    return ApplyFastbootMenuPage (OptionMenuInfo,
++                                  FASTBOOT_MENU_PAGE_RPMB,
++                                  OptionMenuInfo->Info.OptionIndex,
++                                  NULL);
++  }
++  return EFI_SUCCESS;
 +}
 +
 +EFI_STATUS
@@ -6834,8 +7003,7 @@
 +  return ApplyFastbootMenuPage (OptionMenuInfo, ParentId, SavedIndex, NULL);
 +}
 +
- STATIC EFI_STATUS
--FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
++STATIC EFI_STATUS
 +FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
 +                        FASTBOOT_MENU_PAGE_ID InitialPage,
 +                        UINT32 InitialIndex,
@@ -7352,7 +7520,7 @@
  {
    EFI_STATUS Status;
    OPTION_MENU_INFO *OptionMenuInfo;
-@@ -443,9 +1418,13 @@
+@@ -443,9 +1513,13 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -7367,7 +7535,7 @@
      if (Status != EFI_SUCCESS) {
        DEBUG ((EFI_D_ERROR, "Unable to show fastboot menu on screen: %r\n",
                Status));
-@@ -454,7 +1433,23 @@
+@@ -454,7 +1528,23 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -7400,12 +7568,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     115U
-+#define PABL_FB_VERSION_CODE_STR "115"
++#define PABL_FB_VERSION_CODE     116U
++#define PABL_FB_VERSION_CODE_STR "116"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "aa1bb9e"
++#define PABL_FB_GIT_SHA1         "4c8b9fe"
 +#define PABL_FB_BUILD_DATE       "2026-12-18"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#115, aa1bb9e, 2026-12-18)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#116, 4c8b9fe, 2026-12-18)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -9612,7 +9780,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -137,6 +998,108 @@
+@@ -137,6 +998,143 @@
  }
  
  STATIC VOID
@@ -9679,49 +9847,84 @@
 +}
 +
 +STATIC VOID
-+StartRpmbUnlockFlow (IN UINT32 UnlockType)
++StartRpmbLockUnlockFlow (IN UINT32 UnlockType, IN BOOLEAN UnlockState)
 +{
 +  EFI_STATUS Status;
-+  BOOLEAN    AlreadyUnlocked;
++  BOOLEAN    CurrentUnlocked;
 +  UINT32     AllowUnlock = 0U;
 +
 +  if (GetDeviceInfoSource () != DEVICE_INFO_SOURCE_RPMB) {
 +    DEBUG ((EFI_D_ERROR,
-+            "[Fastboot] Unlock unavailable: RPMB DeviceInfo source is %a\n",
++            "[Fastboot] %a unavailable: RPMB DeviceInfo source is %a\n",
++            UnlockState ? "Unlock" : "Lock",
 +            GetDeviceInfoSourceString ()));
 +    return;
 +  }
 +
-+  AlreadyUnlocked = (UnlockType == UNLOCK_CRITICAL) ? IsUnlockCritical ()
-+                                                    : IsUnlocked ();
-+  if (AlreadyUnlocked) {
++  CurrentUnlocked = (UnlockType == UNLOCK_CRITICAL) ? IsUnlockCritical ()
++                                                      : IsUnlocked ();
++  if (CurrentUnlocked == UnlockState) {
 +    DEBUG ((EFI_D_WARN,
-+            "[Fastboot] Device %a is already unlocked\n",
-+            (UnlockType == UNLOCK_CRITICAL) ? "critical" : "bootloader"));
++            "[Fastboot] Device %a is already %a\n",
++            (UnlockType == UNLOCK_CRITICAL) ? "critical" : "bootloader",
++            UnlockState ? "unlocked" : "locked"));
 +    return;
 +  }
 +
-+  Status = ReadAllowUnlockFlag (&AllowUnlock);
-+  if (EFI_ERROR (Status) || (AllowUnlock == 0U)) {
-+    DEBUG ((EFI_D_WARN,
-+            "[Fastboot] Flashing Unlock is not allowed (FRP=%u, status=%r)\n",
-+            AllowUnlock, Status));
-+    return;
++  if (UnlockState) {
++    Status = ReadAllowUnlockFlag (&AllowUnlock);
++    if (EFI_ERROR (Status) || (AllowUnlock == 0U)) {
++      DEBUG ((EFI_D_WARN,
++              "[Fastboot] Flashing Unlock is not allowed (FRP=%u, status=%r)\n",
++              AllowUnlock, Status));
++      return;
++    }
 +  }
 +
-+  Status = DisplayUnlockMenu ((INTN)UnlockType, TRUE);
++  Status = DisplayUnlockMenu ((INTN)UnlockType, UnlockState);
 +  if (EFI_ERROR (Status)) {
 +    DEBUG ((EFI_D_ERROR,
-+            "[Fastboot] Unable to show unlock menu (type=%u): %r\n",
-+            UnlockType, Status));
++            "[Fastboot] Unable to show %a menu (type=%u): %r\n",
++            UnlockState ? "unlock" : "lock", UnlockType, Status));
 +  }
++}
++
++STATIC VOID
++ToggleRpmbOemUnlockSwitch (IN OPTION_MENU_INFO *MsgInfo)
++{
++  EFI_STATUS Status;
++  UINT32     CurAllow = 0U;
++  BOOLEAN    NewAllow;
++
++  Status = ReadAllowUnlockFlag (&CurAllow);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "[Fastboot] Failed to read FRP OEM Unlock Switch: %r\n",
++            Status));
++    return;
++  }
++
++  NewAllow = (CurAllow == 0U);
++  Status = WriteAllowUnlockFlag (NewAllow);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "[Fastboot] Failed to write FRP OEM Unlock Switch: %r\n",
++            Status));
++    return;
++  }
++
++  RefreshFastbootRpmbSubmenu (MsgInfo);
++  DEBUG ((EFI_D_WARN,
++          "[Fastboot] FRP OEM Unlock Switch: 0x%02x (%a)\n",
++          NewAllow ? 0x01U : 0x00U,
++          NewAllow ? "Allow" : "Dismiss"));
 +}
 +
 +STATIC VOID
  UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
  {
    CHAR8 FfbmPageBuffer[FFBM_MODE_BUF_SIZE] = "";
-@@ -144,6 +1107,82 @@
+@@ -144,6 +1142,91 @@
    EFI_GUID Ptype = gEfiMiscPartitionGuid;
    MemCardType CardType = UNKNOWN;
  
@@ -9744,11 +9947,20 @@
 +  case RPMB_TOGGLE_REGION:
 +    StartRpmbToggleRegionFlow ();
 +    return;
++  case RPMB_TOGGLE_OEM_UNLOCK:
++    ToggleRpmbOemUnlockSwitch (MsgInfo);
++    return;
 +  case RPMB_UNLOCK_BOOTLOADER:
-+    StartRpmbUnlockFlow (UNLOCK);
++    StartRpmbLockUnlockFlow (UNLOCK, TRUE);
++    return;
++  case RPMB_LOCK_BOOTLOADER:
++    StartRpmbLockUnlockFlow (UNLOCK, FALSE);
 +    return;
 +  case RPMB_UNLOCK_CRITICAL:
-+    StartRpmbUnlockFlow (UNLOCK_CRITICAL);
++    StartRpmbLockUnlockFlow (UNLOCK_CRITICAL, TRUE);
++    return;
++  case RPMB_LOCK_CRITICAL:
++    StartRpmbLockUnlockFlow (UNLOCK_CRITICAL, FALSE);
 +    return;
 +  case RPMB_CONFIRM_RESET_ROLLBACK:
 +    Status = ClearAllRollbackIndices ();
@@ -9804,7 +10016,7 @@
    /* Clear the screen */
    gST->ConOut->ClearScreen (gST->ConOut);
  
-@@ -154,13 +1193,32 @@
+@@ -154,13 +1237,37 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -9826,7 +10038,12 @@
 +        MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
 +        MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL) {
 +      ResumeFastbootMenu ();
-+      DEBUG ((EFI_D_WARN, "[Fastboot] Unlock operation cancelled\n"));
++      DEBUG ((EFI_D_WARN,
++              "[Fastboot] %a operation cancelled\n",
++              (MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
++               MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL)
++                  ? "Lock"
++                  : "Unlock"));
 +    } else if (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP) {
 +      RequestBootToEsp ();
 +      ExitMenuKeysDetection ();
@@ -9841,7 +10058,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +1226,12 @@
+@@ -168,6 +1275,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -9854,7 +10071,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +1266,21 @@
+@@ -202,6 +1315,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -9876,7 +10093,7 @@
    }
  }
  
-@@ -313,6 +1392,8 @@
+@@ -313,6 +1441,8 @@
    case DISPLAY_MENU_UNLOCK_CRITICAL:
    case DISPLAY_MENU_LOCK:
    case DISPLAY_MENU_LOCK_CRITICAL:
@@ -9885,7 +10102,7 @@
    case DISPLAY_MENU_FASTBOOT:
      if (OptionIndex < MenuInfo->Info.OptionNum) {
        OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
-@@ -366,6 +1447,14 @@
+@@ -366,6 +1496,14 @@
              {
                  MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
              },
@@ -9900,7 +10117,7 @@
  };
  
  /* Start key detection timer
-@@ -420,6 +1509,16 @@
+@@ -420,6 +1558,16 @@
      goto Exit;
    }
  
@@ -9917,7 +10134,7 @@
    /* Initialize the key press start time when the key is pressed or released */
    if (LastKey != CurrentKey)
      KeyPressStartTime = GetTimerCountms ();
-@@ -449,6 +1548,9 @@
+@@ -449,6 +1597,9 @@
      default:
        break;
      }
@@ -9927,7 +10144,7 @@
      KeyPressStartTime = GetTimerCountms ();
    }
  
-@@ -475,6 +1577,7 @@
+@@ -475,6 +1626,7 @@
  
    if (IsEnableDisplayMenuFlagSupported ()) {
      StartTimer = GetTimerCountms ();
@@ -15019,6 +15236,24 @@
  #include <Library/UefiBootServicesTableLib.h>
  #include <Library/UnlockMenu.h>
  #include <Library/UpdateDeviceTree.h>
+@@ -172,7 +174,7 @@
+      0,
+      NOACTION},
+     {{"\nPress the Volume keys to select whether to "
+-      "unlock the bootloader, then the power button to continue."},
++      "lock the bootloader, then the power button to continue."},
+      COMMON_FACTOR,
+      BGR_WHITE,
+      BGR_BLACK,
+@@ -313,7 +315,7 @@
+      0,
+      NOACTION},
+     {{"\nPress the Volume keys to select whether to "
+-      "unlock the bootloader, then the power button to continue.\n\n"},
++      "lock the bootloader, then the power button to continue.\n\n"},
+      COMMON_FACTOR,
+      BGR_WHITE,
+      BGR_BLACK,
 @@ -371,6 +373,14 @@
    EFI_STATUS Result;
    DeviceInfo *DevInfo = NULL;
@@ -16644,8 +16879,8 @@
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
+-
 +  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
  
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
@@ -16654,7 +16889,7 @@
 -      FastbootFail ("Erase is not allowed in Lock State");
 -      return;
 -    }
--
+ 
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Erase is not allowed for Critical Partitions\n");
 -      return;
@@ -18704,7 +18939,22 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +5566,11 @@
+@@ -3071,6 +5179,9 @@
+   }
+ 
+   /* If State is TRUE that means set the unlock to true */
++  if (State) {
++    ReadAllowUnlockFlag (&IsAllowUnlock);
++  }
+   if (State && !IsAllowUnlock) {
+     FastbootFail ("Flashing Unlock is not allowed\n");
+     return;
+@@ -3454,10 +5565,16 @@
+ {
+   CHAR8 UnlockAbilityInfo[MAX_RSP_SIZE];
+ 
++  ReadAllowUnlockFlag (&IsAllowUnlock);
+   AsciiSPrint (UnlockAbilityInfo, sizeof (UnlockAbilityInfo),
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -18716,7 +18966,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5641,10 @@
+@@ -3528,6 +5645,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -18727,7 +18977,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5859,7 @@
+@@ -3742,7 +5863,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -18736,7 +18986,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +5912,7 @@
+@@ -3795,7 +5916,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -18745,7 +18995,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +5943,25 @@
+@@ -3826,15 +5947,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -18776,7 +19026,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5976,12 @@
+@@ -3849,10 +5980,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -18792,7 +19042,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3921,6 +6050,102 @@
+@@ -3921,6 +6054,102 @@
    return Status;
  }
  
@@ -18895,7 +19145,7 @@
  /* Registers all Stock commands, Publishes all stock variables
   * and partitiion sizes. base and size are the respective parameters
   * to the Fastboot Buffer used to store the downloaded image for flashing
-@@ -3986,6 +6211,21 @@
+@@ -3986,6 +6215,21 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -18917,7 +19167,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +6234,7 @@
+@@ -3994,6 +6238,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -18925,7 +19175,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +6249,60 @@
+@@ -4008,14 +6253,60 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -18990,7 +19240,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6337,8 @@
+@@ -4050,6 +6341,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -18999,7 +19249,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4080,6 +6369,8 @@
+@@ -4080,6 +6373,8 @@
    for (i = 1; i < FastbootCmdCnt; i++)
      FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
  
@@ -19008,7 +19258,7 @@
    if (IsDynamicPartitionSupport ()) {
      FastbootRegister ("reboot-recovery", CmdRebootRecovery);
      FastbootRegister ("reboot-fastboot", CmdRebootFastboot);
-@@ -4126,3 +6417,9 @@
+@@ -4126,3 +6421,9 @@
  {
    return mState;
  }

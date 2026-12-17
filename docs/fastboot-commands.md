@@ -21,6 +21,7 @@ fastboot oem unlock-go
 - `oem unlock-go` 先校验暂存载荷必须与 `emergencyunlockplz` 完全一致。未先 stage、载荷不符、带多余参数或设备已解锁时返回 `FAIL`，且不写 FRP。
 - 校验通过后读取 `frp` 最后一块，只把该块最后一个字节设为 `0x01`，回写并调用 `FlushBlocks`。只有持久化成功才把内存中的 `IsAllowUnlock` 置为 1；FRP 原本已是 `0x01` 时跳过写盘，直接更新内存状态。
 - 随后调用与 `fastboot flashing unlock` 相同的 `SetDeviceUnlock (UNLOCK, TRUE)`。显示菜单可用时仍显示 AOSP 解锁确认界面并等待音量键/电源键选择；确认后由现有 `SetDeviceUnlockValue` 写入 RPMB 解锁状态、清除设备状态，并在 `misc` 写入清除用户数据消息后重启进入 recovery。没有显示菜单支持时沿用 AOSP 逻辑直接执行同一解锁值设置流程。
+- 在设备端 Fastboot 菜单 `RPMB Operations >` 中，也可通过 `RPMB > OEM Unlock: Off / On` 直接切换 `frp` 分区最后一个字节为 `0x00`（Dismiss）或 `0x01`（Allow），无需重启即同步影响 `fastboot flashing get_unlock_ability` 与 `flashing unlock` / `unlock_critical`，且 `Unlock BL` / `Unlock Critical` 在已解锁状态下会自动切换为 `Lock BL` / `Lock Critical`。
 
 > [!WARNING]
 > 该入口不是认证机制：任何能发送 Fastboot 命令的人都可暂存这个公开令牌；安全边界仍是设备端的标准解锁确认流程。命令会持久把 FRP 最后字节置为 `0x01`，使后续 `flashing unlock` 获得许可；确认解锁将清除全部用户数据并改变 RPMB 设备状态，**错误使用或中途掉电可能导致数据丢失或设备无法正常启动，请仅在自有设备上并先完成备份后使用**。

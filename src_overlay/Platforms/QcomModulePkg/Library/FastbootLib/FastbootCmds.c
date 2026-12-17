@@ -5179,6 +5179,9 @@ SetDeviceUnlock (UINT32 Type, BOOLEAN State)
   }
 
   /* If State is TRUE that means set the unlock to true */
+  if (State) {
+    ReadAllowUnlockFlag (&IsAllowUnlock);
+  }
   if (State && !IsAllowUnlock) {
     FastbootFail ("Flashing Unlock is not allowed\n");
     return;
@@ -5562,6 +5565,7 @@ CmdFlashingGetUnlockAbility (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
   CHAR8 UnlockAbilityInfo[MAX_RSP_SIZE];
 
+  ReadAllowUnlockFlag (&IsAllowUnlock);
   AsciiSPrint (UnlockAbilityInfo, sizeof (UnlockAbilityInfo),
                "get_unlock_ability: %d", IsAllowUnlock);
   FastbootInfo (UnlockAbilityInfo);

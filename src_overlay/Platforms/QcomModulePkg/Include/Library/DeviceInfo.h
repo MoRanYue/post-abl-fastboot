@@ -165,6 +165,7 @@ EFI_STATUS ReadDeviceInfoOemPayload (OUT VOID *OutBuf, IN UINT32 BufLen);
 EFI_STATUS WriteDeviceInfoOemPayload (IN CONST VOID *InBuf, IN UINT32 BufLen);
 EFI_STATUS ClearAllRollbackIndices (VOID);
 EFI_STATUS ReadAllowUnlockFlag (OUT UINT32 *IsAllowUnlock);
+EFI_STATUS WriteAllowUnlockFlag (IN BOOLEAN AllowUnlock);
 EFI_STATUS ReadRollbackIndex (UINT32 Loc, UINT64 *RollbackIndex);
 EFI_STATUS WriteRollbackIndex (UINT32 Loc, UINT64 RollbackIndex);
 EFI_STATUS StoreUserKey (CHAR8 *UserKey, UINT32 UserKeySize);

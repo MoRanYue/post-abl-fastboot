@@ -174,7 +174,7 @@ STATIC MENU_MSG_INFO mLockMenuMsgInfo[] = {
      0,
      NOACTION},
     {{"\nPress the Volume keys to select whether to "
-      "unlock the bootloader, then the power button to continue."},
+      "lock the bootloader, then the power button to continue."},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
@@ -315,7 +315,7 @@ STATIC MENU_MSG_INFO mLockMenuMsgInfo[] = {
      0,
      NOACTION},
     {{"\nPress the Volume keys to select whether to "
-      "unlock the bootloader, then the power button to continue.\n\n"},
+      "lock the bootloader, then the power button to continue.\n\n"},
      COMMON_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
