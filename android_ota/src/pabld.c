@@ -3410,6 +3410,11 @@ static void on_sig(int sig)
 static int sync_misc_rtc_anchor(const char *misc_override, int force_write, int quiet_kmsg);
 
 #ifdef __ANDROID__
+static int arm_misc_oneshot_pabl_path(const char *misc_override, pabl_misc_cfg_t *out_cfg,
+                                      char *err, size_t err_sz);
+static int probe_slot_has_pabl(const char *override_path, const char *slot_sfx,
+                               int *out_has_trailing, uint64_t *out_trailing_sz);
+
 static void powerctl_read_cb(void *cookie, const char *name, const char *value, uint32_t serial)
 {
     (void)name;
@@ -3433,6 +3438,38 @@ static int check_prop_nonempty(const prop_info **ppi, const char *prop_name,
     __system_property_read_callback(*ppi, powerctl_read_cb, out);
     (void)out_sz;
     return out[0] != '\0';
+}
+
+static void maybe_arm_pabl_reboot_for_prop(const char *prop_name, const char *prop_val)
+{
+    if (!pabl_prop_requests_pabl_reboot(prop_name, prop_val)) {
+        return;
+    }
+
+    int slot = g_active_slot;
+    int has_pabl = 0;
+    if (slot >= 0) {
+        has_pabl = probe_slot_has_pabl(NULL, slot_suffix(slot), NULL, NULL);
+    } else {
+        has_pabl = probe_slot_has_pabl(NULL, "_a", NULL, NULL) ||
+                   probe_slot_has_pabl(NULL, "_b", NULL, NULL);
+    }
+    if (!has_pabl) {
+        log_kmsg_only("pabld: %s='%s' ignored (active slot %s does not host PABL-FB)\n",
+                      prop_name, prop_val, (slot >= 0) ? slot_suffix(slot) : "unknown");
+        return;
+    }
+
+    pabl_misc_cfg_t cfg;
+    char err[256] = {0};
+    if (arm_misc_oneshot_pabl_path(NULL, &cfg, err, sizeof(err)) != 0) {
+        log_kmsg_only("pabld: %s='%s' failed to arm misc+0x1000: %s\n",
+                      prop_name, prop_val, err);
+        return;
+    }
+
+    log_kmsg_only("pabld: %s='%s' armed misc+0x1000 one-shot PABL-FB (primary_boot_os=%s)\n",
+                  prop_name, prop_val, pabl_primary_boot_name(cfg.primary_boot_esp));
 }
 
 static void *powerctl_watch_thread(void *arg)
@@ -3463,6 +3500,7 @@ static void *powerctl_watch_thread(void *arg)
         if (trigger_name != NULL) {
             log_kmsg_only("pabld: shutdown trigger (%s='%s') detected, detaching loops and exiting\n",
                           trigger_name, val);
+            maybe_arm_pabl_reboot_for_prop(trigger_name, val);
             g_running = 0;
             pthread_mutex_lock(&g_ue_lock);
             if (g_ue_cond_init) {

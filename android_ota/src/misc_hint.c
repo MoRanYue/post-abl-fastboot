@@ -562,3 +562,19 @@ int pabl_arm_oneshot_pabl_fd(int fd, pabl_misc_cfg_t *out_cfg,
     if (out_cfg) *out_cfg = cfg;
     return 0;
 }
+
+int pabl_prop_requests_pabl_reboot(const char *prop_name, const char *prop_val)
+{
+    if (!prop_name || !prop_val) {
+        return 0;
+    }
+    if (strcmp(prop_name, "sys.powerctl") == 0) {
+        return (strncmp(prop_val, "reboot,pabl", 11) == 0 &&
+                (prop_val[11] == '\0' || prop_val[11] == ',')) ? 1 : 0;
+    }
+    if (strcmp(prop_name, "sys.shutdown.requested") == 0) {
+        return (strncmp(prop_val, "1pabl", 5) == 0 &&
+                (prop_val[5] == '\0' || prop_val[5] == ',')) ? 1 : 0;
+    }
+    return 0;
+}

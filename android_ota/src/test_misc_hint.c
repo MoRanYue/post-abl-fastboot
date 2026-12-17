@@ -257,6 +257,39 @@ int main(void)
                   orig + PABL_RTC_MISC_OFFSET + sizeof(pabl_rtc_anchor_t),
                   sizeof(orig) - (PABL_RTC_MISC_OFFSET + sizeof(pabl_rtc_anchor_t))) == 0);
 
+    /* 19. Strict 'pabl'-only property reboot interception matcher */
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,pabl") == 1);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,pabl,userrequested") == 1);
+    assert(pabl_prop_requests_pabl_reboot("sys.shutdown.requested", "1pabl") == 1);
+    assert(pabl_prop_requests_pabl_reboot("sys.shutdown.requested", "1pabl,userrequested") == 1);
+
+    assert(pabl_prop_requests_pabl_reboot(NULL, "reboot,pabl") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", NULL) == 0);
+    assert(pabl_prop_requests_pabl_reboot("", "") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,pabl-fb") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,pabl2") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,pab") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,PABL") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,esp") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,android") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,bootloader") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,recovery") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,fastboot") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,edl") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "shutdown,pabl") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", "reboot,recovery,pabl") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.shutdown.requested", "0pabl") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.shutdown.requested", "1") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.shutdown.requested", "1pabl-fb") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.shutdown.requested", "1pabl2") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.shutdown.requested", "1esp") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.shutdown.requested", "1android") == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.shutdown.requested", "1recovery") == 0);
+    assert(pabl_prop_requests_pabl_reboot("init.svc.vold", "stopping") == 0);
+    assert(pabl_prop_requests_pabl_reboot("init.svc.vold", "reboot,pabl") == 0);
+
     close(fd);
     unlink(tmp_path);
     printf("test_misc_hint: ALL PASSED\n");
