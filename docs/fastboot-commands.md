@@ -291,6 +291,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
 | `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态与尾随内核公钥覆写状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
 | `fastboot oem super-partition-state [all]` | 解析 AOSP `liblp` 元数据并核验 `super` 主/备 Geometry 与 Metadata SHA-256、组配额、各逻辑分区偏移范围及文件系统魔数、TB522 当前槽位 7 个必需逻辑分区完整性与 VAB 快照态；健康返回 `OKAY`，检出异常返回 `FAIL`（传入 `all` 展开每个 Extent 明细） |
+| `fastboot oem wdog-test [status\|probe\|bite [ms]]` | 诊断 Gunyah Hypervisor 硬件看门狗 SMC（`0x86000005`..`0x86000008`）：`status` 查询状态，`probe` 非复位试探设时/启用/喂狗/关闭链路，`bite [ms]`（100..30000 ms，默认 2000）在刷盘 `logfs` 后启用硬件看门狗并死循环等待硬件咬死触发以验证复位行为 |
 | `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
 | `fastboot continue` | 退出当前 Fastboot 菜单并继续引导默认启动目标 |
 | `fastboot getvar gserialno` | 读取从 `oemowninfo` 解析的设备 GSN |

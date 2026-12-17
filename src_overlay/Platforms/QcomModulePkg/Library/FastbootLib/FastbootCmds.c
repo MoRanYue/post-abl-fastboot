@@ -4899,6 +4899,203 @@ CmdOemSuperPartitionState (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 }
 
+#define GH_WDOG_SMC_MANAGE      0x86000005U
+#define GH_WDOG_SMC_STATUS      0x86000006U
+#define GH_WDOG_SMC_PET         0x86000007U
+#define GH_WDOG_SMC_SET_TIME    0x86000008U
+#define GH_WDOG_OP_DISABLE      2U
+#define GH_WDOG_OP_ENABLE       3U
+
+STATIC UINT64
+GhWdogSmcCall (
+  IN  UINT32  FuncId,
+  IN  UINT64  Arg1,
+  IN  UINT64  Arg2,
+  OUT UINT64 *Out1 OPTIONAL,
+  OUT UINT64 *Out2 OPTIONAL
+  )
+{
+  register UINT64 r0 __asm__ ("x0") = (UINT64)FuncId;
+  register UINT64 r1 __asm__ ("x1") = Arg1;
+  register UINT64 r2 __asm__ ("x2") = Arg2;
+  register UINT64 r3 __asm__ ("x3") = 0;
+
+  __asm__ __volatile__ (
+    "smc #0\n"
+    : "+r" (r0), "+r" (r1), "+r" (r2), "+r" (r3)
+    :
+    : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+      "x12", "x13", "x14", "x15", "x16", "x17", "memory"
+  );
+
+  if (Out1 != NULL) {
+    *Out1 = r1;
+  }
+  if (Out2 != NULL) {
+    *Out2 = r2;
+  }
+  return r0;
+}
+
+STATIC VOID
+CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8        ArgBuf[64];
+  CHAR8        Line[60];
+  CONST CHAR8 *Ptr;
+  UINT64       Ret = 0;
+  UINT64       Out1 = 0;
+  UINT64       Out2 = 0;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if ((*Ptr == '\0') || (AsciiStriCmp (Ptr, "status") == 0)) {
+    Ret = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
+    AsciiSPrint (Line, sizeof (Line),
+                 "wdog status: ret=0x%x x1=0x%llx en=%u",
+                 (UINT32)Ret, Out1, (UINT32)(Out1 & 1ULL));
+    SendFastbootInfoLine (Line);
+    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
+    FastbootOkay ("wdog status ok");
+    return;
+  }
+
+  if (AsciiStriCmp (Ptr, "probe") == 0) {
+    UINT64 InitRet, SetRet, EnRet, AfterEnRet, PetRet, DisRet, AfterDisRet;
+    UINT64 AfterEnX1 = 0, AfterDisX1 = 0;
+    BOOLEAN EnabledAttempted = FALSE;
+
+    InitRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
+    AsciiSPrint (Line, sizeof (Line),
+                 "init: ret=0x%x x1=0x%llx en=%u",
+                 (UINT32)InitRet, Out1, (UINT32)(Out1 & 1ULL));
+    SendFastbootInfoLine (Line);
+    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
+
+    SetRet = GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, 25000ULL, 25000ULL, &Out1, &Out2);
+    AsciiSPrint (Line, sizeof (Line),
+                 "set_time(25000ms): ret=0x%x",
+                 (UINT32)SetRet);
+    SendFastbootInfoLine (Line);
+    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
+
+    EnabledAttempted = TRUE;
+    EnRet = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
+    AsciiSPrint (Line, sizeof (Line),
+                 "enable: ret=0x%x",
+                 (UINT32)EnRet);
+    SendFastbootInfoLine (Line);
+    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
+
+    AfterEnRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &AfterEnX1, &Out2);
+    AsciiSPrint (Line, sizeof (Line),
+                 "after_en: ret=0x%x x1=0x%llx en=%u",
+                 (UINT32)AfterEnRet, AfterEnX1, (UINT32)(AfterEnX1 & 1ULL));
+    SendFastbootInfoLine (Line);
+    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
+
+    PetRet = GhWdogSmcCall (GH_WDOG_SMC_PET, 0, 0, &Out1, &Out2);
+    AsciiSPrint (Line, sizeof (Line),
+                 "pet: ret=0x%x",
+                 (UINT32)PetRet);
+    SendFastbootInfoLine (Line);
+    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
+
+    DisRet = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_DISABLE, 0, &Out1, &Out2);
+    AsciiSPrint (Line, sizeof (Line),
+                 "disable: ret=0x%x",
+                 (UINT32)DisRet);
+    SendFastbootInfoLine (Line);
+    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
+
+    AfterDisRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &AfterDisX1, &Out2);
+    AsciiSPrint (Line, sizeof (Line),
+                 "after_dis: ret=0x%x x1=0x%llx en=%u",
+                 (UINT32)AfterDisRet, AfterDisX1, (UINT32)(AfterDisX1 & 1ULL));
+    SendFastbootInfoLine (Line);
+    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
+
+    if (EnabledAttempted && (((UINT32)DisRet != 0U) || ((AfterDisX1 & 1ULL) != 0ULL))) {
+      GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_DISABLE, 0, NULL, NULL);
+    }
+
+    if (((UINT32)InitRet == 0U) &&
+        ((UINT32)SetRet == 0U) &&
+        ((UINT32)EnRet == 0U) &&
+        ((UINT32)AfterEnRet == 0U) &&
+        ((UINT32)PetRet == 0U) &&
+        ((UINT32)DisRet == 0U) &&
+        ((UINT32)AfterDisRet == 0U) &&
+        ((AfterEnX1 & 1ULL) == 1ULL) &&
+        ((AfterDisX1 & 1ULL) == 0ULL)) {
+      FastbootOkay ("wdog probe PASS");
+    } else {
+      FastbootFail ("wdog probe failed");
+    }
+    return;
+  }
+
+  if ((AsciiStrLen (Ptr) >= 4) &&
+      ((Ptr[0] == 'b') || (Ptr[0] == 'B')) &&
+      ((Ptr[1] == 'i') || (Ptr[1] == 'I')) &&
+      ((Ptr[2] == 't') || (Ptr[2] == 'T')) &&
+      ((Ptr[3] == 'e') || (Ptr[3] == 'E')) &&
+      ((Ptr[4] == '\0') || (Ptr[4] == ' '))) {
+    UINT64 BiteMs = 2000ULL;
+    CONST CHAR8 *MsPtr = Ptr + 4;
+
+    while (*MsPtr == ' ') {
+      MsPtr++;
+    }
+    if (*MsPtr != '\0') {
+      if (!ParseFastbootUint64 (MsPtr, &BiteMs) ||
+          (BiteMs < 100ULL) || (BiteMs > 30000ULL)) {
+        FastbootFail ("Usage: fastboot oem wdog-test [status|probe|bite [ms]]");
+        return;
+      }
+    }
+
+    Ret = GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
+    if ((UINT32)Ret != 0U) {
+      AsciiSPrint (Line, sizeof (Line),
+                   "set_time(%u ms) failed: ret=0x%x",
+                   (UINT32)BiteMs, (UINT32)Ret);
+      SendFastbootInfoLine (Line);
+      FastbootFail ("wdog set_time failed");
+      return;
+    }
+
+    AsciiSPrint (Line, sizeof (Line),
+                 "wdog bite: bark=%u ms bite=%u ms",
+                 (UINT32)BiteMs, (UINT32)BiteMs);
+    SendFastbootInfoLine (Line);
+    SendFastbootInfoLine ("flushing logfs before arming...");
+    DEBUG ((EFI_D_ERROR, "WdogTest: arming bite (%u ms)...\n", (UINT32)BiteMs));
+    FlushMuRingLogToLogFs ("wdog-bite");
+
+    FastbootOkay ("wdog bite armed");
+    WaitForTransferComplete ();
+    gBS->Stall (150000);
+
+    GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
+    Ret = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
+    if ((UINT32)Ret == 0U) {
+      DEBUG ((EFI_D_ERROR, "WdogTest: enabled, spinning for bite...\n"));
+      for (;;) {
+        __asm__ __volatile__ ("nop");
+      }
+    }
+    DEBUG ((EFI_D_ERROR, "WdogTest: enable failed ret=0x%llx\n", Ret));
+    return;
+  }
+
+  FastbootFail ("Usage: fastboot oem wdog-test [status|probe|bite [ms]]");
+}
+
 STATIC VOID
 CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
@@ -6293,6 +6490,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem clearindex", CmdOemClearIndex},
       {"oem verify-oem-rot", CmdOemVerifyOemRot},
       {"oem super-partition-state", CmdOemSuperPartitionState},
+      {"oem wdog-test", CmdOemWdogTest},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
 #endif

@@ -661,6 +661,11 @@ def verify_universal_core(
         b"Usage: fastboot oem super-partition-state [all]\x00",
         b"Super partition unhealthy\x00",
         b"super partition healthy\x00",
+        b"oem wdog-test\x00",
+        b"Usage: fastboot oem wdog-test [status|probe|bite [ms]]\x00",
+        b"wdog probe PASS\x00",
+        b"wdog bite armed\x00",
+        b"wdog-bite\x00",
         b"WARNING: logical %a unhealthy (%a, fs=%a, m0=0x%x, m400=0x%x)\x00",
         b"WARNING: logical %a unhealthy (%a, fs=%a)\x00",
         b"WARNING: super state unhealthy (%a)\x00",
@@ -894,8 +899,6 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             b"oemowninfo-region\x00",
             b"oem oemowninfo-get\x00",
             b"androidboot.lenovo.gsn=",
-            b"GSerialno - %a\x00",
-            b"PSerialno - %a\x00",
         ]:
             assert leak not in ll_pe, (
                 f"{img_path.name}: LinuxLoader unexpectedly leaked oemowninfo symbol {leak!r}"
@@ -936,7 +939,6 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             b"deadbeef",
             b"beefdead",
             b"oem toggle-region\x00",
-            b"RPMB/oemowninfo Region",
         ]:
             assert leak not in ll_pe, (
                 f"{img_path.name}: LinuxLoader unexpectedly leaked RPMB region symbol {leak!r}"

@@ -8559,12 +8559,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     118U
-+#define PABL_FB_VERSION_CODE_STR "118"
++#define PABL_FB_VERSION_CODE     119U
++#define PABL_FB_VERSION_CODE_STR "119"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "abc4379"
++#define PABL_FB_GIT_SHA1         "adf8fff"
 +#define PABL_FB_BUILD_DATE       "2026-12-18"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#118, abc4379, 2026-12-18)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#119, adf8fff, 2026-12-18)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -17104,16 +17104,16 @@
 +#ifdef ENABLE_UPDATE_PARTITIONS_CMDS
 +STATIC CONST CHAR8 mEmergencyUnlockStageMagic[] = "emergencyunlockplz";
 +#endif
-+
+ 
 +STATIC BOOLEAN
 +IsRpmbOperationAllowed (VOID)
 +{
 +  return mAllowRpmbOperations;
 +}
- 
- STATIC EFI_STATUS
-+GetPartitionSizeViaName (IN CHAR16 *PartName, OUT CHAR8 *PartSize);
++
 +STATIC EFI_STATUS
++GetPartitionSizeViaName (IN CHAR16 *PartName, OUT CHAR8 *PartSize);
+ STATIC EFI_STATUS
  FastbootCommandSetup (VOID *Base, UINT64 Size);
  STATIC VOID
  AcceptCmd (IN UINT64 Size, IN CHAR8 *Data);
@@ -17255,14 +17255,14 @@
 +  if (!FillBuf) {
 +    DEBUG ((EFI_D_ERROR, "Malloc failed for: CHUNK_TYPE_FILL\n"));
 +    return EFI_OUT_OF_RESOURCES;
-   }
- 
--  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
++  }
++
 +  WordsPerBatch = ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz) / sizeof (FillVal);
 +  for (WordIdx = 0; WordIdx < WordsPerBatch; WordIdx++) {
 +    FillBuf[WordIdx] = FillVal;
-+  }
-+
+   }
+ 
+-  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
 +  Remaining = chunk_header->chunk_sz;
 +  while (Remaining > 0U) {
 +    UINT32 WriteBlocks = MIN (Remaining, BatchBlocks);
@@ -17659,8 +17659,7 @@
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
-+  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
+-
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
 -      (TargetBuildVariantUser ()))) {
@@ -17668,7 +17667,8 @@
 -      FastbootFail ("Flashing is not allowed in Lock State");
 -      return;
 -    }
--
++  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
+ 
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Flashing is not allowed for Critical Partitions\n");
 -      return;
@@ -18136,8 +18136,8 @@
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
+-
 +  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
  
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
@@ -18146,7 +18146,7 @@
 -      FastbootFail ("Erase is not allowed in Lock State");
 -      return;
 -    }
--
+ 
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Erase is not allowed for Critical Partitions\n");
 -      return;
@@ -19039,7 +19039,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3981,924 @@
+@@ -2999,20 +3981,1121 @@
      goto out;
    }
  
@@ -19962,10 +19962,207 @@
 +  }
 +}
 +
++#define GH_WDOG_SMC_MANAGE      0x86000005U
++#define GH_WDOG_SMC_STATUS      0x86000006U
++#define GH_WDOG_SMC_PET         0x86000007U
++#define GH_WDOG_SMC_SET_TIME    0x86000008U
++#define GH_WDOG_OP_DISABLE      2U
++#define GH_WDOG_OP_ENABLE       3U
++
++STATIC UINT64
++GhWdogSmcCall (
++  IN  UINT32  FuncId,
++  IN  UINT64  Arg1,
++  IN  UINT64  Arg2,
++  OUT UINT64 *Out1 OPTIONAL,
++  OUT UINT64 *Out2 OPTIONAL
++  )
++{
++  register UINT64 r0 __asm__ ("x0") = (UINT64)FuncId;
++  register UINT64 r1 __asm__ ("x1") = Arg1;
++  register UINT64 r2 __asm__ ("x2") = Arg2;
++  register UINT64 r3 __asm__ ("x3") = 0;
++
++  __asm__ __volatile__ (
++    "smc #0\n"
++    : "+r" (r0), "+r" (r1), "+r" (r2), "+r" (r3)
++    :
++    : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
++      "x12", "x13", "x14", "x15", "x16", "x17", "memory"
++  );
++
++  if (Out1 != NULL) {
++    *Out1 = r1;
++  }
++  if (Out2 != NULL) {
++    *Out2 = r2;
++  }
++  return r0;
++}
++
++STATIC VOID
++CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
++{
++  CHAR8        ArgBuf[64];
++  CHAR8        Line[60];
++  CONST CHAR8 *Ptr;
++  UINT64       Ret = 0;
++  UINT64       Out1 = 0;
++  UINT64       Out2 = 0;
++
++  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
++    FastbootFail ("Unknown command");
++    return;
++  }
++
++  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
++  if ((*Ptr == '\0') || (AsciiStriCmp (Ptr, "status") == 0)) {
++    Ret = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
++    AsciiSPrint (Line, sizeof (Line),
++                 "wdog status: ret=0x%x x1=0x%llx en=%u",
++                 (UINT32)Ret, Out1, (UINT32)(Out1 & 1ULL));
++    SendFastbootInfoLine (Line);
++    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
++    FastbootOkay ("wdog status ok");
++    return;
++  }
++
++  if (AsciiStriCmp (Ptr, "probe") == 0) {
++    UINT64 InitRet, SetRet, EnRet, AfterEnRet, PetRet, DisRet, AfterDisRet;
++    UINT64 AfterEnX1 = 0, AfterDisX1 = 0;
++    BOOLEAN EnabledAttempted = FALSE;
++
++    InitRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &Out1, &Out2);
++    AsciiSPrint (Line, sizeof (Line),
++                 "init: ret=0x%x x1=0x%llx en=%u",
++                 (UINT32)InitRet, Out1, (UINT32)(Out1 & 1ULL));
++    SendFastbootInfoLine (Line);
++    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
++
++    SetRet = GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, 25000ULL, 25000ULL, &Out1, &Out2);
++    AsciiSPrint (Line, sizeof (Line),
++                 "set_time(25000ms): ret=0x%x",
++                 (UINT32)SetRet);
++    SendFastbootInfoLine (Line);
++    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
++
++    EnabledAttempted = TRUE;
++    EnRet = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
++    AsciiSPrint (Line, sizeof (Line),
++                 "enable: ret=0x%x",
++                 (UINT32)EnRet);
++    SendFastbootInfoLine (Line);
++    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
++
++    AfterEnRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &AfterEnX1, &Out2);
++    AsciiSPrint (Line, sizeof (Line),
++                 "after_en: ret=0x%x x1=0x%llx en=%u",
++                 (UINT32)AfterEnRet, AfterEnX1, (UINT32)(AfterEnX1 & 1ULL));
++    SendFastbootInfoLine (Line);
++    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
++
++    PetRet = GhWdogSmcCall (GH_WDOG_SMC_PET, 0, 0, &Out1, &Out2);
++    AsciiSPrint (Line, sizeof (Line),
++                 "pet: ret=0x%x",
++                 (UINT32)PetRet);
++    SendFastbootInfoLine (Line);
++    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
++
++    DisRet = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_DISABLE, 0, &Out1, &Out2);
++    AsciiSPrint (Line, sizeof (Line),
++                 "disable: ret=0x%x",
++                 (UINT32)DisRet);
++    SendFastbootInfoLine (Line);
++    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
++
++    AfterDisRet = GhWdogSmcCall (GH_WDOG_SMC_STATUS, 0, 0, &AfterDisX1, &Out2);
++    AsciiSPrint (Line, sizeof (Line),
++                 "after_dis: ret=0x%x x1=0x%llx en=%u",
++                 (UINT32)AfterDisRet, AfterDisX1, (UINT32)(AfterDisX1 & 1ULL));
++    SendFastbootInfoLine (Line);
++    DEBUG ((EFI_D_WARN, "WdogTest: %a\n", Line));
++
++    if (EnabledAttempted && (((UINT32)DisRet != 0U) || ((AfterDisX1 & 1ULL) != 0ULL))) {
++      GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_DISABLE, 0, NULL, NULL);
++    }
++
++    if (((UINT32)InitRet == 0U) &&
++        ((UINT32)SetRet == 0U) &&
++        ((UINT32)EnRet == 0U) &&
++        ((UINT32)AfterEnRet == 0U) &&
++        ((UINT32)PetRet == 0U) &&
++        ((UINT32)DisRet == 0U) &&
++        ((UINT32)AfterDisRet == 0U) &&
++        ((AfterEnX1 & 1ULL) == 1ULL) &&
++        ((AfterDisX1 & 1ULL) == 0ULL)) {
++      FastbootOkay ("wdog probe PASS");
++    } else {
++      FastbootFail ("wdog probe failed");
++    }
++    return;
++  }
++
++  if ((AsciiStrLen (Ptr) >= 4) &&
++      ((Ptr[0] == 'b') || (Ptr[0] == 'B')) &&
++      ((Ptr[1] == 'i') || (Ptr[1] == 'I')) &&
++      ((Ptr[2] == 't') || (Ptr[2] == 'T')) &&
++      ((Ptr[3] == 'e') || (Ptr[3] == 'E')) &&
++      ((Ptr[4] == '\0') || (Ptr[4] == ' '))) {
++    UINT64 BiteMs = 2000ULL;
++    CONST CHAR8 *MsPtr = Ptr + 4;
++
++    while (*MsPtr == ' ') {
++      MsPtr++;
++    }
++    if (*MsPtr != '\0') {
++      if (!ParseFastbootUint64 (MsPtr, &BiteMs) ||
++          (BiteMs < 100ULL) || (BiteMs > 30000ULL)) {
++        FastbootFail ("Usage: fastboot oem wdog-test [status|probe|bite [ms]]");
++        return;
++      }
++    }
++
++    Ret = GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
++    if ((UINT32)Ret != 0U) {
++      AsciiSPrint (Line, sizeof (Line),
++                   "set_time(%u ms) failed: ret=0x%x",
++                   (UINT32)BiteMs, (UINT32)Ret);
++      SendFastbootInfoLine (Line);
++      FastbootFail ("wdog set_time failed");
++      return;
++    }
++
++    AsciiSPrint (Line, sizeof (Line),
++                 "wdog bite: bark=%u ms bite=%u ms",
++                 (UINT32)BiteMs, (UINT32)BiteMs);
++    SendFastbootInfoLine (Line);
++    SendFastbootInfoLine ("flushing logfs before arming...");
++    DEBUG ((EFI_D_ERROR, "WdogTest: arming bite (%u ms)...\n", (UINT32)BiteMs));
++    FlushMuRingLogToLogFs ("wdog-bite");
++
++    FastbootOkay ("wdog bite armed");
++    WaitForTransferComplete ();
++    gBS->Stall (150000);
++
++    GhWdogSmcCall (GH_WDOG_SMC_SET_TIME, BiteMs, BiteMs, &Out1, &Out2);
++    Ret = GhWdogSmcCall (GH_WDOG_SMC_MANAGE, GH_WDOG_OP_ENABLE, 0, &Out1, &Out2);
++    if ((UINT32)Ret == 0U) {
++      DEBUG ((EFI_D_ERROR, "WdogTest: enabled, spinning for bite...\n"));
++      for (;;) {
++        __asm__ __volatile__ ("nop");
++      }
++    }
++    DEBUG ((EFI_D_ERROR, "WdogTest: enable failed ret=0x%llx\n", Ret));
++    return;
++  }
++
++  FastbootFail ("Usage: fastboot oem wdog-test [status|probe|bite [ms]]");
++}
++
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4910,290 @@
+@@ -3024,6 +5107,290 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -20256,7 +20453,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3071,6 +5241,9 @@
+@@ -3071,6 +5438,9 @@
    }
  
    /* If State is TRUE that means set the unlock to true */
@@ -20266,7 +20463,7 @@
    if (State && !IsAllowUnlock) {
      FastbootFail ("Flashing Unlock is not allowed\n");
      return;
-@@ -3454,10 +5627,16 @@
+@@ -3454,10 +5824,16 @@
  {
    CHAR8 UnlockAbilityInfo[MAX_RSP_SIZE];
  
@@ -20283,7 +20480,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5707,10 @@
+@@ -3528,6 +5904,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -20294,7 +20491,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5925,7 @@
+@@ -3742,7 +6122,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -20303,7 +20500,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +5978,7 @@
+@@ -3795,7 +6175,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -20312,7 +20509,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +6009,25 @@
+@@ -3826,15 +6206,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -20343,7 +20540,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +6042,12 @@
+@@ -3849,10 +6239,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -20359,7 +20556,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3921,6 +6116,102 @@
+@@ -3921,6 +6313,102 @@
    return Status;
  }
  
@@ -20462,7 +20659,7 @@
  /* Registers all Stock commands, Publishes all stock variables
   * and partitiion sizes. base and size are the respective parameters
   * to the Fastboot Buffer used to store the downloaded image for flashing
-@@ -3986,6 +6277,22 @@
+@@ -3986,6 +6474,23 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -20482,10 +20679,11 @@
 +      {"oem clearindex", CmdOemClearIndex},
 +      {"oem verify-oem-rot", CmdOemVerifyOemRot},
 +      {"oem super-partition-state", CmdOemSuperPartitionState},
++      {"oem wdog-test", CmdOemWdogTest},
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +6301,7 @@
+@@ -3994,6 +6499,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -20493,7 +20691,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +6316,62 @@
+@@ -4008,14 +6514,62 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -20560,7 +20758,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6406,8 @@
+@@ -4050,6 +6604,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -20569,7 +20767,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4080,6 +6438,8 @@
+@@ -4080,6 +6636,8 @@
    for (i = 1; i < FastbootCmdCnt; i++)
      FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
  
@@ -20578,7 +20776,7 @@
    if (IsDynamicPartitionSupport ()) {
      FastbootRegister ("reboot-recovery", CmdRebootRecovery);
      FastbootRegister ("reboot-fastboot", CmdRebootFastboot);
-@@ -4126,3 +6486,9 @@
+@@ -4126,3 +6684,9 @@
  {
    return mState;
  }
