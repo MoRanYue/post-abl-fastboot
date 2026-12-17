@@ -436,7 +436,7 @@ def verify_universal_core(
         b"Boot to Android",
         b"Android (Trailing Boot)",
         b"Toggle Primary Boot OS",
-        b"Reboot to Post-ABL Fastboot",
+        b"Restart PABL\x00",
         b"Reboot to ABL",
         b"Reboot to EDL\x00",
         b"Boot to Alternate Slot",
@@ -663,6 +663,7 @@ def verify_universal_core(
         b"boot-linux-addr",
         b"boot-linux-dt",
         b"boot-linux-pre-ebs",
+        b"Reboot to Post-ABL Fastboot",
     ]:
         assert legacy_s not in ll_pe, (
             f"{img_path.name}: LinuxLoader still contains legacy/hardcoded string {legacy_s!r}"

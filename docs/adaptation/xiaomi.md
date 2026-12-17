@@ -6,7 +6,7 @@
 
 ## 已建档机型
 
-- `sm8750/xiaomi-haotian`（Xiaomi 15 Pro / `haotian` / 内部代号 `O2`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS3.0.3.0.WOBCNXM`（Android 16）线刷包构建并完成镜像静态校验，已实机验证可启动 PABL-FB，并集成 `OemPlatformLibXiaomi` 厂商扩展以兼容 HyperOS 4 NO_AVB 内核引导。具备 `1440x3200` LTPO CMD 模式屏幕适配、`HWFence Shmem` 内存隔离、8 个 Post-ABL DXE 二进制补丁（含 `EXFG` 只读 I2C 外置电量计支持）与 BootImg v4 输出。
+- `sm8750/xiaomi-haotian`（Xiaomi 15 Pro / `haotian` / 内部代号 `O2`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS3.0.3.0.WOBCNXM`（Android 16）提取固件构建并在 HyperOS 4（`OS4.0.5.0.XOBCN`）真机上完成实测验证。已通过 PABL-FB 启动、NO_AVB 内核引导（集成 `OemPlatformLibXiaomi` 厂商扩展）、FBE 用户数据解密，以及在保留用户数据的前提下自由切换有 PABL 与无 PABL 状态。具备 `1440x3200` LTPO CMD 模式屏幕适配、`HWFence Shmem` 内存隔离、8 个 Post-ABL DXE 二进制补丁（含 `EXFG` 只读 I2C 外置电量计支持）与 BootImg v4 输出。
 
 ## 硬件与固件基线（Xiaomi 15 Pro / `haotian`）
 
@@ -75,12 +75,19 @@ fastboot boot output/target/product/sm8750/xiaomi-haotian/nosb_debug/images/uefi
 
 3. Android OTA Bridge（`android_ota`）说明：`pabld` 会按 `ro.product.device = haotian` 自动使用 `gpt_holes=0` 策略，动态解析 `/dev/block/bootdevice/by-name`；若无需钉住无校验 `abl`/`xbl`，建议在 `/data/adb/pabl_ota/config.conf` 将 `pinned_partitions` 设为 `none`，仅保留 `TrailingBoot`、`flash-pabl` 与 `init_boot` 自动修补。
 
-## 待实机验证项目清单
+## 实机验证记录
 
-- 原厂 `abl.elf` 执行 `fastboot boot` 或引导 `boot_a` 时对 BootImg v4 载荷与显示帧缓冲交接的实际画面表现（特别是 `Panel_O2_42_02_0a_ltpo_dsc_cmd.xml` Command-Mode Auto-Refresh 与 `SimpleFbDxe` `WriteBackDataCacheRange()` 的连续刷新效果）。
-- `EXFG` 只读 `EFI_GetOneVbat` 经 `PmicDxe` 跳板在 Fastboot 菜单中上报的实时电池电压精度及 `UFS` / `USB` 在 Post-ABL 下的热插拔与高速传输稳定性。
-- 原厂 `abl` 与 `keymint.mbn` 在 `TrailingBoot` 与 `NO_AVB` 场景下的设备锁定状态及 FBE 密钥上下文（OEM RoT）兼容性。
-- 按键驱动（`ButtonsDxe` 音量上下键与电源键）在 PABL-FB 菜单中的响应及 `PM_PON_SOFT_SPARE(0x7148)` 定向重启标志兼容性。
+已实机验证项目（Xiaomi 15 Pro / HyperOS `OS4.0.5.0.XOBCN`）：
+
+- PABL-FB 菜单引导与画面输出：`Panel_O2_42_02_0a_ltpo_dsc_cmd.xml` Command-Mode Auto-Refresh、`SimpleFbDxe` 显示刷新、`logfs` 日志留存与 `KeyMint` NO_AVB 4 步状态注入（`Color=0, Unlocked=0, PkSrc=vbmeta_system_a`）均正常工作。
+- NO_AVB 内核引导通过：通过 `OemPlatformLibXiaomi` 清除 `InjectMiProductMountEntries` 的硬编码 `avb` 位（`0x0004D401 -> 0x00049401`），Android 一阶段与二阶段成功挂载并启动进入系统。
+- FBE 用户数据解密通过：`NoAVB KeyMint` 与原厂 KeyMint 上下文对齐，用户空间 `/data` 解密正常。
+- 有/无 PABL 无损自由切换：实机验证在刷入 PABL-FB（NO_AVB / TrailingBoot）与恢复原厂无 PABL 引导之间可自由往返切换，全程不丢失用户数据（操作前仍建议自行备份个人重要数据）。
+
+待进一步细测项目：
+
+- `EXFG` 只读 `EFI_GetOneVbat` 经 `PmicDxe` 跳板在 Fastboot 菜单中上报的实时电池电压长期精度及 `UFS` / `USB` 在 Post-ABL 下的热插拔与高速传输稳定性。
+- 按键驱动（`ButtonsDxe` 音量上下键与电源键）响应及 `PM_PON_SOFT_SPARE(0x7148)` 定向重启标志兼容性细节。
 
 ## 构建与校验命令
 

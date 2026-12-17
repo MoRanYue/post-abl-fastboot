@@ -159,7 +159,7 @@ STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
      OPTION_ITEM,
      0,
      TOGGLE_PRIMARY_OS},
-    {{"Reboot to Post-ABL Fastboot"},
+    {{"Restart PABL"},
      BIG_FACTOR,
      BGR_CYAN,
      BGR_BLACK,

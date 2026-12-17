@@ -18,7 +18,7 @@
 | 设备档案 | 机型与代号 | SoC 平台 | 状态 | 说明 |
 | --- | --- | --- | --- | --- |
 | `sm8750/lenovo-tb522` | Lenovo Legion Tab Y900 13"（TB522FU / mojito） | SM8750 | 已实机验证 | 完整支持、BootImg v4、含联想可选扩展与三洞 OTA 桥接 |
-| `sm8750/xiaomi-haotian` | Xiaomi 15 Pro（haotian / O2） | SM8750 | 编译校验档案 | 基于 OS3.0.3.0.WOBCNXM 提取固件构建（BootImg v4，待实机验证） |
+| `sm8750/xiaomi-haotian` | Xiaomi 15 Pro（haotian / O2） | SM8750 | 已实机验证 | BootImg v4，支持 NO_AVB 引导与 FBE 解密，支持有/无 PABL 无损自由切换 |
 | `sm8750/nubia-rm10` | Nubia RedMagic 10 Pro（NX789S） | SM8750 | 编译校验档案 | 基于通用空厂商实现构建（BootImg v3，待实机进一步完善） |
 
 其他厂商或新增机型请参阅下方多设备适配与厂商速查入口。
