@@ -38,7 +38,7 @@
   - 支持按 UFS LUN 刷入分区表（`fastboot flash partition:<LUN>`，默认不擦除 LUN 数据）
   - 支持 `fastboot fetch` 导出设备物理分区用于排查与备份
   - 支持 `fastboot boot` 与多类型刷入目标
-  - 兼容 `fastboot stage emergencyunlockpplz` + `fastboot oem unlock-go`：校验暂存令牌后持久置位 FRP 允许解锁位，再进入 AOSP 标准解锁确认流程
+  - 兼容 `fastboot stage emergencyunlockplz` + `fastboot oem unlock-go`：校验暂存令牌后持久置位 FRP 允许解锁位，再进入 AOSP 标准解锁确认流程
 - NO_AVB 高级支持：在解锁并关闭校验的设备上支持通过 `fastboot boot` 或 `kernel_boot` 引导内核、查询或清零 RPMB 回滚索引（具体风险请先评估相关说明）
 - 按厂商隔离的可选设备扩展：联想专有信息（如设备序列号、区域一致性、硬件主板标识等）与通用核心完全隔离，按各设备档案声明按需启用，互不干扰
 - 防意外切槽：启动时自动维护当前 A/B 槽位健康状态，防止多次重启后被动切槽

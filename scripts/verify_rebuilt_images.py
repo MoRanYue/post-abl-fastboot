@@ -344,10 +344,10 @@ def verify_universal_core(
 ) -> None:
     vcfg = cfg["verify"]
     sec_tok = (vcfg.get("sec_finder_token") or "PakalaSecFinder").encode("ascii")
-    stage_token = ROOT / "emergencyunlockpplz"
+    stage_token = ROOT / "emergencyunlockplz"
     assert stage_token.is_file(), "Missing AOSP fastboot stage token helper file"
-    assert stage_token.read_bytes() == b"emergencyunlockpplz", (
-        "emergencyunlockpplz must contain exactly 19 ASCII bytes without a trailing newline"
+    assert stage_token.read_bytes() == b"emergencyunlockplz", (
+        "emergencyunlockplz must contain exactly 18 ASCII bytes without a trailing newline"
     )
 
     assert sec_tok in pei_pe, f"{img_path.name}: PeiUniCore missing {sec_tok!r}"
@@ -494,10 +494,10 @@ def verify_universal_core(
         b"allow-rpmb-operations\x00",
         b"allow-rpmb-operations: 1 (volatile)\x00",
         b"oem unlock-go\x00",
-        b"emergencyunlockpplz\x00",
+        b"emergencyunlockplz\x00",
         b"Usage: fastboot oem unlock-go\x00",
         b"Device already unlocked\x00",
-        b"Stage emergencyunlockpplz first\x00",
+        b"Stage emergencyunlockplz first\x00",
         b"Failed to persist FRP allow-unlock: %r\x00",
         b"oem rpmb-info\x00",
         b"Usage: fastboot oem rpmb-info [all]\x00",

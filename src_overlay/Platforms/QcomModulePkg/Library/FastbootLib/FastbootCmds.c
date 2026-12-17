@@ -261,7 +261,7 @@ STATIC FASTBOOT_CMD *cmdlist;
 STATIC UINT32 IsAllowUnlock;
 STATIC BOOLEAN mAllowRpmbOperations = FALSE;
 #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-STATIC CONST CHAR8 mEmergencyUnlockStageMagic[] = "emergencyunlockpplz";
+STATIC CONST CHAR8 mEmergencyUnlockStageMagic[] = "emergencyunlockplz";
 #endif
 
 STATIC BOOLEAN
@@ -6072,7 +6072,7 @@ CmdOemUnlockGo (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 
   if (!IsEmergencyUnlockStageValid ()) {
-    FastbootFail ("Stage emergencyunlockpplz first");
+    FastbootFail ("Stage emergencyunlockplz first");
     return;
   }
 

@@ -4,21 +4,21 @@
 
 本文档介绍在 `FastbootLib` 与 `FastbootCmds` 中实现的物理分区导出命令、AOSP `unlock_critical` 关键分区门控、RPMB 易失性门控开关以及其他扩展 Fastboot 命令。
 
-## 兼容解锁入口：`stage emergencyunlockpplz` + `oem unlock-go`
+## 兼容解锁入口：`stage emergencyunlockplz` + `oem unlock-go`
 
-本固件提供面向 AOSP `fastboot` 客户端的兼容解锁入口，将两步命令映射到现有 AOSP 解锁状态机。标准 AOSP `fastboot stage <file>` 是主机侧命令，实际线上发送的是 `download:<len>` 与文件原始字节，设备不会收到文件名或 `stage` 字符串。仓库根目录的 `emergencyunlockpplz` 为固定 19 字节 ASCII 令牌文件（无换行）。
+本固件提供面向 AOSP `fastboot` 客户端的兼容解锁入口，将两步命令映射到现有 AOSP 解锁状态机。标准 AOSP `fastboot stage <file>` 是主机侧命令，实际线上发送的是 `download:<len>` 与文件原始字节，设备不会收到文件名或 `stage` 字符串。仓库根目录的 `emergencyunlockplz` 为固定 18 字节 ASCII 令牌文件（无换行）。
 
 在仓库根目录执行：
 
 ```powershell
-fastboot stage emergencyunlockpplz
+fastboot stage emergencyunlockplz
 fastboot oem unlock-go
 ```
 
 处理顺序与边界：
 
 - `stage` 仅把令牌下载到 Fastboot 缓冲区，不写盘，也不改变解锁状态。
-- `oem unlock-go` 先校验暂存载荷必须与 `emergencyunlockpplz` 完全一致。未先 stage、载荷不符、带多余参数或设备已解锁时返回 `FAIL`，且不写 FRP。
+- `oem unlock-go` 先校验暂存载荷必须与 `emergencyunlockplz` 完全一致。未先 stage、载荷不符、带多余参数或设备已解锁时返回 `FAIL`，且不写 FRP。
 - 校验通过后读取 `frp` 最后一块，只把该块最后一个字节设为 `0x01`，回写并调用 `FlushBlocks`。只有持久化成功才把内存中的 `IsAllowUnlock` 置为 1；FRP 原本已是 `0x01` 时跳过写盘，直接更新内存状态。
 - 随后调用与 `fastboot flashing unlock` 相同的 `SetDeviceUnlock (UNLOCK, TRUE)`。显示菜单可用时仍显示 AOSP 解锁确认界面并等待音量键/电源键选择；确认后由现有 `SetDeviceUnlockValue` 写入 RPMB 解锁状态、清除设备状态，并在 `misc` 写入清除用户数据消息后重启进入 recovery。没有显示菜单支持时沿用 AOSP 逻辑直接执行同一解锁值设置流程。
 
