@@ -326,6 +326,7 @@ echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."
 READELF_BIN="$(command -v llvm-readelf || echo "${NDK_BIN}/llvm-readelf")"
 "$READELF_BIN" -n "$STAGE_DIR/bin/pabl_ue_shim" "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/bin/pabld" | grep -E "File:|BTI|PAC" || true
 "$READELF_BIN" -Ws "$STAGE_DIR/lib64/libpabl_ue_hook.so" | grep "_ZN4aidl7android8hardware4boot13BpBootControl17setActiveBootSlotEi"
+"$READELF_BIN" -Ws "$STAGE_DIR/lib64/libpabl_ue_hook.so" | grep "_ZN7android6binder20LazyServiceRegistrar11getInstanceEv"
 
 if [[ -e "$STAGE_DIR/system" ]]; then
     echo "ERROR: $STAGE_DIR/system must not exist (zero-metamodule layout required)." >&2

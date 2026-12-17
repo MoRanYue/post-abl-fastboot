@@ -81,7 +81,7 @@ HyperOS 4（如 `OS4.0.5.0.XOBCN`）一阶段 `/init`（或 KSU-LKM 下的 `/ini
 fastboot boot output/target/product/sm8750/xiaomi-haotian/nosb_debug/images/uefi_haotian_nosb_v4.img
 ```
 
-3. Android OTA Bridge（`android_ota`）说明：当 `/data/adb/pabl_ota/config.conf` 保持 `gpt_holes=auto`（或显式设为 `gpt_holes=haotian`）时，`pabld` 会按 `ro.product.device = haotian` / `ro.product.model = 2410DPN6CC` 自动启用内置 `haotian` 三洞 LUN4 影子预设（`vbmeta_a`: LBA `164998..165029` / 32 sectors，`pvmfw_a`: LBA `244822..245077` / 256 sectors，`pvmfw_b`: LBA `482444..482699` / 256 sectors），解决 NO_AVB 去除 `vbmeta_a`/`pvmfw_a`/`pvmfw_b` 后 `update_engine` 报错缺少分区的问题，并动态解析 `/dev/block/bootdevice/by-name`；若未升级到内置 `haotian` 预设的新版模块包，可临时设置 `gpt_holes=vbmeta_a:164998:32,pvmfw_a:244822:256,pvmfw_b:482444:256`。若无需钉住无校验 `abl`/`xbl`，建议将 `pinned_partitions` 设为 `none`，仅保留 `TrailingBoot`、`flash-pabl` 与 `init_boot` 自动修补。
+3. Android OTA Bridge（`android_ota`）说明：当 `/data/adb/pabl_ota/config.conf` 保持 `gpt_holes=auto`（或显式设为 `gpt_holes=haotian`）时，`pabld` 会按 `ro.product.device = haotian` / `ro.product.model = 2410DPN6CC` 自动启用内置 `haotian` 三洞 LUN4 影子预设（`vbmeta_a`: LBA `164998..165029` / 32 sectors，`pvmfw_a`: LBA `244822..245077` / 256 sectors，`pvmfw_b`: LBA `482444..482699` / 256 sectors），解决 NO_AVB 去除 `vbmeta_a`/`pvmfw_a`/`pvmfw_b` 后 `update_engine` 报错缺少分区的问题，并动态解析 `/dev/block/bootdevice/by-name`；同时针对 HyperOS 4 的 `update_engine_lazy` 懒加载服务架构与 KernelSU `ksu` 域权限，模块自动识别 `update_engine_lazy` / `update_engine_resident` 并通过 `LazyServiceRegistrar::forcePersist(true)` 保持私有命名空间钩子常驻，避免无客户端自动退出导致丢失影子设备。若无需钉住无校验 `abl`/`xbl`，建议将 `pinned_partitions` 设为 `none`，仅保留 `TrailingBoot`、`flash-pabl` 与 `init_boot` 自动修补。
 
 ## 实机验证记录
 

@@ -252,3 +252,33 @@ ndk::ScopedAStatus BpBootControl::setActiveBootSlot(int32_t in_slot)
 }
 
 } // namespace aidl::android::hardware::boot
+
+extern "C" __attribute__((visibility("default")))
+void *_ZN7android6binder20LazyServiceRegistrar11getInstanceEv(void)
+{
+    using GetInstFn = void *(*)(void);
+    using ForcePersistFn = void (*)(void *, bool);
+    static int g_persisted = 0;
+
+    auto real_get_inst = reinterpret_cast<GetInstFn>(
+        dlsym(RTLD_NEXT, "_ZN7android6binder20LazyServiceRegistrar11getInstanceEv"));
+    if (!real_get_inst) {
+        kmsg_log("pabl_ue_hook: dlsym LazyServiceRegistrar::getInstance failed\n");
+        return nullptr;
+    }
+
+    void *inst = real_get_inst();
+    if (inst && __atomic_exchange_n(&g_persisted, 1, __ATOMIC_ACQ_REL) == 0) {
+        auto real_force_persist = reinterpret_cast<ForcePersistFn>(
+            dlsym(RTLD_NEXT, "_ZN7android6binder20LazyServiceRegistrar12forcePersistEb"));
+        if (real_force_persist) {
+            real_force_persist(inst, true);
+            kmsg_log("pabl_ue_hook: enabled LazyServiceRegistrar::forcePersist(true)\n");
+            __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
+                                "Enabled LazyServiceRegistrar::forcePersist(true)");
+        } else {
+            kmsg_log("pabl_ue_hook: dlsym forcePersist failed\n");
+        }
+    }
+    return inst;
+}

@@ -100,6 +100,7 @@ static int g_global_ue_mounted = 0;
 static int g_ue_hook_active = 0;
 #ifdef __ANDROID__
 static int g_ue_reinject_req = 0;
+static char g_ue_service_name[64] = "update_engine";
 #endif
 static volatile sig_atomic_t g_running = 1;
 static volatile int g_listen_fd = -1;
@@ -3656,17 +3657,64 @@ static int is_shutdown_active(void)
     return 0;
 }
 
+static int detect_ue_service_name(char *out_svc, size_t out_sz,
+                                  char *out_state, size_t state_sz)
+{
+    static const char *const candidates[] = {
+        "update_engine",
+        "update_engine_resident",
+        "update_engine_lazy",
+    };
+    const size_t n = sizeof(candidates) / sizeof(candidates[0]);
+
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < n; i++) {
+            char prop_key[96];
+            char val[PROP_VALUE_MAX] = {0};
+            snprintf(prop_key, sizeof(prop_key), "init.svc.%s", candidates[i]);
+            if (read_prop_value(prop_key, val, sizeof(val)) == 0 && val[0] != '\0') {
+                if ((pass == 0 && strcmp(val, "running") == 0) || pass == 1) {
+                    if (out_svc && out_sz > 0) {
+                        snprintf(out_svc, out_sz, "%s", candidates[i]);
+                    }
+                    if (out_state && state_sz > 0) {
+                        snprintf(out_state, state_sz, "%s", val);
+                    }
+                    return 1;
+                }
+            }
+        }
+    }
+    if (out_svc && out_sz > 0) out_svc[0] = '\0';
+    if (out_state && state_sz > 0) out_state[0] = '\0';
+    return 0;
+}
+
 static int wait_for_zygote_and_ue_ready(void)
 {
+    char svc_name[64] = {0};
+    char svc_state[PROP_VALUE_MAX] = {0};
+
     while (g_running) {
-        char val[PROP_VALUE_MAX] = {0};
-        if (read_prop_value("init.svc.update_engine", val, sizeof(val)) == 0 &&
-            strcmp(val, "running") == 0) {
-            break;
+        if (detect_ue_service_name(svc_name, sizeof(svc_name),
+                                   svc_state, sizeof(svc_state))) {
+            if (strcmp(svc_state, "running") == 0) {
+                break;
+            }
+            char bc[PROP_VALUE_MAX] = {0};
+            if (read_prop_value("sys.boot_completed", bc, sizeof(bc)) == 0 &&
+                strcmp(bc, "1") == 0) {
+                break;
+            }
         }
-        (void)wait_prop_eq("init.svc.update_engine", "running", 1000);
+        sleep_interruptible_ms(200);
     }
     if (!g_running) return -1;
+
+    pthread_mutex_lock(&g_ue_lock);
+    snprintf(g_ue_service_name, sizeof(g_ue_service_name), "%s", svc_name);
+    pthread_mutex_unlock(&g_ue_lock);
+    log_msg("INFO", "Detected update_engine service '%s' (state=%s)", svc_name, svc_state);
 
     int confirmed = 0;
     pid_t last_zpid = -1;
@@ -3709,30 +3757,49 @@ static int perform_transient_ue_hook(int force_reinject)
     if (!g_running) return -1;
     if (prepare_tmpfs_hook_assets() != 0) return -1;
 
-    pid_t cur_pid = find_service_pid("update_engine", "update_engine", 1);
+    char svc_name[64] = {0};
+    char svc_state[PROP_VALUE_MAX] = {0};
+    if (!detect_ue_service_name(svc_name, sizeof(svc_name),
+                                svc_state, sizeof(svc_state))) {
+        pthread_mutex_lock(&g_ue_lock);
+        snprintf(svc_name, sizeof(svc_name), "%s",
+                 g_ue_service_name[0] ? g_ue_service_name : "update_engine");
+        pthread_mutex_unlock(&g_ue_lock);
+    } else {
+        pthread_mutex_lock(&g_ue_lock);
+        snprintf(g_ue_service_name, sizeof(g_ue_service_name), "%s", svc_name);
+        pthread_mutex_unlock(&g_ue_lock);
+    }
+
+    char svc_prop[96];
+    snprintf(svc_prop, sizeof(svc_prop), "init.svc.%s", svc_name);
+
+    pid_t cur_pid = find_service_pid(svc_name, "update_engine", 1);
     if (!force_reinject && cur_pid > 1 && is_proc_loaded_hook(cur_pid)) {
         pthread_mutex_lock(&g_ue_lock);
         ensure_global_ue_unmounted_locked();
         g_hooked_ue_pid = cur_pid;
         g_ue_hook_active = 1;
         pthread_mutex_unlock(&g_ue_lock);
-        log_msg("INFO", "update_engine pid=%d already carries libpabl_ue_hook.so", (int)cur_pid);
+        log_msg("INFO", "update_engine (svc=%s, pid=%d) already carries libpabl_ue_hook.so",
+                svc_name, (int)cur_pid);
         return 0;
     }
 
     int64_t t_start = monotonic_now_ms();
-    char svc_state[PROP_VALUE_MAX] = {0};
-    if (read_prop_value("init.svc.update_engine", svc_state, sizeof(svc_state)) != 0 ||
+    svc_state[0] = '\0';
+    if (read_prop_value(svc_prop, svc_state, sizeof(svc_state)) != 0 ||
         strcmp(svc_state, "stopped") != 0) {
-        if (__system_property_set("ctl.stop", "update_engine") != 0) {
-            log_msg("ERROR", "__system_property_set(ctl.stop, update_engine) failed");
+        if (__system_property_set("ctl.stop", svc_name) != 0) {
+            log_msg("ERROR", "__system_property_set(ctl.stop, %s) failed", svc_name);
             return -1;
         }
-        if (wait_prop_eq("init.svc.update_engine", "stopped", 5000) != 0) {
+        if (wait_prop_eq(svc_prop, "stopped", 5000) != 0) {
             if (!g_running) return -1;
             svc_state[0] = '\0';
-            (void)read_prop_value("init.svc.update_engine", svc_state, sizeof(svc_state));
-            log_msg("WARN", "ctl.stop update_engine timed out (state=%s)", svc_state[0] ? svc_state : "unknown");
+            (void)read_prop_value(svc_prop, svc_state, sizeof(svc_state));
+            log_msg("WARN", "ctl.stop %s timed out (state=%s)", svc_name,
+                    svc_state[0] ? svc_state : "unknown");
             return -1;
         }
     }
@@ -3746,20 +3813,20 @@ static int perform_transient_ue_hook(int force_reinject)
     if (mount(PABL_SHIM_PATH, PABL_SYS_UE_PATH, NULL, MS_BIND, NULL) != 0) {
         int merr = errno;
         pthread_mutex_unlock(&g_ue_lock);
-        log_msg("ERROR", "transient bind-mount %s -> %s failed: %s",
-                PABL_SHIM_PATH, PABL_SYS_UE_PATH, strerror(merr));
-        (void)__system_property_set("ctl.start", "update_engine");
+        log_msg("ERROR", "transient bind-mount %s -> %s failed (svc=%s): %s",
+                PABL_SHIM_PATH, PABL_SYS_UE_PATH, svc_name, strerror(merr));
+        (void)__system_property_set("ctl.start", svc_name);
         return -1;
     }
     (void)mount(NULL, PABL_SYS_UE_PATH, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY, NULL);
     g_global_ue_mounted = 1;
     pthread_mutex_unlock(&g_ue_lock);
 
-    if (__system_property_set("ctl.start", "update_engine") != 0) {
+    if (__system_property_set("ctl.start", svc_name) != 0) {
         pthread_mutex_lock(&g_ue_lock);
         ensure_global_ue_unmounted_locked();
         pthread_mutex_unlock(&g_ue_lock);
-        log_msg("ERROR", "__system_property_set(ctl.start, update_engine) failed");
+        log_msg("ERROR", "__system_property_set(ctl.start, %s) failed", svc_name);
         return -1;
     }
 
@@ -3779,11 +3846,12 @@ static int perform_transient_ue_hook(int force_reinject)
 
     int64_t elapsed = monotonic_now_ms() - t_start;
     if (ok) {
-        log_msg("INFO", "Transient update_engine hook succeeded in %lld ms (pid=%d, global mount detached)",
-                (long long)elapsed, (int)hooked_pid);
+        log_msg("INFO", "Transient update_engine hook succeeded in %lld ms (svc=%s, pid=%d, global mount detached)",
+                (long long)elapsed, svc_name, (int)hooked_pid);
         return 0;
     }
-    log_msg("ERROR", "Transient update_engine hook failed/timed out after %lld ms", (long long)elapsed);
+    log_msg("ERROR", "Transient update_engine hook failed/timed out after %lld ms (svc=%s)",
+            (long long)elapsed, svc_name);
     return -1;
 }
 
@@ -3868,13 +3936,21 @@ static void *ue_hook_manager_thread(void *arg)
             continue;
         }
 
+        char svc_name[64];
         pthread_mutex_lock(&g_ue_lock);
         g_ue_hook_active = 0;
+        snprintf(svc_name, sizeof(svc_name), "%s",
+                 g_ue_service_name[0] ? g_ue_service_name : "update_engine");
         pthread_mutex_unlock(&g_ue_lock);
 
-        log_msg("WARN", "update_engine pid=%d exited unexpectedly; waiting to re-inject hook", (int)pid);
+        log_msg("WARN", "update_engine (svc=%s, pid=%d) exited unexpectedly; re-injecting hook",
+                svc_name, (int)pid);
         sleep_interruptible_ms(300);
-        (void)wait_prop_eq("init.svc.update_engine", "running", 5000);
+        if (strcmp(svc_name, "update_engine_lazy") != 0) {
+            char svc_prop[96];
+            snprintf(svc_prop, sizeof(svc_prop), "init.svc.%s", svc_name);
+            (void)wait_prop_eq(svc_prop, "running", 5000);
+        }
     }
     return NULL;
 }
