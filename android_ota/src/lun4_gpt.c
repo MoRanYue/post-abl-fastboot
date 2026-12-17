@@ -19,6 +19,13 @@ static const pabl_gpt_hole_def_t TB522_GPT_HOLES[] = {
 };
 #define TB522_GPT_HOLE_COUNT (sizeof(TB522_GPT_HOLES) / sizeof(TB522_GPT_HOLES[0]))
 
+static const pabl_gpt_hole_def_t HAOTIAN_GPT_HOLES[] = {
+    { "vbmeta_a", 164998ULL, 32ULL,  SELINUX_CTX_VENDOR_AB_BLK, 0 },
+    { "pvmfw_a",  244822ULL, 256ULL, SELINUX_CTX_VENDOR_AB_BLK, 0 },
+    { "pvmfw_b",  482444ULL, 256ULL, SELINUX_CTX_VENDOR_AB_BLK, 1 },
+};
+#define HAOTIAN_GPT_HOLE_COUNT (sizeof(HAOTIAN_GPT_HOLES) / sizeof(HAOTIAN_GPT_HOLES[0]))
+
 static uint32_t read_le32(const uint8_t *p)
 {
     return ((uint32_t)p[0]) |
@@ -77,16 +84,44 @@ static int is_tb522_alias(const char *device_key)
             strcasecmp(device_key, "sm8750/lenovo-tb522") == 0);
 }
 
-static int copy_tb522_holes(pabl_gpt_hole_def_t *out, size_t max_out, size_t *out_count)
+static int is_haotian_alias(const char *device_key)
 {
-    size_t n = (TB522_GPT_HOLE_COUNT <= max_out) ? TB522_GPT_HOLE_COUNT : max_out;
+    if (!device_key || !device_key[0]) return 0;
+    return (strcasecmp(device_key, "haotian") == 0 ||
+            strcasecmp(device_key, "2410DPN6CC") == 0 ||
+            strcasecmp(device_key, "xiaomi-haotian") == 0 ||
+            strcasecmp(device_key, "sm8750/xiaomi-haotian") == 0);
+}
+
+static int lookup_builtin_preset(const char *device_key,
+                                 const pabl_gpt_hole_def_t **out_src,
+                                 size_t *out_src_count)
+{
+    if (is_tb522_alias(device_key)) {
+        *out_src = TB522_GPT_HOLES;
+        *out_src_count = TB522_GPT_HOLE_COUNT;
+        return 1;
+    }
+    if (is_haotian_alias(device_key)) {
+        *out_src = HAOTIAN_GPT_HOLES;
+        *out_src_count = HAOTIAN_GPT_HOLE_COUNT;
+        return 1;
+    }
+    return 0;
+}
+
+static int copy_hole_preset(const pabl_gpt_hole_def_t *src, size_t src_count,
+                            pabl_gpt_hole_def_t *out, size_t max_out,
+                            size_t *out_count)
+{
+    size_t n = (src_count <= max_out) ? src_count : max_out;
     if (out && n > 0) {
         for (size_t i = 0; i < n; i++) {
-            out[i] = TB522_GPT_HOLES[i];
+            out[i] = src[i];
         }
     }
     if (out_count) *out_count = n;
-    return (n == TB522_GPT_HOLE_COUNT) ? 0 : -1;
+    return (n == src_count) ? 0 : -1;
 }
 
 static int parse_u64_strict(const char *s, uint64_t *out_val)
@@ -117,11 +152,13 @@ size_t pabl_builtin_gpt_holes_for_device(const char *device_key,
                                          pabl_gpt_hole_def_t *out,
                                          size_t max_out)
 {
-    if (!is_tb522_alias(device_key)) {
+    const pabl_gpt_hole_def_t *src = NULL;
+    size_t src_count = 0;
+    if (!lookup_builtin_preset(device_key, &src, &src_count)) {
         return 0;
     }
     size_t n = 0;
-    (void)copy_tb522_holes(out, max_out, &n);
+    (void)copy_hole_preset(src, src_count, out, max_out, &n);
     return n;
 }
 
@@ -155,12 +192,14 @@ int pabl_parse_gpt_holes_spec(const char *spec,
         return 0;
     }
 
-    if (is_tb522_alias(trimmed)) {
+    const pabl_gpt_hole_def_t *preset_src = NULL;
+    size_t preset_count = 0;
+    if (lookup_builtin_preset(trimmed, &preset_src, &preset_count)) {
         size_t n = 0;
-        if (copy_tb522_holes(out, max_out, &n) != 0) {
+        if (copy_hole_preset(preset_src, preset_count, out, max_out, &n) != 0) {
             if (err && err_sz > 0) {
-                snprintf(err, err_sz, "tb522 preset exceeds max_out (%zu < %zu)",
-                         max_out, TB522_GPT_HOLE_COUNT);
+                snprintf(err, err_sz, "%s preset exceeds max_out (%zu < %zu)",
+                         trimmed, max_out, preset_count);
             }
             return -1;
         }

@@ -33,7 +33,7 @@ ksud_kmi=auto
 update_manifest_url=https://raw.githubusercontent.com/WASDDestroy/tb522fu-edk2-bootloader/main/update.json
 # Device identifier for multi-device update.json matching and built-in GPT hole presets (`auto` uses ro.product.device / ro.product.model).
 device_id=auto
-# LUN4 GPT holes: `auto` (TB522 3-hole preset on mojito/TB522FU, disabled elsewhere), `none`, `tb522`, or `name:first_lba:num_lbas[:selinux_ctx],...`.
+# LUN4 GPT holes: `auto` (built-in 3-hole presets on mojito/TB522FU and haotian/2410DPN6CC, disabled elsewhere), `none`, `tb522`, `haotian`, or `name:first_lba:num_lbas[:selinux_ctx],...`.
 gpt_holes=auto
 EOF
 fi

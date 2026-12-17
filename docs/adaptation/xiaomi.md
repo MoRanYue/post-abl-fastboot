@@ -10,7 +10,7 @@
 
 ## 硬件与固件基线（Xiaomi 15 Pro / `haotian`）
 
-- 机型 / 代号 / 型号：Xiaomi 15 Pro / `haotian` / `24101PNB7C`（`O2`）
+- 机型 / 代号 / 型号：Xiaomi 15 Pro / `haotian` / `24101PNB7C` / `2410DPN6CC`（`O2`）
 - SoC / 平台：Qualcomm SM8750（`Pakala`）
 - 显示面板：`1440x3200` LTPO Single-DSI Command-Mode OLED（`Panel_O2_42_02_0a_ltpo_dsc_cmd.xml` 与 `sprconfig_o2_42_02_0a_dsc_cmd.xml`，启用 `DSIEnableAutoRefresh` 与 DSC 1.2）
 - 引导分区布局：LUN4 上的 `boot_a`/`boot_b`（96 MiB）承载内核、`init_boot_a`/`init_boot_b`（8 MiB）承载通用 GKI ramdisk、`vendor_boot_a`/`vendor_boot_b`（96 MiB）与 `dtbo_a` 承载厂商 ramdisk 与设备树；原厂固件包包含 `logfs`（8 MiB）与 `misc`（4 MiB）分区
@@ -81,7 +81,7 @@ HyperOS 4（如 `OS4.0.5.0.XOBCN`）一阶段 `/init`（或 KSU-LKM 下的 `/ini
 fastboot boot output/target/product/sm8750/xiaomi-haotian/nosb_debug/images/uefi_haotian_nosb_v4.img
 ```
 
-3. Android OTA Bridge（`android_ota`）说明：`pabld` 会按 `ro.product.device = haotian` 自动使用 `gpt_holes=0` 策略，动态解析 `/dev/block/bootdevice/by-name`；若无需钉住无校验 `abl`/`xbl`，建议在 `/data/adb/pabl_ota/config.conf` 将 `pinned_partitions` 设为 `none`，仅保留 `TrailingBoot`、`flash-pabl` 与 `init_boot` 自动修补。
+3. Android OTA Bridge（`android_ota`）说明：当 `/data/adb/pabl_ota/config.conf` 保持 `gpt_holes=auto`（或显式设为 `gpt_holes=haotian`）时，`pabld` 会按 `ro.product.device = haotian` / `ro.product.model = 2410DPN6CC` 自动启用内置 `haotian` 三洞 LUN4 影子预设（`vbmeta_a`: LBA `164998..165029` / 32 sectors，`pvmfw_a`: LBA `244822..245077` / 256 sectors，`pvmfw_b`: LBA `482444..482699` / 256 sectors），解决 NO_AVB 去除 `vbmeta_a`/`pvmfw_a`/`pvmfw_b` 后 `update_engine` 报错缺少分区的问题，并动态解析 `/dev/block/bootdevice/by-name`；若未升级到内置 `haotian` 预设的新版模块包，可临时设置 `gpt_holes=vbmeta_a:164998:32,pvmfw_a:244822:256,pvmfw_b:482444:256`。若无需钉住无校验 `abl`/`xbl`，建议将 `pinned_partitions` 设为 `none`，仅保留 `TrailingBoot`、`flash-pabl` 与 `init_boot` 自动修补。
 
 ## 实机验证记录
 

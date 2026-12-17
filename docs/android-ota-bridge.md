@@ -4,7 +4,7 @@
 
 本文档说明如何在保留 NO_AVB 分区布局、PABL-FB 引导程序及可用 `abl` / `xbl` 启动链部件的前提下，使联想官方增量与全量 A/B OTA 在 Android 15/17（ZUXOS）上正常完成块级 diff 与写入，并在切槽生效前自动完成 PABL-FB 无损迁移与启动链回填。由于 PABL-FB 已将 KeyMint OEM RoT 与 FRS 上下文与原厂 `AVB2` 完全对齐，即便某次 OTA 意外覆盖或清除了 PABL-FB，在同系统版本/补丁级别的目标槽位还原原厂引导镜像与 GPT4 后仍可正常解密 `/data` 而不丢失用户数据；本桥接模块主要承担 OTA 流程留存与免手动回刷的增强职责，而非数据存亡的单一风险点。
 
-## 背景与可配置 LUN4 洞分区表（默认仅针对 TB522FU 启用）
+## 背景与可配置 LUN4 洞分区表（默认仅针对已建档三洞机型启用）
 
 早期 TB522FU 方案为进入 `NO_AVB` 需要按当前活动槽位切换两套 LUN4 分区表（分别保留非活动槽的 `pvmfw`）。实测表明，TB522FU 原厂 ABL 仅检查当前活动槽位的 `pvmfw_<active>`；当在 LUN4 GPT（参见仓库预置的 `partition_table/Both_GPT_main4_A.bin`、`partition_table/Both_GPT_main4_B.bin`，或使用 `scripts/gpt_tool.py` 基于本机原厂备份现场生成）中同时移除 `vbmeta_a`（`idx 14`，LBA `137946..137961`）、`pvmfw_a`（`idx 29`，LBA `217754..218009`）与 `pvmfw_b`（`idx 62`，LBA `428308..428563`）且保持 `bak_lba=1048575`、`last_lba=1048570` 时，A/B 双槽均可直接稳定启动，且具备以下优势：
 
@@ -13,8 +13,11 @@
 
 从多设备重构后，上述三洞参数不再无条件全局硬编码，而是由 `/data/adb/pabl_ota/config.conf` 中的 `device_id` 与 `gpt_holes`（默认 `auto`）控制：
 
-- 当 `gpt_holes=auto` 时，`pabld` 仅在检测到 `mojito` / `TB522FU` / `lenovo-tb522`（来自 `device_id` 或 `ro.product.device` / `ro.product.model`）时自动启用 TB522 三洞方案；其他所有机型自动设为空洞表（`gpt_holes=0`），跳过 LUN4 整盘校验与洞 loop 创建。
-- 若非 TB522 机型确实存在自定义洞布局，可显式配置 `gpt_holes=name:first_lba:num_lbas[:selinux_ctx],...` 或 `gpt_holes=none`；语法校验失败时守护进程保持 fail-closed，禁止放行 `MIGRATE`。
+- 当 `gpt_holes=auto` 时，`pabld` 会按内置预设为已建档的三洞 NO_AVB 机型自动启用对应 LUN4 影子洞：
+  - `tb522`（`mojito` / `TB522FU` / `lenovo-tb522`）：`vbmeta_a`（LBA `137946..137961`）、`pvmfw_a`（LBA `217754..218009`）、`pvmfw_b`（LBA `428308..428563`）。
+  - `haotian`（`Xiaomi 15 Pro` / `haotian` / `2410DPN6CC` / `xiaomi-haotian`）：`vbmeta_a`（LBA `164998..165029`）、`pvmfw_a`（LBA `244822..245077`）、`pvmfw_b`（LBA `482444..482699`）。
+  - 其他未建档机型在 `gpt_holes=auto` 下自动设为空洞表（`gpt_holes=0`），跳过 LUN4 整盘校验与洞 loop 创建。
+- 也支持显式指定 `gpt_holes=tb522`、`gpt_holes=haotian`、自定义 `gpt_holes=name:first_lba:num_lbas[:selinux_ctx],...` 或 `gpt_holes=none`；语法校验失败时守护进程保持 fail-closed，禁止放行 `MIGRATE`。
 - 平台 `by-name` 路径亦不再假定 `1d84000.ufshc`，而是运行时优先解析 `/dev/block/bootdevice/by-name` 及 `/dev/block/platform/soc/*.ufshc/by-name`。
 - 若设备无需钉住无校验启动链分区，支持配置 `pinned_partitions=none`，此时跳过 `pinned/` 与 `stock/slot_*/abl,xbl` 的基线检查及写回。
 

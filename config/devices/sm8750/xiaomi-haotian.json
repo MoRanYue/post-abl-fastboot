@@ -3,7 +3,7 @@
   "silicon": "Sm8750",
   "device": "xiaomi-haotian",
   "product_tag": "HAOTIAN",
-  "aliases": ["haotian", "24101PNB7C", "Xiaomi 15 Pro", "xiaomi-haotian"],
+  "aliases": ["haotian", "24101PNB7C", "2410DPN6CC", "Xiaomi 15 Pro", "xiaomi-haotian"],
   "package": "PakalaPkg",
   "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
   "fd_filename": "SM8750_EFI.fd",
