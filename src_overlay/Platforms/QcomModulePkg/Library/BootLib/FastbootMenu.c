@@ -130,78 +130,159 @@ STATIC CHAR8 mLastLateNightRawMsg[MAX_MSG_SIZE];
 STATIC BOOLEAN mLastLateNightShown;
 STATIC BOOLEAN mLateNightRefreshInitialized;
 
-STATIC MENU_MSG_INFO mFastbootOptionTitle[] = {
-    {{"START"},
+#define FB_MENU_LABEL_START             "START"
+#define FB_MENU_LABEL_REBOOT_SUBMENU    "Reboot >"
+#define FB_MENU_LABEL_TOGGLE_PRIMARY_OS "Toggle Primary Boot OS"
+
+#define FB_MENU_LABEL_REBOOT_PABL_FB    "Reboot > PABL-FB"
+#define FB_MENU_LABEL_REBOOT_BOOTLOADER "Reboot > Bootloader"
+#define FB_MENU_LABEL_REBOOT_RECOVERY   "Reboot > Recovery"
+#define FB_MENU_LABEL_REBOOT_FASTBOOTD  "Reboot > FastbootD"
+#define FB_MENU_LABEL_REBOOT_ANDROID    "Reboot > Android"
+#define FB_MENU_LABEL_REBOOT_ESP        "Reboot > ESP"
+#define FB_MENU_LABEL_REBOOT_EDL        "Reboot > EDL"
+#define FB_MENU_LABEL_REBOOT_POWEROFF   "Reboot > Power Off"
+#define FB_MENU_LABEL_REBOOT_BACK       "Reboot > Back"
+
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_START) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Main menu START exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_SUBMENU) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Main menu Reboot > exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_TOGGLE_PRIMARY_OS) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Main menu Toggle Primary Boot OS exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_PABL_FB) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Reboot submenu PABL-FB exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_BOOTLOADER) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Reboot submenu Bootloader exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_RECOVERY) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Reboot submenu Recovery exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_FASTBOOTD) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Reboot submenu FastbootD exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_ANDROID) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Reboot submenu Android exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_ESP) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Reboot submenu ESP exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_EDL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Reboot submenu EDL exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_POWEROFF) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Reboot submenu Power Off exceeds single line width");
+STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_BACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
+               "Reboot submenu Back exceeds single line width");
+
+STATIC MENU_MSG_INFO mFastbootMainOptions[] = {
+    {{FB_MENU_LABEL_START},
      BIG_FACTOR,
      BGR_GREEN,
      BGR_BLACK,
      OPTION_ITEM,
      0,
      RESTART},
-    {{"Boot to ESP"},
+    {{FB_MENU_LABEL_REBOOT_SUBMENU},
      BIG_FACTOR,
      BGR_CYAN,
      BGR_BLACK,
      OPTION_ITEM,
      0,
-     BOOT_ESP},
-    {{"Boot to Android"},
-     BIG_FACTOR,
-     BGR_GREEN,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     BOOT_ANDROID},
-    {{"Toggle Primary Boot OS"},
+     FASTBOOT_SUBMENU_REBOOT},
+    {{FB_MENU_LABEL_TOGGLE_PRIMARY_OS},
      BIG_FACTOR,
      BGR_YELLOW,
      BGR_BLACK,
      OPTION_ITEM,
      0,
      TOGGLE_PRIMARY_OS},
-    {{"Restart PABL"},
+};
+
+STATIC MENU_MSG_INFO mFastbootRebootOptions[] = {
+    {{FB_MENU_LABEL_REBOOT_PABL_FB},
      BIG_FACTOR,
      BGR_CYAN,
      BGR_BLACK,
      OPTION_ITEM,
      0,
      REBOOT_POST_ABL_FASTBOOT},
-    {{"Reboot to ABL"},
+    {{FB_MENU_LABEL_REBOOT_BOOTLOADER},
      BIG_FACTOR,
      BGR_RED,
      BGR_BLACK,
      OPTION_ITEM,
      0,
      FASTBOOT},
-    {{"Recovery mode"},
+    {{FB_MENU_LABEL_REBOOT_RECOVERY},
      BIG_FACTOR,
      BGR_RED,
      BGR_BLACK,
      OPTION_ITEM,
      0,
-     RECOVER},
-    {{"Reboot to EDL"},
+     REBOOT_RECOVERY},
+    {{FB_MENU_LABEL_REBOOT_FASTBOOTD},
+     BIG_FACTOR,
+     BGR_RED,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     REBOOT_FASTBOOTD},
+    {{FB_MENU_LABEL_REBOOT_ANDROID},
+     BIG_FACTOR,
+     BGR_GREEN,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     REBOOT_ANDROID},
+    {{FB_MENU_LABEL_REBOOT_ESP},
+     BIG_FACTOR,
+     BGR_CYAN,
+     BGR_BLACK,
+     OPTION_ITEM,
+     0,
+     REBOOT_ESP},
+    {{FB_MENU_LABEL_REBOOT_EDL},
      BIG_FACTOR,
      BGR_RED,
      BGR_BLACK,
      OPTION_ITEM,
      0,
      REBOOT_EDL},
-    {{"Power off"},
+    {{FB_MENU_LABEL_REBOOT_POWEROFF},
      BIG_FACTOR,
      BGR_WHITE,
      BGR_BLACK,
      OPTION_ITEM,
      0,
      POWEROFF},
-    {{"Boot to Alternate Slot"},
+    {{FB_MENU_LABEL_REBOOT_BACK},
      BIG_FACTOR,
      BGR_YELLOW,
      BGR_BLACK,
      OPTION_ITEM,
      0,
-     ALTERNATE_SLOT},
+     FASTBOOT_SUBMENU_BACK},
 };
+
+typedef struct {
+  FASTBOOT_MENU_PAGE_ID PageId;
+  FASTBOOT_MENU_PAGE_ID ParentPageId;
+  MENU_MSG_INFO         *Options;
+  UINT32                OptionCount;
+  UINT32                SavedIndex;
+} FASTBOOT_MENU_PAGE;
+
+STATIC FASTBOOT_MENU_PAGE mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAX] = {
+    [FASTBOOT_MENU_PAGE_MAIN] = {
+        FASTBOOT_MENU_PAGE_MAIN,
+        FASTBOOT_MENU_PAGE_MAIN,
+        mFastbootMainOptions,
+        (UINT32)ARRAY_SIZE (mFastbootMainOptions),
+        0U},
+    [FASTBOOT_MENU_PAGE_REBOOT] = {
+        FASTBOOT_MENU_PAGE_REBOOT,
+        FASTBOOT_MENU_PAGE_MAIN,
+        mFastbootRebootOptions,
+        (UINT32)ARRAY_SIZE (mFastbootRebootOptions),
+        0U},
+};
+
+STATIC FASTBOOT_MENU_PAGE_ID mActiveFastbootPage = FASTBOOT_MENU_PAGE_MAIN;
 
 STATIC CONST MENU_COLOR_SPAN mFastbootPromptSpans[] = {
     {"Gemini", 0x4796E3U, 0x9177C7U},
@@ -657,24 +738,43 @@ UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
   UINT32 Location = 0;
   UINT32 Height = 0;
   MENU_MSG_INFO *FastbootLineInfo = NULL;
+  MENU_MSG_INFO *ItemCopy = NULL;
+  CONST FASTBOOT_MENU_PAGE *Page = NULL;
+
+  if (mActiveFastbootPage >= FASTBOOT_MENU_PAGE_MAX) {
+    return EFI_INVALID_PARAMETER;
+  }
+  Page = &mFastbootMenuPages[mActiveFastbootPage];
+  if ((Page->Options == NULL) || (OptionItem >= Page->OptionCount)) {
+    return EFI_INVALID_PARAMETER;
+  }
 
   FastbootLineInfo = AllocateZeroPool (sizeof (MENU_MSG_INFO));
-  if (FastbootLineInfo == NULL) {
+  ItemCopy = AllocateZeroPool (sizeof (MENU_MSG_INFO));
+  if ((FastbootLineInfo == NULL) || (ItemCopy == NULL)) {
+    if (FastbootLineInfo != NULL) {
+      FreePool (FastbootLineInfo);
+    }
+    if (ItemCopy != NULL) {
+      FreePool (ItemCopy);
+    }
     DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool.\n"));
     return EFI_OUT_OF_RESOURCES;
   }
 
+  CopyMem (ItemCopy, &Page->Options[OptionItem], sizeof (MENU_MSG_INFO));
+
   SetMenuMsgInfo (FastbootLineInfo, "__________", COMMON_FACTOR,
-                  mFastbootOptionTitle[OptionItem].FgColor,
-                  mFastbootOptionTitle[OptionItem].BgColor, LINEATION, Location,
+                  ItemCopy->FgColor,
+                  ItemCopy->BgColor, LINEATION, Location,
                   NOACTION);
   Status = DrawMenu (FastbootLineInfo, &Height);
   if (Status != EFI_SUCCESS)
     goto Exit;
   Location += Height;
 
-  mFastbootOptionTitle[OptionItem].Location = Location;
-  Status = DrawMenu (&mFastbootOptionTitle[OptionItem], &Height);
+  ItemCopy->Location = Location;
+  Status = DrawMenu (ItemCopy, &Height);
   if (Status != EFI_SUCCESS)
     goto Exit;
   Location += Height;
@@ -686,6 +786,8 @@ UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation)
   Location += Height;
 
 Exit:
+  FreePool (ItemCopy);
+  ItemCopy = NULL;
   FreePool (FastbootLineInfo);
   FastbootLineInfo = NULL;
 
@@ -696,11 +798,79 @@ Exit:
 }
 
 STATIC EFI_STATUS
+ApplyFastbootMenuPage (IN OPTION_MENU_INFO *OptionMenuInfo,
+                       IN FASTBOOT_MENU_PAGE_ID PageId,
+                       IN UINT32 InitialIndex,
+                       OUT UINT32 *pLocation OPTIONAL)
+{
+  FASTBOOT_MENU_PAGE *Page = NULL;
+  UINT32 i;
+  UINT32 SelectedIndex;
+  UINT32 OptionItem;
+
+  if ((OptionMenuInfo == NULL) || (PageId >= FASTBOOT_MENU_PAGE_MAX)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Page = &mFastbootMenuPages[PageId];
+  if ((Page->Options == NULL) || (Page->OptionCount == 0U) ||
+      (Page->OptionCount > OPTION_ACTION_MAX)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  mActiveFastbootPage = PageId;
+  SelectedIndex = (InitialIndex < Page->OptionCount) ? InitialIndex : 0U;
+
+  OptionMenuInfo->Info.MsgInfo = Page->Options;
+  OptionMenuInfo->Info.OptionNum = Page->OptionCount;
+  OptionMenuInfo->Info.OptionIndex = SelectedIndex;
+  OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
+  for (i = 0; i < Page->OptionCount; i++) {
+    OptionMenuInfo->Info.OptionItems[i] = i;
+  }
+
+  OptionItem = OptionMenuInfo->Info.OptionItems[SelectedIndex];
+  return UpdateFastbootOptionItem (OptionItem, pLocation);
+}
+
+EFI_STATUS
+EnterFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo,
+                      IN FASTBOOT_MENU_PAGE_ID PageId)
+{
+  if ((OptionMenuInfo == NULL) || (PageId >= FASTBOOT_MENU_PAGE_MAX) ||
+      (mActiveFastbootPage >= FASTBOOT_MENU_PAGE_MAX)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  mFastbootMenuPages[mActiveFastbootPage].SavedIndex =
+      OptionMenuInfo->Info.OptionIndex;
+  return ApplyFastbootMenuPage (OptionMenuInfo, PageId, 0U, NULL);
+}
+
+EFI_STATUS
+ExitFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo)
+{
+  FASTBOOT_MENU_PAGE_ID ParentId;
+  UINT32 SavedIndex;
+
+  if ((OptionMenuInfo == NULL) ||
+      (mActiveFastbootPage >= FASTBOOT_MENU_PAGE_MAX)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  ParentId = mFastbootMenuPages[mActiveFastbootPage].ParentPageId;
+  if (ParentId >= FASTBOOT_MENU_PAGE_MAX) {
+    ParentId = FASTBOOT_MENU_PAGE_MAIN;
+  }
+  SavedIndex = mFastbootMenuPages[ParentId].SavedIndex;
+  return ApplyFastbootMenuPage (OptionMenuInfo, ParentId, SavedIndex, NULL);
+}
+
+STATIC EFI_STATUS
 FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
 {
   EFI_STATUS Status = EFI_SUCCESS;
   UINT32 Location = 0;
-  UINT32 OptionItem = 0;
   UINT32 Height = 0;
   UINT32 i = 0;
   CHAR8 StrTemp[MAX_RSP_SIZE] = "";
@@ -719,13 +889,12 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   mLastLateNightShown = FALSE;
   mLateNightRefreshInitialized = FALSE;
 
-  OptionMenuInfo->Info.MsgInfo = mFastbootOptionTitle;
-  for (i = 0; i < ARRAY_SIZE (mFastbootOptionTitle); i++) {
-    OptionMenuInfo->Info.OptionItems[i] = i;
+  for (i = 0; i < FASTBOOT_MENU_PAGE_MAX; i++) {
+    mFastbootMenuPages[i].SavedIndex = 0U;
   }
-  OptionItem =
-      OptionMenuInfo->Info.OptionItems[OptionMenuInfo->Info.OptionIndex];
-  Status = UpdateFastbootOptionItem (OptionItem, &Location);
+
+  Status = ApplyFastbootMenuPage (OptionMenuInfo, FASTBOOT_MENU_PAGE_MAIN, 0U,
+                                  &Location);
   if (Status != EFI_SUCCESS)
     return Status;
 
@@ -922,7 +1091,8 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
   }
 
   OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
-  OptionMenuInfo->Info.OptionNum = ARRAY_SIZE (mFastbootOptionTitle);
+  OptionMenuInfo->Info.OptionNum =
+      mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAIN].OptionCount;
 
   return Status;
 }

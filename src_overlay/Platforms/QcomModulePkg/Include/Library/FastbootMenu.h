@@ -29,8 +29,20 @@
 #ifndef _FASTBOOTMENU_H_
 #define _FASTBOOTMENU_H_
 
+#include <Library/DrawUI.h>
+
 #define POST_ABL_ONESHOT_NONE           0U
 #define POST_ABL_ONESHOT_FASTBOOT_MENU  1U
+#define POST_ABL_ONESHOT_ANDROID        2U
+#define POST_ABL_ONESHOT_ESP            3U
+
+#define FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS 22U
+
+typedef enum {
+  FASTBOOT_MENU_PAGE_MAIN = 0,
+  FASTBOOT_MENU_PAGE_REBOOT,
+  FASTBOOT_MENU_PAGE_MAX
+} FASTBOOT_MENU_PAGE_ID;
 
 #define POST_ABL_PRIMARY_BOOT_FASTBOOT  0U
 #define POST_ABL_PRIMARY_BOOT_ESP       1U
@@ -87,6 +99,11 @@ VOID RefreshFastbootRegionInfo (VOID);
 VOID RefreshFastbootSuperInfo (VOID);
 EFI_STATUS
 UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation);
+EFI_STATUS
+EnterFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo,
+                      IN FASTBOOT_MENU_PAGE_ID PageId);
+EFI_STATUS
+ExitFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo);
 BOOLEAN IsBootToEspRequested (VOID);
 VOID RequestBootToEsp (VOID);
 VOID ClearBootToEspRequest (VOID);
@@ -105,8 +122,13 @@ BOOLEAN IsScreenLogDisplayEnabled (VOID);
 EFI_STATUS SetScreenLogDisplayEnabled (IN BOOLEAN Enabled);
 BOOLEAN IsRecordEarlyKlogEnabled (VOID);
 EFI_STATUS SetRecordEarlyKlogEnabled (IN BOOLEAN Enabled);
+EFI_STATUS RequestPostAblOneShotAction (IN UINT8 OneShotAction);
 EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 VOID RebootToPostAblFastboot (VOID);
+EFI_STATUS RebootToRecoveryCold (VOID);
+EFI_STATUS RebootToFastbootD (VOID);
+EFI_STATUS RebootToAndroid (VOID);
+EFI_STATUS RebootToEsp (VOID);
 EFI_STATUS ReadPostAblUpdateHint (OUT PABL_UPDATE_HINT *OutHint);
 EFI_STATUS ReadPostAblRtcAnchor (OUT PABL_RTC_ANCHOR *OutAnchor);
 BOOLEAN IsPostAblUpdateAvailable (OUT CHAR8 *OutVerName OPTIONAL,

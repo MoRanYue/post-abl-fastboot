@@ -250,7 +250,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
 | `fastboot oem toggle-log-display <0\|1>` | 持久化切换 `LinuxLoader` 阶段屏幕文本日志输出开关（PrePi / DXE 默认静默以保留原厂开机 Logo，不带参数查询当前状态，不影响 `logfs` 归档） |
 | `fastboot oem record-early-klog <0\|1>` | 持久化切换是否录制 `t=0` 早期内核 `ramoops`（默认 `0` 使用原厂 `/soc/qcom_ramoops`；设 `1` 时注入 `0xF3000000` 参数并禁用 `/soc/qcom_ramoops` 以归档 `\KERNEL\KLOG*.TXT`） |
-| `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot to EDL` 触发，锁定态与解锁态均可用） |
+| `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot > EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
 | `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态与尾随内核公钥覆写状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
 | `fastboot oem super-partition-state [all]` | 解析 AOSP `liblp` 元数据并核验 `super` 主/备 Geometry 与 Metadata SHA-256、组配额、各逻辑分区偏移范围及文件系统魔数、TB522 当前槽位 7 个必需逻辑分区完整性与 VAB 快照态；健康返回 `OKAY`，检出异常返回 `FAIL`（传入 `all` 展开每个 Extent 明细） |

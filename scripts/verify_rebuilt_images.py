@@ -436,15 +436,57 @@ def verify_universal_core(
 
     banner_model = vcfg.get("banner_model") or ""
     abl_product = vcfg.get("abl_product") or ""
+    menu_labels = [
+        "START",
+        "Reboot >",
+        "Toggle Primary Boot OS",
+        "Reboot > PABL-FB",
+        "Reboot > Bootloader",
+        "Reboot > Recovery",
+        "Reboot > FastbootD",
+        "Reboot > Android",
+        "Reboot > ESP",
+        "Reboot > EDL",
+        "Reboot > Power Off",
+        "Reboot > Back",
+    ]
+    exp_res = vcfg.get("expected_resolution") or []
+    max_chars_big = 22
+    if len(exp_res) == 2:
+        res_w, res_h = int(exp_res[0]), int(exp_res[1])
+        is_hor = res_w >= res_h
+        num_per_row = 80 if is_hor else 45
+        max_row_target = 25 if is_hor else 33
+        sf1 = (res_w // 8) // num_per_row
+        sf2 = (res_h // 19) // max_row_target
+        sf = min(sf1, sf2)
+        if sf < 2:
+            sf = 1
+        elif sf > 4:
+            sf = 4
+        max_chars_big = (res_w // 8) // (sf * 2)
+    for lbl in menu_labels:
+        assert len(lbl) <= 22, (
+            f"{img_path.name}: menu label {lbl!r} ({len(lbl)} chars) exceeds tightest portrait 1-line bound (22)"
+        )
+        assert len(lbl) <= max_chars_big, (
+            f"{img_path.name}: menu label {lbl!r} ({len(lbl)} chars) exceeds {exp_res} BIG_FACTOR 1-line bound ({max_chars_big})"
+        )
+
     core_ll_strings = [
-        b"Boot to ESP",
-        b"Boot to Android",
+        b"START\x00",
+        b"Reboot >\x00",
+        b"Toggle Primary Boot OS\x00",
+        b"Reboot > PABL-FB\x00",
+        b"Reboot > Bootloader\x00",
+        b"Reboot > Recovery\x00",
+        b"Reboot > FastbootD\x00",
+        b"Reboot > Android\x00",
+        b"Reboot > ESP\x00",
+        b"Reboot > EDL\x00",
+        b"Reboot > Power Off\x00",
+        b"Reboot > Back\x00",
         b"Android (Trailing Boot)",
-        b"Toggle Primary Boot OS",
-        b"Restart PABL\x00",
-        b"Reboot to ABL",
-        b"Reboot to EDL\x00",
-        b"Boot to Alternate Slot",
         b"oem reboot-post-abl",
         b"oem reboot-edl\x00",
         b"oem boot-android\x00",
@@ -452,6 +494,13 @@ def verify_universal_core(
         b"PM_PON_SOFT_SPARE(0x7148)",
         b"Post-ABL misc cfg CRC mismatch",
         b"LinuxLoader: Post-ABL Fastboot one-shot flag detected",
+        b"LinuxLoader: Post-ABL one-shot target detected (%u)",
+        b"One-shot BootFromEsp returned: %r, entering Fastboot...",
+        b"One-shot BootFromTrailingKernel returned: %r, entering Fastboot...",
+        b"RebootToRecoveryCold: WriteRecoveryMessage failed: %r",
+        b"RebootToFastbootD: WriteRecoveryMessage failed: %r",
+        b"RebootToAndroid: failed to write misc flag: %r",
+        b"RebootToEsp: failed to write misc flag: %r",
         "EDL".encode("utf-16le") + b"\x00\x00",
         "\\EFI\\BOOT\\BOOTAA64.EFI".encode("utf-16le"),
         b"Error Reading the secure state",
@@ -675,6 +724,12 @@ def verify_universal_core(
         b"boot-linux-dt",
         b"boot-linux-pre-ebs",
         b"Reboot to Post-ABL Fastboot",
+        b"Boot to ESP\x00",
+        b"Boot to Android\x00",
+        b"Restart PABL\x00",
+        b"Reboot to ABL\x00",
+        b"Reboot to EDL\x00",
+        b"Boot to Alternate Slot\x00",
     ]:
         assert legacy_s not in ll_pe, (
             f"{img_path.name}: LinuxLoader still contains legacy/hardcoded string {legacy_s!r}"

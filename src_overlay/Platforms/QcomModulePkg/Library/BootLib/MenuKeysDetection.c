@@ -813,12 +813,18 @@ TogglePrimaryBootOs (VOID)
 }
 
 EFI_STATUS
-RequestPostAblFastbootOneShot (VOID)
+RequestPostAblOneShotAction (IN UINT8 OneShotAction)
 {
   return WritePostAblMiscCfg (GetPrimaryBootTarget (),
-                              POST_ABL_ONESHOT_FASTBOOT_MENU,
+                              OneShotAction,
                               IsScreenLogDisplayEnabled (),
                               IsRecordEarlyKlogEnabled ());
+}
+
+EFI_STATUS
+RequestPostAblFastbootOneShot (VOID)
+{
+  return RequestPostAblOneShotAction (POST_ABL_ONESHOT_FASTBOOT_MENU);
 }
 
 VOID
@@ -831,6 +837,74 @@ RebootToPostAblFastboot (VOID)
             Status));
   }
   RebootDevice (NORMAL_MODE);
+}
+
+EFI_STATUS
+RebootToRecoveryCold (VOID)
+{
+  EFI_STATUS Status = WriteRecoveryMessage (RECOVERY_BOOT_RECOVERY);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "RebootToRecoveryCold: WriteRecoveryMessage failed: %r\n",
+            Status));
+    return Status;
+  }
+  gST->ConOut->ClearScreen (gST->ConOut);
+  RebootDevice (NORMAL_MODE);
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+RebootToFastbootD (VOID)
+{
+  EFI_STATUS Status;
+
+  if (!IsDynamicPartitionSupport ()) {
+    DEBUG ((EFI_D_ERROR,
+            "RebootToFastbootD: dynamic partitions not supported\n"));
+    return EFI_UNSUPPORTED;
+  }
+
+  Status = WriteRecoveryMessage (RECOVERY_BOOT_FASTBOOT);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "RebootToFastbootD: WriteRecoveryMessage failed: %r\n",
+            Status));
+    return Status;
+  }
+  gST->ConOut->ClearScreen (gST->ConOut);
+  RebootDevice (NORMAL_MODE);
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+RebootToAndroid (VOID)
+{
+  EFI_STATUS Status = RequestPostAblOneShotAction (POST_ABL_ONESHOT_ANDROID);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "RebootToAndroid: failed to write misc flag: %r\n",
+            Status));
+    return Status;
+  }
+  gST->ConOut->ClearScreen (gST->ConOut);
+  RebootDevice (NORMAL_MODE);
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+RebootToEsp (VOID)
+{
+  EFI_STATUS Status = RequestPostAblOneShotAction (POST_ABL_ONESHOT_ESP);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "RebootToEsp: failed to write misc flag: %r\n",
+            Status));
+    return Status;
+  }
+  gST->ConOut->ClearScreen (gST->ConOut);
+  RebootDevice (NORMAL_MODE);
+  return EFI_SUCCESS;
 }
 
 STATIC VOID
@@ -906,6 +980,29 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
   EFI_STATUS Status = EFI_SUCCESS;
   EFI_GUID Ptype = gEfiMiscPartitionGuid;
   MemCardType CardType = UNKNOWN;
+
+  switch (Reason) {
+  case FASTBOOT_SUBMENU_REBOOT:
+    EnterFastbootSubmenu (MsgInfo, FASTBOOT_MENU_PAGE_REBOOT);
+    return;
+  case FASTBOOT_SUBMENU_BACK:
+    ExitFastbootSubmenu (MsgInfo);
+    return;
+  case REBOOT_RECOVERY:
+    RebootToRecoveryCold ();
+    return;
+  case REBOOT_FASTBOOTD:
+    RebootToFastbootD ();
+    return;
+  case REBOOT_ANDROID:
+    RebootToAndroid ();
+    return;
+  case REBOOT_ESP:
+    RebootToEsp ();
+    return;
+  default:
+    break;
+  }
 
   /* Clear the screen */
   gST->ConOut->ClearScreen (gST->ConOut);

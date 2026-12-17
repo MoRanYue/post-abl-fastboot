@@ -479,6 +479,17 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     DEBUG ((EFI_D_WARN,
             "LinuxLoader: Post-ABL Fastboot one-shot flag detected\n"));
     BootIntoFastboot = TRUE;
+  } else if ((OneShotAction == POST_ABL_ONESHOT_ANDROID) ||
+             (OneShotAction == POST_ABL_ONESHOT_ESP)) {
+    DEBUG ((EFI_D_WARN,
+            "LinuxLoader: Post-ABL one-shot target detected (%u)\n",
+            OneShotAction));
+    Status = GetKeyPress (&KeyPressed);
+    if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
+      BootIntoFastboot = TRUE;
+    } else {
+      BootIntoFastboot = FALSE;
+    }
   } else if (GetPrimaryBootTarget () != POST_ABL_PRIMARY_BOOT_FASTBOOT) {
     Status = GetKeyPress (&KeyPressed);
     if (Status == EFI_SUCCESS && KeyPressed == FastbootHotkey) {
@@ -593,7 +604,17 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   FlushPrevLogsToLogFs ();
 
   if (!BootIntoFastboot) {
-    if (BootIntoRecovery) {
+    if (OneShotAction == POST_ABL_ONESHOT_ESP) {
+      Status = BootFromEsp (ImageHandle);
+      DEBUG ((EFI_D_ERROR,
+              "One-shot BootFromEsp returned: %r, entering Fastboot...\n",
+              Status));
+    } else if (OneShotAction == POST_ABL_ONESHOT_ANDROID) {
+      Status = BootFromTrailingKernel (FALSE, SilentBootMode, BootReasonAlarm);
+      DEBUG ((EFI_D_ERROR,
+              "One-shot BootFromTrailingKernel returned: %r, entering Fastboot...\n",
+              Status));
+    } else if (BootIntoRecovery) {
       Status = BootFromTrailingKernel (TRUE, SilentBootMode, BootReasonAlarm);
       DEBUG ((EFI_D_ERROR,
               "Recovery BootFromTrailingKernel returned: %r, entering Fastboot...\n",

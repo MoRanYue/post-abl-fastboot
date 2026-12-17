@@ -6,15 +6,15 @@
 
 ## BDS 与 Fastboot 菜单启动链路
 
-BDS 阶段移除了多余的启动项，直接引导 `LinuxLoader.efi`，进入带有 `Boot to ESP`（`\EFI\BOOT\BOOTAA64.EFI`）选项的 Fastboot UI。菜单顶部的提示语为 `Post-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)` / `Volume up/down to browse menu, Power to select`，其中 `DrawUI.c` 通过 `DrawMenuWithColorSpans()` 结合 `ColumnInfoArray` 对 `Gemini` 按字符执行 `#4796E3` 到 `#9177C7` 的逐字 RGB 渐变重绘，并对 `DeepSeek` 使用 `#4D6BFE` 纯色重绘。
+BDS 阶段移除了多余的启动项，直接引导 `LinuxLoader.efi`，进入带有二级 `Reboot >` 子菜单与 `Toggle Primary Boot OS` 开关的 Fastboot UI。主菜单仅保留 `START`、`Reboot >` 与 `Toggle Primary Boot OS` 三项，全部冷重启及电源控制统一收归至 `Reboot >` 二级菜单（`PABL-FB`、`Bootloader`、`Recovery`、`FastbootD`、`Android`、`ESP`、`EDL`、`Power Off`、`Back`）；切换二级菜单时仅局部重绘顶部选项栏，保留中部设备信息与底部 1/3 调试日志窗口。菜单顶部的提示语为 `Post-ABL Fastboot (PABL-FB) for TB522FU by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)` / `Volume up/down to browse menu, Power to select`，其中 `DrawUI.c` 通过 `DrawMenuWithColorSpans()` 结合 `ColumnInfoArray` 对 `Gemini` 按字符执行 `#4796E3` 到 `#9177C7` 的逐字 RGB 渐变重绘，并对 `DeepSeek` 使用 `#4D6BFE` 纯色重绘。
 
 ## 定向 `PM_PON_SOFT_SPARE`（`PMK8550 SDAM_2 0x7148`）写入
 
-为使 `Reboot to ABL` 与 `fastboot reboot bootloader` 能够真正冷重启进入原厂 ABL Fastboot，实现采取了最小化定向写入策略：
+为使 `Reboot > Bootloader` 与 `fastboot reboot bootloader` 能够真正冷重启进入原厂 ABL Fastboot，实现采取了最小化定向写入策略：
 
 - 保留 `SPMIDxe` / `PmicDxe` 启动期的全部 PMIC 写屏蔽补丁不动。
 - 仅在 `ShutdownServices.c` 的 `RebootDevice()` 即将重启前，通过未修改的 `gQcomSpmiProtocolGuid`（`ReadLong` / `WriteLong`）按需写入 `PMK8550 SDAM_2` 地址 `0x7148`（仅操作 `bits[7:1]`，保留 `bit 0`）。
-- 当执行 `NORMAL_MODE`（`Restart PABL` / `fastboot reboot`）且对应位域已清零时，不产生额外的 SPMI 写操作。
+- 当执行 `NORMAL_MODE`（`Reboot > PABL-FB` / `fastboot reboot` 等）且对应位域已清零时，不产生额外的 SPMI 写操作。
 
 > [!CAUTION]
 > **请勿移除启动期 PMIC 写屏蔽补丁或向未验证的 PMIC / SPMI 寄存器执行写操作，错误的电源管理寄存器写入可能导致供电异常或永久损坏设备硬件。**
@@ -23,7 +23,7 @@ BDS 阶段移除了多余的启动项，直接引导 `LinuxLoader.efi`，进入�
 
 Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高通 9008（EDL）下载模式，且与联想 Android 侧策略保持一致，在锁定态与解锁态下均不设额外门控：
 
-- 触发入口：在 Fastboot 菜单中选择 `Reboot to EDL`（`DrawUI.h` 中定义 `REBOOT_EDL`，由 `FastbootMenu.c` 呈现、`MenuKeysDetection.c` 分派），或在主机端执行 `fastboot oem reboot-edl`（`FastbootCmds.c` 中的 `CmdOemRebootEdl`，命令速查见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)），两条路径统一调用 `RebootDevice(EMERGENCY_DLOAD)`。
+- 触发入口：在 Fastboot 菜单中选择 `Reboot >` 后选 `Reboot > EDL`（`DrawUI.h` 中定义 `REBOOT_EDL`，由 `FastbootMenu.c` 呈现、`MenuKeysDetection.c` 分派），或在主机端执行 `fastboot oem reboot-edl`（`FastbootCmds.c` 中的 `CmdOemRebootEdl`，命令速查见 [Fastboot 扩展命令与安全门控](fastboot-commands.md)），两条路径统一调用 `RebootDevice(EMERGENCY_DLOAD)`。
 - Fastboot 与 `ResetRuntimeDxe` 调用链路：
   - `ShutdownServices.c` 在 `RebootReason == EMERGENCY_DLOAD` 时跳过 `PM_PON_SOFT_SPARE`（`0x7148`）写入，等待未完成的刷写结束并将环形日志刷盘至 `logfs` 后，调用 `gRT->ResetSystem(EfiResetPlatformSpecific, EFI_SUCCESS, StrSize(L"EDL"), L"EDL")`。
   - 原厂 `ResetRuntimeDxe.efi` 匹配 `L"EDL"` 后，经 `UEFI Config Lib` 从 `PlatformConfigurationMapLib.c` 读取 `DloadCookieAddr`（`0x01FD9000`，对应 SM8750 `TCSR_BOOT_MISC_DETECT`），直接通过 `smc #0` 调用 `TZ_IO_ACCESS_WRITE_ID`（`0x02000502`）清除旧 dump 标志并写入 `0x1`（`bit 0`，EDL 模式标志），同时调用 `TZ_CONFIG_HW_FOR_RAM_DUMP_ID`（`0x02000109`，非调试机返回失败时仅记录日志而不中断流程）。
@@ -42,9 +42,9 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 - 持久化默认启动目标：保存 `Toggle Primary Boot OS` 设置，在 `Post-ABL Fastboot`（`0`）、`UEFI ESP`（`1`）与 `Android (Trailing Boot)`（`2`）三种模式之间循环切换（向后兼容旧版 0/1 布局）。
 - 持久化屏幕日志开关：`DisableScreenLog`（位于原 `Reserved[20]` 首字节，向后兼容全 0 旧布局），由 `fastboot oem toggle-log-display <0|1>` 读写；PrePi 与 DXE 阶段通过 `FbConInitSilentBoot()` 默认保持屏显静默以保留原厂开机 Logo（仍写入 `MU_RING_LOG`），`LinuxLoader` 连接块设备后读取 `misc` 决定是否开启屏显（开启前先通过 `BackUpBootLogoBltBuffer()` 备份原厂开机 Logo，避免 `fastboot boot` 还原出旧日志画面），严重异常输出（`SerialPortWriteCritical`）及 `logfs` 归档不受屏蔽影响。
 - 持久化早期内核日志开关：`RecordEarlyKlog`（紧随 `DisableScreenLog`，向后兼容全 0 旧布局，默认 `0`），由 `fastboot oem record-early-klog <0|1>` 读写；为 `0` 时使用原厂 `/soc/qcom_ramoops` 避免冲突，为 `1` 时注入 `0xF3000000` `ramoops` 参数并在 DTB 中禁用 `/soc/qcom_ramoops` 以启用 `\KERNEL\` 早期日志录制。
-- 一次性菜单停留标志：供 `Restart PABL` 与 `fastboot oem reboot-post-abl` 使用；进入 `LinuxLoader` 后立即消费并清零该一次性标记，平时保持只读不写。
-- 启动行为：当默认启动目标设为 `UEFI ESP` 或 `Android (Trailing Boot)` 时，正常开机或执行 `fastboot reboot` 将自动引导对应目标；通过菜单 `Restart PABL`、`fastboot oem reboot-post-abl` 或开机按住进 PABL 快捷键（默认为 `Vol Down`；小米设备通过 `OemPlatformLibXiaomi` 覆写为同时按住 `Vol Up + Vol Down`，对应 `SCAN_ESC`）可停留在 Fastboot 菜单；选择菜单 `START`、`Boot to ESP`、`Boot to Android`、`Recovery mode` 或执行 `fastboot continue` / `fastboot oem boot-android` / `fastboot oem boot-recovery` 可立即引导目标系统。
-- Recovery 判定与接力规则：由于原厂 ABL 在启动时会消费并清零 `PM_PON_SOFT_SPARE` 中的重启原因，Post-ABL Fastboot 除解析 `misc` 偏移 `0` 的 BCB（`RecoveryInit()`）外，还通过 `IsStockAblRecoveryHandoff()` 检测原厂 ABL 传递的 `/chosen` bootconfig / cmdline（未包含 `androidboot.force_normal_boot=` 且非 `androidboot.mode=charger` 时判定为 Recovery 启动）。只要检测到进入 Recovery 且未按住进 PABL 快捷键（默认 `Vol Down`，小米设备为同时按住 `Vol Up + Vol Down`）或触发 `oem reboot-post-abl`，无论 `primary-boot-os` 当前是否为 `fastboot`，均自动清理 `BootIntoFastboot` 并直接通过 `BootFromTrailingKernel(IntoRecovery=TRUE)` 引导（在 `BootImg` v3/v4 无独立内核时自动拼接 `vendor_boot` 与 `recovery` 分区 ramdisk），失败时退回 Fastboot UI；在 Fastboot 菜单中选择 `Recovery mode` 或执行 `fastboot oem boot-recovery` 亦可免重启直接拉起上述流程。
+- 一次性目标引导标志（`OneShotAction`）：支持 `POST_ABL_ONESHOT_FASTBOOT_MENU`（`1`，供 `Reboot > PABL-FB` 与 `fastboot oem reboot-post-abl` 使用）、`POST_ABL_ONESHOT_ANDROID`（`2`，供 `Reboot > Android` 冷重启使用）与 `POST_ABL_ONESHOT_ESP`（`3`，供 `Reboot > ESP` 冷重启使用）；进入 `LinuxLoader` 后立即消费并清零该一次性标记，平时保持只读不写。
+- 启动行为：当默认启动目标设为 `UEFI ESP` 或 `Android (Trailing Boot)` 时，正常开机或执行 `fastboot reboot` 将自动引导对应目标；通过菜单 `Reboot > PABL-FB`、`fastboot oem reboot-post-abl` 或开机按住进 PABL 快捷键（默认为 `Vol Down`；小米设备通过 `OemPlatformLibXiaomi` 覆写为同时按住 `Vol Up + Vol Down`，对应 `SCAN_ESC`）可停留在 Fastboot 菜单；选择菜单 `START` 或执行 `fastboot continue` / `fastboot oem boot-android` / `fastboot oem boot-recovery` 可免重启立即引导目标系统；进入 `Reboot >` 二级菜单选择 `PABL-FB`、`Bootloader`、`Recovery`、`FastbootD`、`Android`、`ESP`、`EDL` 或 `Power Off` 则全部执行对应冷重启（或 EDL 暖重启 / 关机），其中 `Recovery` 与 `FastbootD` 通过向 `misc` 偏移 `0` 写入标准 AOSP BCB（`boot-recovery` / `boot-fastboot`）后冷重启触发。
+- Recovery 判定与接力规则：由于原厂 ABL 在启动时会消费并清零 `PM_PON_SOFT_SPARE` 中的重启原因，Post-ABL Fastboot 除解析 `misc` 偏移 `0` 的 BCB（`RecoveryInit()`）外，还通过 `IsStockAblRecoveryHandoff()` 检测原厂 ABL 传递的 `/chosen` bootconfig / cmdline（未包含 `androidboot.force_normal_boot=` 且非 `androidboot.mode=charger` 时判定为 Recovery 启动）。只要检测到进入 Recovery 且未按住进 PABL 快捷键（默认 `Vol Down`，小米设备为同时按住 `Vol Up + Vol Down`）或触发 `oem reboot-post-abl`，无论 `primary-boot-os` 当前是否为 `fastboot`，均自动清理 `BootIntoFastboot` 并直接通过 `BootFromTrailingKernel(IntoRecovery=TRUE)` 引导（在 `BootImg` v3/v4 无独立内核时自动拼接 `vendor_boot` 与 `recovery` 分区 ramdisk），失败时退回 Fastboot UI；在 `Reboot >` 二级菜单中选择 `Recovery` / `FastbootD` 可通过标准 BCB 冷重启拉起，或在主机端执行 `fastboot oem boot-recovery` 免重启直接拉起上述流程。
 
 ## `misc`（`+0x2000` 更新提示块）、版本透传与开机提示横幅
 
