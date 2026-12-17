@@ -139,9 +139,124 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/test_lun4_gpt.c" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
     -o "$BUILD_DIR/test_lun4_gpt"
+clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
+    "$SCRIPT_DIR/src/pabld.c" \
+    "$SCRIPT_DIR/src/trailing_boot_host.c" \
+    "$SCRIPT_DIR/src/misc_hint.c" \
+    "$SCRIPT_DIR/src/crypto_util.c" \
+    "$SCRIPT_DIR/src/lun4_gpt.c" \
+    -pthread -lz \
+    -o "$BUILD_DIR/pabld_host"
 "$BUILD_DIR/test_misc_hint"
 "$BUILD_DIR/test_flash_pabl"
 "$BUILD_DIR/test_lun4_gpt"
+python3 - "$BUILD_DIR/pabld_host" "$STAGE_DIR/webroot" <<'PY'
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+pabld_host, webroot = sys.argv[1], sys.argv[2]
+
+with tempfile.TemporaryDirectory() as td:
+    cfg = os.path.join(td, "config.conf")
+    missing_cfg = os.path.join(td, "nonexistent.conf")
+
+    r = subprocess.run([pabld_host, "config-get", "--json", "--config-file", missing_cfg],
+                       capture_output=True, text=True, check=True)
+    d = json.loads(r.stdout)
+    assert d["config_exists"] is False
+    assert d["pinned_partitions"] == ["abl", "xbl"], d
+    assert d["ksud_restore_init_boot"] is True, d
+    assert d["ksud_patch_ota"] is True, d
+    assert d["ksud_kmi"] == "auto", d
+
+    with open(cfg, "w", encoding="utf-8") as f:
+        f.write("# user comment\n")
+        f.write("device_id=mojito\n")
+        f.write("gpt_holes=tb522\n")
+        f.write("pinned_partitions=abl,xbl\n")
+        f.write("pinned_partitions=stale_dup\n")
+
+    subprocess.run([
+        pabld_host, "config-set", "--config-file", cfg,
+        "--pinned-partitions", "abl,xbl,recovery",
+        "--ksud-restore-init-boot", "0",
+        "--ksud-patch-ota", "0",
+        "--ksud-kmi", "android15-6.6",
+    ], check=True, capture_output=True, text=True)
+
+    with open(cfg, "r", encoding="utf-8") as f:
+        cfg_txt = f.read()
+    assert "# user comment" in cfg_txt
+    assert "device_id=mojito" in cfg_txt
+    assert "gpt_holes=tb522" in cfg_txt
+    assert "stale_dup" not in cfg_txt
+
+    r = subprocess.run([pabld_host, "config-get", "--json", "--config-file", cfg],
+                       capture_output=True, text=True, check=True)
+    d = json.loads(r.stdout)
+    assert d["config_exists"] is True
+    assert d["pinned_partitions"] == ["abl", "xbl", "recovery"], d
+    assert d["ksud_restore_init_boot"] is False, d
+    assert d["ksud_patch_ota"] is False, d
+    assert d["ksud_kmi"] == "android15-6.6", d
+
+    subprocess.run([
+        pabld_host, "config-set", "--config-file", cfg,
+        "--pinned-partitions", "none",
+        "--ksud-restore-init-boot", "1",
+        "--ksud-patch-ota", "1",
+        "--ksud-kmi", "auto",
+    ], check=True, capture_output=True, text=True)
+    r = subprocess.run([pabld_host, "config-get", "--json", "--config-file", cfg],
+                       capture_output=True, text=True, check=True)
+    d = json.loads(r.stdout)
+    assert d["pinned_partitions"] == [], d
+    assert d["ksud_restore_init_boot"] is True, d
+    assert d["ksud_patch_ota"] is True, d
+    assert d["ksud_kmi"] == "auto", d
+
+    bad_cases = [
+        ["--pinned-partitions", "boot"],
+        ["--pinned-partitions", "init_boot"],
+        ["--pinned-partitions", "recovery_a"],
+        ["--pinned-partitions", "abl,abl"],
+        ["--pinned-partitions", "../bad"],
+        ["--pinned-partitions", "abl,,xbl"],
+        ["--ksud-restore-init-boot", "2"],
+        ["--ksud-patch-ota", "yes"],
+        ["--ksud-kmi", "badkmi"],
+    ]
+    for args in bad_cases:
+        bad = subprocess.run([pabld_host, "config-set", "--config-file", cfg] + args,
+                             capture_output=True, text=True)
+        assert bad.returncode != 0, f"Expected failure for {args}"
+
+def load_locale(path):
+    txt = open(path, encoding="utf-8").read()
+    m = re.search(r"register\([^,]+,\s*(\{.*\})\s*\)\s*;?", txt, re.S)
+    assert m, f"Cannot parse locale bundle: {path}"
+    return json.loads(m.group(1))
+
+en = load_locale(os.path.join(webroot, "locales", "en.js"))
+zh = load_locale(os.path.join(webroot, "locales", "zh-CN.js"))
+assert set(en.keys()) == set(zh.keys()), (
+    f"Locale key mismatch: en-zh={set(en)-set(zh)} zh-en={set(zh)-set(en)}"
+)
+
+html = open(os.path.join(webroot, "index.html"), encoding="utf-8").read()
+used_keys = set(re.findall(r'data-i18n(?:-[a-z-]+)?="([^"]+)"', html))
+used_keys |= set(re.findall(r'\bt\(\s*"([^"]+)"', html))
+missing_en = used_keys - set(en.keys())
+missing_zh = used_keys - set(zh.keys())
+assert not missing_en and not missing_zh, (
+    f"Missing i18n keys: en={missing_en} zh={missing_zh}"
+)
+print(f"test_config_policy & i18n_parity: ALL PASSED ({len(en)} locale keys, {len(used_keys)} HTML keys)")
+PY
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."
 READELF_BIN="$(command -v llvm-readelf || echo "${NDK_BIN}/llvm-readelf")"

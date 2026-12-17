@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sys/mount.h>
 #include <linux/fs.h>
 #include <linux/loop.h>
 #include <linux/rtc.h>
@@ -19,7 +20,6 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/ioctl.h>
-#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -54,6 +54,7 @@ typedef struct {
     int                 check_oem_pubkey;
     int                 use_pinned_pabl_fb;
     int                 ksud_patch_ota;
+    int                 ksud_restore_init_boot;
     char                ksud_kmi[64];
     char                update_manifest_url[512];
     char                device_id[64];
@@ -97,6 +98,9 @@ static pid_t g_hooked_ue_pid = -1;
 static uint64_t g_prepare_seq = 0;
 static int g_global_ue_mounted = 0;
 static int g_ue_hook_active = 0;
+#ifdef __ANDROID__
+static int g_ue_reinject_req = 0;
+#endif
 static volatile sig_atomic_t g_running = 1;
 static volatile int g_listen_fd = -1;
 
@@ -193,8 +197,17 @@ static const char *slot_name(int slot)
 
 static const char *default_ctx_for_part(const char *part_base)
 {
-    if (strcmp(part_base, "boot") == 0) return SELINUX_CTX_BOOT_BLK;
-    if (strncmp(part_base, "xbl", 3) == 0) return SELINUX_CTX_XBL_BLK;
+    if (strcmp(part_base, "boot") == 0 ||
+        strcmp(part_base, "init_boot") == 0 ||
+        strcmp(part_base, "vendor_boot") == 0) {
+        return SELINUX_CTX_BOOT_BLK;
+    }
+    if (strcmp(part_base, "recovery") == 0) {
+        return SELINUX_CTX_RECOVERY_BLK;
+    }
+    if (strncmp(part_base, "xbl", 3) == 0) {
+        return SELINUX_CTX_XBL_BLK;
+    }
     return SELINUX_CTX_VENDOR_AB_BLK;
 }
 
@@ -266,7 +279,92 @@ static void resolve_device_and_holes_profile(void)
     }
 }
 
-static void load_config(void)
+static int is_valid_pinned_part_name(const char *name, char *err, size_t err_sz)
+{
+    if (!name || !name[0]) {
+        if (err && err_sz) snprintf(err, err_sz, "empty partition name");
+        return 0;
+    }
+    size_t len = strlen(name);
+    if (len >= 32U) {
+        if (err && err_sz) snprintf(err, err_sz, "partition name '%s' too long (max 31)", name);
+        return 0;
+    }
+    if (name[0] == '-' || name[0] == '.') {
+        if (err && err_sz) snprintf(err, err_sz, "invalid partition name '%s'", name);
+        return 0;
+    }
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (!isalnum(c) && c != '_' && c != '-') {
+            if (err && err_sz) snprintf(err, err_sz, "invalid character in partition name '%s'", name);
+            return 0;
+        }
+    }
+    if (len >= 2U && (strcmp(name + len - 2U, "_a") == 0 || strcmp(name + len - 2U, "_b") == 0)) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "partition '%s' must be a base name without _a/_b slot suffix", name);
+        }
+        return 0;
+    }
+    if (strcmp(name, "boot") == 0) {
+        if (err && err_sz) snprintf(err, err_sz, "'boot' is managed by PABL-FB TrailingBoot and cannot be pinned");
+        return 0;
+    }
+    if (strcmp(name, "init_boot") == 0) {
+        if (err && err_sz) snprintf(err, err_sz, "'init_boot' is managed by ksud shadow/patch and cannot be pinned");
+        return 0;
+    }
+    return 1;
+}
+
+static int parse_pinned_partitions_csv(const char *spec, char out_names[MAX_PINNED_PARTS][32],
+                                       size_t *out_count, char *err, size_t err_sz)
+{
+    if (!out_count) return -1;
+    *out_count = 0;
+    if (!spec) return 0;
+
+    char copy[1024];
+    snprintf(copy, sizeof(copy), "%s", spec);
+    char *trimmed = trim_ws(copy);
+    if (*trimmed == '\0' || strcasecmp(trimmed, "none") == 0) {
+        return 0;
+    }
+
+    char *p = trimmed;
+    size_t cnt = 0;
+    for (;;) {
+        char *comma = strchr(p, ',');
+        if (comma) *comma = '\0';
+        char *tok = trim_ws(p);
+        if (*tok == '\0') {
+            if (err && err_sz) snprintf(err, err_sz, "empty entry in pinned_partitions list");
+            return -1;
+        }
+        if (!is_valid_pinned_part_name(tok, err, err_sz)) {
+            return -1;
+        }
+        for (size_t i = 0; i < cnt; i++) {
+            if (strcmp(out_names[i], tok) == 0) {
+                if (err && err_sz) snprintf(err, err_sz, "duplicate partition '%s' in pinned_partitions", tok);
+                return -1;
+            }
+        }
+        if (cnt >= MAX_PINNED_PARTS) {
+            if (err && err_sz) snprintf(err, err_sz, "too many pinned partitions (max %d)", MAX_PINNED_PARTS);
+            return -1;
+        }
+        snprintf(out_names[cnt], 32, "%s", tok);
+        cnt++;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    *out_count = cnt;
+    return 0;
+}
+
+static void set_default_config_values(void)
 {
     memset(&g_cfg, 0, sizeof(g_cfg));
     snprintf(g_cfg.pinned[0].part_base, sizeof(g_cfg.pinned[0].part_base), "abl");
@@ -277,13 +375,19 @@ static void load_config(void)
     g_cfg.check_oem_pubkey = 1;
     g_cfg.use_pinned_pabl_fb = 0;
     g_cfg.ksud_patch_ota = 1;
+    g_cfg.ksud_restore_init_boot = 1;
     snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "auto");
     snprintf(g_cfg.update_manifest_url, sizeof(g_cfg.update_manifest_url),
              "%s", PABL_DEFAULT_UPDATE_JSON_URL);
     snprintf(g_cfg.device_id, sizeof(g_cfg.device_id), "auto");
     snprintf(g_cfg.gpt_holes_spec, sizeof(g_cfg.gpt_holes_spec), "auto");
+}
 
-    FILE *fp = fopen(PABL_CONFIG_PATH, "r");
+static void load_config_from_path(const char *cfg_path)
+{
+    set_default_config_values();
+
+    FILE *fp = cfg_path ? fopen(cfg_path, "r") : NULL;
     if (!fp) {
         resolve_device_and_holes_profile();
         return;
@@ -300,20 +404,19 @@ static void load_config(void)
         char *v = trim_ws(eq + 1);
 
         if (strcmp(k, "pinned_partitions") == 0) {
-            g_cfg.pinned_count = 0;
-            if (strcasecmp(v, "none") != 0 && *v != '\0') {
-                char *tok = strtok(v, ",");
-                while (tok && g_cfg.pinned_count < MAX_PINNED_PARTS) {
-                    char *p = trim_ws(tok);
-                    if (*p) {
-                        snprintf(g_cfg.pinned[g_cfg.pinned_count].part_base,
-                                 sizeof(g_cfg.pinned[0].part_base), "%s", p);
-                        snprintf(g_cfg.pinned[g_cfg.pinned_count].selinux_ctx,
-                                 sizeof(g_cfg.pinned[0].selinux_ctx), "%s", default_ctx_for_part(p));
-                        g_cfg.pinned_count++;
-                    }
-                    tok = strtok(NULL, ",");
+            char names[MAX_PINNED_PARTS][32];
+            size_t cnt = 0;
+            char perr[160] = {0};
+            if (parse_pinned_partitions_csv(v, names, &cnt, perr, sizeof(perr)) == 0) {
+                g_cfg.pinned_count = cnt;
+                for (size_t i = 0; i < cnt; i++) {
+                    snprintf(g_cfg.pinned[i].part_base,
+                             sizeof(g_cfg.pinned[0].part_base), "%s", names[i]);
+                    snprintf(g_cfg.pinned[i].selinux_ctx,
+                             sizeof(g_cfg.pinned[0].selinux_ctx), "%s", default_ctx_for_part(names[i]));
                 }
+            } else {
+                g_cfg.pinned_count = 0;
             }
         } else if (strcmp(k, "check_oem_pubkey") == 0) {
             g_cfg.check_oem_pubkey = (atoi(v) != 0);
@@ -321,6 +424,8 @@ static void load_config(void)
             g_cfg.use_pinned_pabl_fb = (atoi(v) != 0);
         } else if (strcmp(k, "ksud_patch_ota") == 0) {
             g_cfg.ksud_patch_ota = (atoi(v) != 0);
+        } else if (strcmp(k, "ksud_restore_init_boot") == 0) {
+            g_cfg.ksud_restore_init_boot = (atoi(v) != 0);
         } else if (strcmp(k, "ksud_kmi") == 0) {
             if (*v) {
                 snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "%s", v);
@@ -340,6 +445,135 @@ static void load_config(void)
     }
     fclose(fp);
     resolve_device_and_holes_profile();
+}
+
+static void load_config(void)
+{
+    load_config_from_path(PABL_CONFIG_PATH);
+}
+
+static void reload_policy_fields_from_config(void)
+{
+    FILE *fp = fopen(PABL_CONFIG_PATH, "r");
+    if (!fp) return;
+    char line[1024];
+    while (fgets(line, sizeof(line), fp)) {
+        char *s = trim_ws(line);
+        if (*s == '\0' || *s == '#') continue;
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = trim_ws(s);
+        char *v = trim_ws(eq + 1);
+        if (strcmp(k, "check_oem_pubkey") == 0) {
+            g_cfg.check_oem_pubkey = (atoi(v) != 0);
+        } else if (strcmp(k, "use_pinned_pabl_fb") == 0) {
+            g_cfg.use_pinned_pabl_fb = (atoi(v) != 0);
+        } else if (strcmp(k, "ksud_patch_ota") == 0) {
+            g_cfg.ksud_patch_ota = (atoi(v) != 0);
+        } else if (strcmp(k, "ksud_restore_init_boot") == 0) {
+            g_cfg.ksud_restore_init_boot = (atoi(v) != 0);
+        } else if (strcmp(k, "ksud_kmi") == 0 && *v) {
+            snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "%s", v);
+        }
+    }
+    fclose(fp);
+}
+
+static int update_config_kv_batch(const char *cfg_path, const char **keys, const char **vals,
+                                  size_t count, char *err, size_t err_sz)
+{
+    if (!cfg_path || !cfg_path[0]) {
+        if (err && err_sz) snprintf(err, err_sz, "empty config path");
+        return -1;
+    }
+    char parent[PATH_MAX];
+    snprintf(parent, sizeof(parent), "%s", cfg_path);
+    char *slash = strrchr(parent, '/');
+    if (slash && slash != parent) {
+        *slash = '\0';
+        (void)mkdir_p(parent, 0700);
+    }
+
+    char tmp[PATH_MAX];
+    int tn = snprintf(tmp, sizeof(tmp), "%s.tmp", cfg_path);
+    if (tn <= 0 || (size_t)tn >= sizeof(tmp)) {
+        if (err && err_sz) snprintf(err, err_sz, "config path too long");
+        return -1;
+    }
+    int out_fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (out_fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "open %s failed: %s", tmp, strerror(errno));
+        return -1;
+    }
+
+    int written_flags[32] = {0};
+    if (count > 32U) {
+        close(out_fd);
+        unlink(tmp);
+        if (err && err_sz) snprintf(err, err_sz, "too many config keys in batch");
+        return -1;
+    }
+
+    FILE *in = fopen(cfg_path, "r");
+    if (in) {
+        char line[1024];
+        while (fgets(line, sizeof(line), in)) {
+            char copy[1024];
+            snprintf(copy, sizeof(copy), "%s", line);
+            char *s = trim_ws(copy);
+            int matched = -1;
+            if (*s != '\0' && *s != '#') {
+                char *eq = strchr(s, '=');
+                if (eq) {
+                    *eq = '\0';
+                    char *k = trim_ws(s);
+                    for (size_t i = 0; i < count; i++) {
+                        if (strcmp(k, keys[i]) == 0) {
+                            matched = (int)i;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (matched >= 0) {
+                if (!written_flags[matched]) {
+                    dprintf(out_fd, "%s=%s\n", keys[matched], vals[matched]);
+                    written_flags[matched] = 1;
+                }
+            } else {
+                size_t llen = strlen(line);
+                if (llen > 0) {
+                    (void)write(out_fd, line, llen);
+                    if (line[llen - 1] != '\n') {
+                        (void)write(out_fd, "\n", 1);
+                    }
+                }
+            }
+        }
+        fclose(in);
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        if (!written_flags[i]) {
+            dprintf(out_fd, "%s=%s\n", keys[i], vals[i]);
+        }
+    }
+    if (fsync(out_fd) != 0) {
+        int ferr = errno;
+        close(out_fd);
+        unlink(tmp);
+        if (err && err_sz) snprintf(err, err_sz, "fsync %s failed: %s", tmp, strerror(ferr));
+        return -1;
+    }
+    close(out_fd);
+    if (rename(tmp, cfg_path) != 0) {
+        int rerr = errno;
+        unlink(tmp);
+        if (err && err_sz) snprintf(err, err_sz, "rename %s -> %s failed: %s", tmp, cfg_path, strerror(rerr));
+        return -1;
+    }
+    return 0;
 }
 
 static int detect_active_slot(void)
@@ -570,6 +804,27 @@ static int resolve_real_part_dev(const char *part_name, char *out_dev, size_t ou
         }
     }
     return -1;
+}
+
+static void resolve_part_selinux_ctx(const char *part_base, int slot, char *out_ctx, size_t out_sz)
+{
+    if (!out_ctx || out_sz == 0) return;
+    snprintf(out_ctx, out_sz, "%s", default_ctx_for_part(part_base));
+    if (slot != 0 && slot != 1) return;
+
+    char part_slot[64], real_dev[PATH_MAX];
+    snprintf(part_slot, sizeof(part_slot), "%s%s", part_base, slot_suffix(slot));
+    if (resolve_real_part_dev(part_slot, real_dev, sizeof(real_dev)) != 0) {
+        return;
+    }
+    char ctx[128] = {0};
+    ssize_t n = lgetxattr(real_dev, "security.selinux", ctx, sizeof(ctx) - 1);
+    if (n > 0) {
+        ctx[n] = '\0';
+        if (strncmp(ctx, "u:object_r:", 11) == 0) {
+            snprintf(out_ctx, out_sz, "%s", ctx);
+        }
+    }
 }
 
 static int resolve_parent_disk_from_part(const char *part_dev, char *out_disk, size_t out_sz)
@@ -997,53 +1252,92 @@ static int hash_path_sha256(const char *path, uint8_t out_sha[32], char *err, si
     return 0;
 }
 
-static int is_stock_baseline_clean(int slot, char *reason_buf, size_t reason_sz)
+static int is_abl_or_xbl_part(const char *part_base)
 {
+    return (part_base && (strcmp(part_base, "abl") == 0 || strcmp(part_base, "xbl") == 0));
+}
+
+static int is_single_pinned_stock_clean(int slot, const char *part_base, char *reason_buf, size_t reason_sz)
+{
+    if (reason_buf && reason_sz) reason_buf[0] = '\0';
+    if (!part_base || !part_base[0]) {
+        if (reason_buf && reason_sz) snprintf(reason_buf, reason_sz, "invalid partition");
+        return 0;
+    }
+
     char state[32] = {0}, src[64] = {0}, fp[256] = {0};
     int has_meta = (read_baseline_meta(slot, state, sizeof(state), src, sizeof(src), fp, sizeof(fp)) == 0);
     if (has_meta && strcmp(state, "CLEAN") != 0) {
-        snprintf(reason_buf, reason_sz, "marked %s", state[0] ? state : "DIRTY");
+        if (reason_buf && reason_sz) snprintf(reason_buf, reason_sz, "marked %s", state[0] ? state : "DIRTY");
         return 0;
     }
 
-    for (size_t i = 0; i < g_cfg.pinned_count; i++) {
-        char stock_path[PATH_MAX];
-        snprintf(stock_path, sizeof(stock_path), "%s/%s/%s.img",
-                 PABL_STOCK_DIR, slot_name(slot), g_cfg.pinned[i].part_base);
-        if (access(stock_path, R_OK) != 0) {
-            snprintf(reason_buf, reason_sz, "missing %s", g_cfg.pinned[i].part_base);
-            return 0;
-        }
-        uint8_t s_sha[32];
-        char err[128];
-        if (verify_optional_sha256_sidecar(stock_path, s_sha, err, sizeof(err)) != 0) {
-            snprintf(reason_buf, reason_sz, "corrupt %s", g_cfg.pinned[i].part_base);
-            return 0;
-        }
-        if (!has_meta || strcmp(src, "native_noavb_confirmed") != 0) {
-            char pinned_path[PATH_MAX];
-            snprintf(pinned_path, sizeof(pinned_path), "%s/%s.img",
-                     PABL_PINNED_DIR, g_cfg.pinned[i].part_base);
-            uint8_t p_sha[32];
-            if (access(pinned_path, R_OK) == 0 &&
-                hash_path_sha256(pinned_path, p_sha, NULL, 0) == 0 &&
-                memcmp(s_sha, p_sha, 32) == 0) {
-                snprintf(reason_buf, reason_sz,
-                         "DIRTY (%s matches pinned NO_AVB)", g_cfg.pinned[i].part_base);
-                return 0;
+    char stock_path[PATH_MAX];
+    snprintf(stock_path, sizeof(stock_path), "%s/%s/%s.img",
+             PABL_STOCK_DIR, slot_name(slot), part_base);
+    if (access(stock_path, R_OK) != 0) {
+        if (reason_buf && reason_sz) snprintf(reason_buf, reason_sz, "missing %s", part_base);
+        return 0;
+    }
+
+    uint8_t s_sha[32];
+    char err[128];
+    if (verify_optional_sha256_sidecar(stock_path, s_sha, err, sizeof(err)) != 0) {
+        if (reason_buf && reason_sz) snprintf(reason_buf, reason_sz, "corrupt %s", part_base);
+        return 0;
+    }
+
+    int core_bootchain = is_abl_or_xbl_part(part_base);
+    if (core_bootchain && (!has_meta || strcmp(src, "native_noavb_confirmed") != 0)) {
+        char pinned_path[PATH_MAX];
+        snprintf(pinned_path, sizeof(pinned_path), "%s/%s.img", PABL_PINNED_DIR, part_base);
+        uint8_t p_sha[32];
+        if (access(pinned_path, R_OK) == 0 &&
+            hash_path_sha256(pinned_path, p_sha, NULL, 0) == 0 &&
+            memcmp(s_sha, p_sha, 32) == 0) {
+            if (reason_buf && reason_sz) {
+                snprintf(reason_buf, reason_sz, "DIRTY (%s matches pinned NO_AVB)", part_base);
             }
+            return 0;
         }
     }
 
-    if (!has_meta) {
-        if (g_cfg.pinned_count == 0) {
-            snprintf(reason_buf, reason_sz, "CLEAN (no pinned partitions)");
-            return 1;
-        }
-        snprintf(reason_buf, reason_sz, "UNVERIFIED (missing baseline.meta)");
+    if (core_bootchain && !has_meta) {
+        if (reason_buf && reason_sz) snprintf(reason_buf, reason_sz, "UNVERIFIED (missing baseline.meta)");
         return 0;
     }
-    snprintf(reason_buf, reason_sz, "CLEAN (%s)", src[0] ? src : "verified");
+
+    if (reason_buf && reason_sz) {
+        snprintf(reason_buf, reason_sz, "CLEAN (%s)",
+                 (has_meta && src[0]) ? src : "stock archived");
+    }
+    return 1;
+}
+
+static int is_stock_baseline_clean(int slot, char *reason_buf, size_t reason_sz)
+{
+    if (g_cfg.pinned_count == 0) {
+        char state[32] = {0}, src[64] = {0}, fp[256] = {0};
+        int has_meta = (read_baseline_meta(slot, state, sizeof(state), src, sizeof(src), fp, sizeof(fp)) == 0);
+        if (has_meta && strcmp(state, "CLEAN") != 0) {
+            snprintf(reason_buf, reason_sz, "marked %s", state[0] ? state : "DIRTY");
+            return 0;
+        }
+        snprintf(reason_buf, reason_sz, "CLEAN (no pinned partitions)");
+        return 1;
+    }
+
+    char last_clean[128] = "CLEAN (verified)";
+    for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+        char part_reason[128] = {0};
+        if (!is_single_pinned_stock_clean(slot, g_cfg.pinned[i].part_base,
+                                          part_reason, sizeof(part_reason))) {
+            snprintf(reason_buf, reason_sz, "%s", part_reason);
+            return 0;
+        }
+        snprintf(last_clean, sizeof(last_clean), "%s", part_reason);
+    }
+    snprintf(reason_buf, reason_sz, "%s", last_clean);
     return 1;
 }
 
@@ -1383,6 +1677,9 @@ static int try_reuse_cached_src_boot(int phys_fd, const char *backing_path,
     return 1;
 }
 
+static int restore_init_boot_shadow(int slot, int force, char *out_sha_hex, size_t sha_sz,
+                                  char *err, size_t err_sz);
+
 static int setup_shadow_devices(void)
 {
     detach_stale_loops();
@@ -1571,52 +1868,65 @@ static int setup_shadow_devices(void)
         }
     }
 
-    /* 3. Setup RO shadows for pinned partitions (abl, xbl) on active slot ONLY if baseline is CLEAN */
-    {
+    /* 3. Setup RO shadows for pinned partitions on active slot independently per partition */
+    for (size_t i = 0; i < g_cfg.pinned_count && g_loop_count < MAX_SHADOW_LOOPS; i++) {
+        const pinned_part_cfg_t *pc = &g_cfg.pinned[i];
         char clean_reason[128] = {0};
-        if (!is_stock_baseline_clean(g_active_slot, clean_reason, sizeof(clean_reason))) {
-            log_msg("WARN", "Active slot %s stock baseline not CLEAN (%s); skipping RO shadows "
+        if (!is_single_pinned_stock_clean(g_active_slot, pc->part_base,
+                                          clean_reason, sizeof(clean_reason))) {
+            log_msg("WARN", "Active slot %s stock %s not CLEAN (%s); skipping RO shadow for %s "
                     "(Full OTA ready; Incremental OTA requires clean baseline)",
-                    slot_suffix(g_active_slot), clean_reason);
-        } else {
-            for (size_t i = 0; i < g_cfg.pinned_count && g_loop_count < MAX_SHADOW_LOOPS; i++) {
-                const pinned_part_cfg_t *pc = &g_cfg.pinned[i];
-                char part_slot[64];
-                snprintf(part_slot, sizeof(part_slot), "%s%s", pc->part_base, slot_suffix(g_active_slot));
-                char stock_path[PATH_MAX];
-                snprintf(stock_path, sizeof(stock_path), "%s/%s/%s.img",
-                         PABL_STOCK_DIR, slot_name(g_active_slot), pc->part_base);
-                shadow_loop_t *sl = &g_loops[g_loop_count];
-                memset(sl, 0, sizeof(*sl));
-                snprintf(sl->byname_name, sizeof(sl->byname_name), "%s", part_slot);
-                snprintf(sl->backing_path, sizeof(sl->backing_path), "%s", stock_path);
-                snprintf(sl->selinux_ctx, sizeof(sl->selinux_ctx), "%s", pc->selinux_ctx);
-                if (attach_loop_device(sl->backing_path, 1, sl->selinux_ctx,
-                                       &sl->loop_nr, sl->loop_dev, sizeof(sl->loop_dev)) == 0) {
-                    log_msg("INFO", "Active pinned RO shadow: %s -> %s (%s)",
-                            sl->byname_name, sl->loop_dev, clean_reason);
-                    g_loop_count++;
-                }
-            }
+                    slot_suffix(g_active_slot), pc->part_base, clean_reason, pc->part_base);
+            continue;
+        }
+        char part_slot[64];
+        snprintf(part_slot, sizeof(part_slot), "%s%s", pc->part_base, slot_suffix(g_active_slot));
+        char stock_path[PATH_MAX];
+        snprintf(stock_path, sizeof(stock_path), "%s/%s/%s.img",
+                 PABL_STOCK_DIR, slot_name(g_active_slot), pc->part_base);
+        shadow_loop_t *sl = &g_loops[g_loop_count];
+        memset(sl, 0, sizeof(*sl));
+        snprintf(sl->byname_name, sizeof(sl->byname_name), "%s", part_slot);
+        snprintf(sl->backing_path, sizeof(sl->backing_path), "%s", stock_path);
+        resolve_part_selinux_ctx(pc->part_base, g_active_slot,
+                                 sl->selinux_ctx, sizeof(sl->selinux_ctx));
+        if (attach_loop_device(sl->backing_path, 1, sl->selinux_ctx,
+                               &sl->loop_nr, sl->loop_dev, sizeof(sl->loop_dev)) == 0) {
+            log_msg("INFO", "Active pinned RO shadow: %s -> %s (%s, ctx=%s)",
+                    sl->byname_name, sl->loop_dev, clean_reason, sl->selinux_ctx);
+            g_loop_count++;
         }
     }
 
-    /* 4. Setup RO shadow for active init_boot if pure stock was previously archived */
+    /* 4. Setup RO shadow for active init_boot (auto-export via ksud boot-restore if enabled & missing) */
     {
         char ib_stock[PATH_MAX];
         snprintf(ib_stock, sizeof(ib_stock), "%s/%s/init_boot.img", PABL_STOCK_DIR, slot_name(g_active_slot));
         uint8_t ib_sha[32];
         char ib_err[128];
-        if (access(ib_stock, R_OK) == 0 &&
-            verify_optional_sha256_sidecar(ib_stock, ib_sha, ib_err, sizeof(ib_err)) == 0 &&
-            g_loop_count < MAX_SHADOW_LOOPS) {
+        int ib_ready = (access(ib_stock, R_OK) == 0 &&
+                        verify_optional_sha256_sidecar(ib_stock, ib_sha, ib_err, sizeof(ib_err)) == 0);
+        if (!ib_ready && g_cfg.ksud_restore_init_boot) {
+            char rsha[65] = {0};
+            char rerr[256] = {0};
+            if (restore_init_boot_shadow(g_active_slot, 0, rsha, sizeof(rsha), rerr, sizeof(rerr)) == 0) {
+                log_msg("INFO", "Auto-exported stock init_boot%s via ksud boot-restore -> %s (sha256=%.16s...)",
+                        slot_suffix(g_active_slot), ib_stock, rsha);
+                ib_ready = 1;
+            } else {
+                log_msg("WARN", "Auto-export stock init_boot%s skipped: %s",
+                        slot_suffix(g_active_slot), rerr);
+            }
+        }
+        if (ib_ready && g_loop_count < MAX_SHADOW_LOOPS) {
             char ib_part[32];
             snprintf(ib_part, sizeof(ib_part), "init_boot%s", slot_suffix(g_active_slot));
             shadow_loop_t *sl = &g_loops[g_loop_count];
             memset(sl, 0, sizeof(*sl));
             snprintf(sl->byname_name, sizeof(sl->byname_name), "%s", ib_part);
             snprintf(sl->backing_path, sizeof(sl->backing_path), "%s", ib_stock);
-            snprintf(sl->selinux_ctx, sizeof(sl->selinux_ctx), "%s", SELINUX_CTX_BOOT_BLK);
+            resolve_part_selinux_ctx("init_boot", g_active_slot,
+                                     sl->selinux_ctx, sizeof(sl->selinux_ctx));
             if (attach_loop_device(sl->backing_path, 1, sl->selinux_ctx,
                                    &sl->loop_nr, sl->loop_dev, sizeof(sl->loop_dev)) == 0) {
                 log_msg("INFO", "Active init_boot RO shadow: %s -> %s", sl->byname_name, sl->loop_dev);
@@ -1689,6 +1999,7 @@ static void ensure_global_ue_unmounted_locked(void)
     g_global_ue_mounted = 0;
 }
 
+#ifdef __ANDROID__
 static int prepare_tmpfs_hook_assets(void)
 {
     if (access(PABL_SHIM_PATH, X_OK) != 0) {
@@ -1715,6 +2026,7 @@ static int prepare_tmpfs_hook_assets(void)
                     strlen(SELINUX_CTX_SYS_LIB) + 1, 0);
     return 0;
 }
+#endif
 
 static int handle_prepare_ns(pid_t target_pid)
 {
@@ -1902,6 +2214,116 @@ static void restore_block_ro(const char *part_dev, int had_fro, int old_fro, int
     }
 }
 
+static int write_zeros_fd(int fd, uint64_t offset, uint64_t len)
+{
+    uint8_t zbuf[65536];
+    memset(zbuf, 0, sizeof(zbuf));
+    uint64_t rem = len;
+    uint64_t off = offset;
+    while (rem > 0) {
+        size_t chunk = (rem > sizeof(zbuf)) ? sizeof(zbuf) : (size_t)rem;
+        size_t wdone = 0;
+        while (wdone < chunk) {
+            ssize_t w = pwrite(fd, zbuf + wdone, chunk - wdone, (off_t)(off + wdone));
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                return -1;
+            }
+            wdone += (size_t)w;
+        }
+        off += (uint64_t)chunk;
+        rem -= (uint64_t)chunk;
+    }
+    return 0;
+}
+
+static int verify_zeros_fd(int fd, uint64_t offset, uint64_t len)
+{
+    uint8_t buf[65536];
+    uint64_t rem = len;
+    uint64_t off = offset;
+    while (rem > 0) {
+        size_t chunk = (rem > sizeof(buf)) ? sizeof(buf) : (size_t)rem;
+        ssize_t n = pread(fd, buf, chunk, (off_t)off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        for (ssize_t i = 0; i < n; i++) {
+            if (buf[i] != 0) return -1;
+        }
+        off += (uint64_t)n;
+        rem -= (uint64_t)n;
+    }
+    return 0;
+}
+
+static int atomic_import_padded_image(const char *src_path, const char *dst_path,
+                                      uint64_t pad_to_size, char *err, size_t err_sz)
+{
+    int sfd = open(src_path, O_RDONLY | O_CLOEXEC);
+    if (sfd < 0) {
+        snprintf(err, err_sz, "open %s failed: %s", src_path, strerror(errno));
+        return -1;
+    }
+    uint64_t src_sz = 0;
+    if (get_fd_byte_size(sfd, &src_sz) != 0 || src_sz == 0) {
+        close(sfd);
+        snprintf(err, err_sz, "stat %s failed", src_path);
+        return -1;
+    }
+    if (pad_to_size > 0 && src_sz > pad_to_size) {
+        close(sfd);
+        snprintf(err, err_sz, "image %s (%llu B) exceeds partition size (%llu B)",
+                 src_path, (unsigned long long)src_sz, (unsigned long long)pad_to_size);
+        return -1;
+    }
+
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", dst_path);
+    int dfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (dfd < 0) {
+        close(sfd);
+        snprintf(err, err_sz, "create %s failed: %s", tmp, strerror(errno));
+        return -1;
+    }
+    int copy_ok = (copy_fd_region(sfd, 0, dfd, 0, src_sz) == 0);
+    close(sfd);
+    if (copy_ok && pad_to_size > 0 && src_sz < pad_to_size) {
+        copy_ok = (write_zeros_fd(dfd, src_sz, pad_to_size - src_sz) == 0);
+    }
+    if (!copy_ok || fsync(dfd) != 0) {
+        close(dfd);
+        unlink(tmp);
+        snprintf(err, err_sz, "copy/pad %s -> %s failed", src_path, tmp);
+        return -1;
+    }
+    close(dfd);
+
+    uint64_t out_sz = (pad_to_size > 0) ? pad_to_size : src_sz;
+    uint8_t sha[32];
+    int vfd = open(tmp, O_RDONLY | O_CLOEXEC);
+    if (vfd < 0 || pabl_sha256_fd(vfd, 0, out_sz, sha) != 0) {
+        if (vfd >= 0) close(vfd);
+        unlink(tmp);
+        snprintf(err, err_sz, "hash imported %s failed", tmp);
+        return -1;
+    }
+    close(vfd);
+
+    if (rename(tmp, dst_path) != 0) {
+        unlink(tmp);
+        snprintf(err, err_sz, "rename %s -> %s failed: %s", tmp, dst_path, strerror(errno));
+        return -1;
+    }
+    if (write_sha256_sidecar(dst_path, sha) != 0) {
+        snprintf(err, err_sz, "write sidecar for %s failed", dst_path);
+        return -1;
+    }
+    return 0;
+}
+
 static int atomic_backup_partition(const char *part_dev, const char *dst_path, char *err, size_t err_sz)
 {
     int sfd = open(part_dev, O_RDONLY | O_CLOEXEC);
@@ -1982,7 +2404,7 @@ static int write_file_to_block_verified(const char *src_path, const char *part_d
         return -1;
     }
     uint64_t dst_sz = 0;
-    if (get_fd_byte_size(dfd, &dst_sz) != 0 || src_sz != dst_sz) {
+    if (get_fd_byte_size(dfd, &dst_sz) != 0 || src_sz == 0 || src_sz > dst_sz) {
         close(dfd);
         close(sfd);
         restore_block_ro(part_dev, had_fro, old_fro, old_blkro);
@@ -1992,6 +2414,9 @@ static int write_file_to_block_verified(const char *src_path, const char *part_d
     }
 
     int rc = copy_fd_region(sfd, 0, dfd, 0, src_sz);
+    if (rc == 0 && src_sz < dst_sz) {
+        rc = write_zeros_fd(dfd, src_sz, dst_sz - src_sz);
+    }
     if (rc == 0 && fsync(dfd) != 0) rc = -1;
     close(sfd);
 
@@ -2001,6 +2426,9 @@ static int write_file_to_block_verified(const char *src_path, const char *part_d
         if (pabl_sha256_fd(dfd, 0, src_sz, rb_sha) != 0 || memcmp(rb_sha, expected_sha, 32) != 0) {
             rc = -1;
             snprintf(err, err_sz, "readback sha256 mismatch on %s", part_dev);
+        } else if (src_sz < dst_sz && verify_zeros_fd(dfd, src_sz, dst_sz - src_sz) != 0) {
+            rc = -1;
+            snprintf(err, err_sz, "readback zero-pad verification failed on %s", part_dev);
         }
     } else {
         snprintf(err, err_sz, "write failed on %s: %s", part_dev, strerror(errno));
@@ -2223,10 +2651,252 @@ static int run_ksud_ota_boot_patch(const char *ksud_path, const char *kmi, int t
     return 0;
 }
 
+static int run_ksud_boot_restore_cmd(const char *ksud_path, const char *live_img,
+                                     const char *out_dir, const char *out_name_opt,
+                                     int log_append)
+{
+    int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (log_append ? O_APPEND : O_TRUNC);
+    int lfd = open(PABL_KSUD_RESTORE_LOG_FILE, flags, 0600);
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (lfd >= 0) close(lfd);
+        return -1;
+    }
+    if (pid == 0) {
+        setenv("PATH", "/data/adb/ksu/bin:/system/bin:/vendor/bin:/sbin", 1);
+        if (chdir(out_dir) != 0) {
+            _exit(125);
+        }
+        int dn = open("/dev/null", O_RDONLY);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            close(dn);
+        }
+        if (lfd >= 0) {
+            dup2(lfd, STDOUT_FILENO);
+            dup2(lfd, STDERR_FILENO);
+            close(lfd);
+        }
+        if (out_name_opt && out_name_opt[0]) {
+            char *argv[] = {
+                (char *)ksud_path,
+                (char *)"boot-restore",
+                (char *)"-b",
+                (char *)live_img,
+                (char *)"-o",
+                (char *)out_dir,
+                (char *)"--out-name",
+                (char *)out_name_opt,
+                NULL
+            };
+            execv(ksud_path, argv);
+        } else {
+            char *argv[] = {
+                (char *)ksud_path,
+                (char *)"boot-restore",
+                (char *)"-b",
+                (char *)live_img,
+                (char *)"-o",
+                (char *)out_dir,
+                NULL
+            };
+            execv(ksud_path, argv);
+        }
+        _exit(127);
+    }
+
+    if (lfd >= 0) close(lfd);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+
+static int find_restored_img_in_dir(const char *dir_path, const char *preferred_name,
+                                    char *out_path, size_t out_sz)
+{
+    if (preferred_name && preferred_name[0]) {
+        char cand[PATH_MAX];
+        snprintf(cand, sizeof(cand), "%s/%s", dir_path, preferred_name);
+        struct stat st;
+        if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            snprintf(out_path, out_sz, "%s", cand);
+            return 0;
+        }
+    }
+
+    DIR *d = opendir(dir_path);
+    if (!d) return -1;
+    struct dirent *de;
+    int found = 0;
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        size_t nlen = strlen(de->d_name);
+        if (nlen < 5 || strcmp(de->d_name + nlen - 4, ".img") != 0) continue;
+        char cand[PATH_MAX];
+        snprintf(cand, sizeof(cand), "%s/%s", dir_path, de->d_name);
+        struct stat st;
+        if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            snprintf(out_path, out_sz, "%s", cand);
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found ? 0 : -1;
+}
+
+static int restore_init_boot_shadow(int slot, int force, char *out_sha_hex, size_t sha_sz,
+                                  char *err, size_t err_sz)
+{
+    if (out_sha_hex && sha_sz) out_sha_hex[0] = '\0';
+    if (slot != 0 && slot != 1) {
+        snprintf(err, err_sz, "invalid slot %d", slot);
+        return -1;
+    }
+    ensure_dirs();
+
+    char dst_path[PATH_MAX];
+    snprintf(dst_path, sizeof(dst_path), "%s/%s/init_boot.img", PABL_STOCK_DIR, slot_name(slot));
+    if (!force && access(dst_path, R_OK) == 0) {
+        uint8_t existing_sha[32];
+        char verr[128] = {0};
+        if (verify_optional_sha256_sidecar(dst_path, existing_sha, verr, sizeof(verr)) == 0) {
+            if (out_sha_hex && sha_sz >= 65U) {
+                pabl_sha256_hex(existing_sha, out_sha_hex);
+            }
+            return 0;
+        }
+    }
+
+    char ksud_path[PATH_MAX] = {0};
+    if (resolve_ksud_path(ksud_path, sizeof(ksud_path)) != 0) {
+        snprintf(err, err_sz, "ksud binary not found (/data/adb/ksud or /data/adb/ksu/bin/ksud)");
+        return -1;
+    }
+
+    char ib_name[32], ib_dev[PATH_MAX];
+    snprintf(ib_name, sizeof(ib_name), "init_boot%s", slot_suffix(slot));
+    if (resolve_real_part_dev(ib_name, ib_dev, sizeof(ib_dev)) != 0) {
+        snprintf(err, err_sz, "cannot resolve %s block device", ib_name);
+        return -1;
+    }
+
+    int sfd = open(ib_dev, O_RDONLY | O_CLOEXEC);
+    if (sfd < 0) {
+        snprintf(err, err_sz, "open %s failed: %s", ib_dev, strerror(errno));
+        return -1;
+    }
+    uint64_t part_sz = 0;
+    if (get_fd_byte_size(sfd, &part_sz) != 0 || part_sz < PABL_BOOT_PAGE_SIZE) {
+        close(sfd);
+        snprintf(err, err_sz, "invalid size for %s", ib_dev);
+        return -1;
+    }
+
+    char out_dir[PATH_MAX];
+    snprintf(out_dir, sizeof(out_dir), "%s/out", PABL_KSUD_RESTORE_TMP_DIR);
+    cleanup_dir_files(out_dir);
+    (void)rmdir(out_dir);
+    cleanup_dir_files(PABL_KSUD_RESTORE_TMP_DIR);
+
+    if (mkdir_p(out_dir, 0700) != 0) {
+        close(sfd);
+        snprintf(err, err_sz, "mkdir %s failed: %s", out_dir, strerror(errno));
+        return -1;
+    }
+
+    char live_img[PATH_MAX];
+    snprintf(live_img, sizeof(live_img), "%s/live_init_boot.img", PABL_KSUD_RESTORE_TMP_DIR);
+    int lfd = open(live_img, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (lfd < 0) {
+        close(sfd);
+        cleanup_dir_files(out_dir);
+        (void)rmdir(out_dir);
+        cleanup_dir_files(PABL_KSUD_RESTORE_TMP_DIR);
+        snprintf(err, err_sz, "create %s failed: %s", live_img, strerror(errno));
+        return -1;
+    }
+    int drc = copy_fd_region(sfd, 0, lfd, 0, part_sz);
+    if (drc == 0 && fsync(lfd) != 0) drc = -1;
+    close(lfd);
+    close(sfd);
+    if (drc != 0) {
+        cleanup_dir_files(out_dir);
+        (void)rmdir(out_dir);
+        cleanup_dir_files(PABL_KSUD_RESTORE_TMP_DIR);
+        snprintf(err, err_sz, "dump %s -> %s failed", ib_dev, live_img);
+        return -1;
+    }
+
+    char restored_path[PATH_MAX] = {0};
+    int cmd_ok = (run_ksud_boot_restore_cmd(ksud_path, live_img, out_dir,
+                                            "restored_init_boot.img", 0) == 0 &&
+                  find_restored_img_in_dir(out_dir, "restored_init_boot.img",
+                                           restored_path, sizeof(restored_path)) == 0);
+    if (!cmd_ok) {
+        cleanup_dir_files(out_dir);
+        cmd_ok = (run_ksud_boot_restore_cmd(ksud_path, live_img, out_dir, NULL, 1) == 0 &&
+                  find_restored_img_in_dir(out_dir, NULL,
+                                           restored_path, sizeof(restored_path)) == 0);
+    }
+
+    if (!cmd_ok) {
+        char last_line[256] = {0};
+        FILE *lfp = fopen(PABL_KSUD_RESTORE_LOG_FILE, "r");
+        if (lfp) {
+            char line[256];
+            while (fgets(line, sizeof(line), lfp)) {
+                char *t = trim_ws(line);
+                if (*t) snprintf(last_line, sizeof(last_line), "%s", t);
+            }
+            fclose(lfp);
+        }
+        cleanup_dir_files(out_dir);
+        (void)rmdir(out_dir);
+        cleanup_dir_files(PABL_KSUD_RESTORE_TMP_DIR);
+        snprintf(err, err_sz, "ksud boot-restore failed: %s",
+                 last_line[0] ? last_line : "see logs/ksud_restore.log (ensure stock backup exists in init_boot)");
+        return -1;
+    }
+
+    struct stat rst;
+    uint8_t magic[8] = {0};
+    int rfd = open(restored_path, O_RDONLY | O_CLOEXEC);
+    ssize_t mr = (rfd >= 0) ? pread(rfd, magic, sizeof(magic), 0) : -1;
+    int st_ok = (rfd >= 0 && fstat(rfd, &rst) == 0 && S_ISREG(rst.st_mode));
+    if (rfd >= 0) close(rfd);
+    if (!st_ok || mr != 8 || (uint64_t)rst.st_size < PABL_BOOT_PAGE_SIZE ||
+        (uint64_t)rst.st_size > part_sz || memcmp(magic, "ANDROID!", 8) != 0) {
+        cleanup_dir_files(out_dir);
+        (void)rmdir(out_dir);
+        cleanup_dir_files(PABL_KSUD_RESTORE_TMP_DIR);
+        snprintf(err, err_sz, "invalid restored init_boot image produced by ksud (%s)", restored_path);
+        return -1;
+    }
+
+    int irc = atomic_import_padded_image(restored_path, dst_path, part_sz, err, err_sz);
+    cleanup_dir_files(out_dir);
+    (void)rmdir(out_dir);
+    cleanup_dir_files(PABL_KSUD_RESTORE_TMP_DIR);
+    if (irc != 0) {
+        return -1;
+    }
+
+    uint8_t final_sha[32];
+    if (hash_path_sha256(dst_path, final_sha, err, err_sz) != 0) {
+        return -1;
+    }
+    if (out_sha_hex && sha_sz >= 65U) {
+        pabl_sha256_hex(final_sha, out_sha_hex);
+    }
+    return 0;
+}
+
 static int handle_migrate(int target_slot, char *err, size_t err_sz)
 {
     pthread_mutex_lock(&g_mig_lock);
     acquire_wakelock(1);
+    reload_policy_fields_from_config();
 
     if (target_slot != 0 && target_slot != 1) {
         snprintf(err, err_sz, "invalid target_slot %d", target_slot);
@@ -2275,9 +2945,10 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         }
         int dfd = open(target_devs[i], O_RDONLY | O_CLOEXEC);
         uint64_t dsz = 0;
-        if (dfd < 0 || get_fd_byte_size(dfd, &dsz) != 0 || (uint64_t)pst.st_size != dsz) {
+        if (dfd < 0 || get_fd_byte_size(dfd, &dsz) != 0 || pst.st_size <= 0 ||
+            (uint64_t)pst.st_size > dsz) {
             if (dfd >= 0) close(dfd);
-            snprintf(err, err_sz, "pinned %s size (%lld) != target %s size (%llu)",
+            snprintf(err, err_sz, "pinned %s size (%lld) invalid or exceeds target %s size (%llu)",
                      pinned_paths[i], (long long)pst.st_size, part_slot, (unsigned long long)dsz);
             goto fail;
         }
@@ -2570,6 +3241,85 @@ fail:
     return -1;
 }
 
+static int handle_reload(size_t *out_loops, char *err, size_t err_sz)
+{
+    pthread_mutex_lock(&g_mig_lock);
+    ensure_dirs();
+    load_config();
+    if (g_active_slot < 0) {
+        g_active_slot = detect_active_slot();
+    }
+    if (g_active_slot < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot detect active boot slot");
+        pthread_mutex_unlock(&g_mig_lock);
+        return -1;
+    }
+    (void)capture_pinned_from_active(0, 1);
+
+    pthread_mutex_lock(&g_ue_lock);
+    g_holes_ready = 0;
+    g_lun4_dev[0] = '\0';
+    pthread_mutex_unlock(&g_ue_lock);
+
+    if (setup_shadow_devices() != 0) {
+        record_last_error("shadow loop setup failed");
+        update_module_prop_description(NULL);
+        if (err && err_sz) snprintf(err, err_sz, "setup_shadow_devices failed");
+        pthread_mutex_unlock(&g_mig_lock);
+        return -1;
+    }
+
+    size_t loops = g_loop_count;
+    pthread_mutex_lock(&g_ue_lock);
+    g_holes_ready = 1;
+#ifdef __ANDROID__
+    g_ue_reinject_req = 1;
+#endif
+    pthread_mutex_unlock(&g_ue_lock);
+
+    clear_last_error();
+    update_module_prop_description(NULL);
+    log_msg("INFO", "RELOAD succeeded (active_slot=%s, pinned=%zu, loops=%zu)",
+            slot_suffix(g_active_slot), g_cfg.pinned_count, loops);
+    if (out_loops) *out_loops = loops;
+    pthread_mutex_unlock(&g_mig_lock);
+    return 0;
+}
+
+static int send_daemon_reload(char *reply_buf, size_t reply_sz)
+{
+    if (reply_buf && reply_sz) reply_buf[0] = '\0';
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+
+    struct timeval tv;
+    tv.tv_sec = 30;
+    tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", PABL_SOCK_PATH);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return 1; /* daemon offline */
+    }
+    if (write(fd, "RELOAD\n", 7) != 7) {
+        close(fd);
+        return -1;
+    }
+    char resp[256] = {0};
+    ssize_t n = read(fd, resp, sizeof(resp) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    resp[n] = '\0';
+    char *t = trim_ws(resp);
+    if (reply_buf && reply_sz) snprintf(reply_buf, reply_sz, "%s", t);
+    return (strncmp(t, "OK", 2) == 0) ? 0 : -1;
+}
+
 static void *client_thread(void *arg)
 {
     int cfd = (int)(intptr_t)arg;
@@ -2626,6 +3376,18 @@ static void *client_thread(void *arg)
                  "OK hooked=%d pid=%d global_mount=%d holes_ready=%d loops=%zu lun4=%s\n",
                  hooked, (int)pid, gmnt, holes_ready, loops, lun4);
         (void)write(cfd, resp, strlen(resp));
+    } else if (strcmp(cmd, "RELOAD") == 0) {
+        char err[256] = {0};
+        size_t loops = 0;
+        if (handle_reload(&loops, err, sizeof(err)) != 0) {
+            char resp[320];
+            snprintf(resp, sizeof(resp), "ERR %s\n", err[0] ? err : "reload failed");
+            (void)write(cfd, resp, strlen(resp));
+        } else {
+            char resp[128];
+            snprintf(resp, sizeof(resp), "OK reloaded loops=%zu\n", loops);
+            (void)write(cfd, resp, strlen(resp));
+        }
     } else if (strcmp(cmd, "PING") == 0) {
         const char *msg = "OK PONG\n";
         (void)write(cfd, msg, strlen(msg));
@@ -2942,13 +3704,13 @@ static int wait_for_zygote_and_ue_ready(void)
     return 0;
 }
 
-static int perform_transient_ue_hook(void)
+static int perform_transient_ue_hook(int force_reinject)
 {
     if (!g_running) return -1;
     if (prepare_tmpfs_hook_assets() != 0) return -1;
 
     pid_t cur_pid = find_service_pid("update_engine", "update_engine", 1);
-    if (cur_pid > 1 && is_proc_loaded_hook(cur_pid)) {
+    if (!force_reinject && cur_pid > 1 && is_proc_loaded_hook(cur_pid)) {
         pthread_mutex_lock(&g_ue_lock);
         ensure_global_ue_unmounted_locked();
         g_hooked_ue_pid = cur_pid;
@@ -3032,11 +3794,13 @@ static void *ue_hook_manager_thread(void *arg)
         return NULL;
     }
 
+    int force_reinject = 0;
     while (g_running) {
         int hooked = 0;
         for (int attempt = 1; attempt <= 5 && g_running; attempt++) {
-            if (perform_transient_ue_hook() == 0) {
+            if (perform_transient_ue_hook(force_reinject) == 0) {
                 hooked = 1;
+                force_reinject = 0;
                 break;
             }
             if (attempt < 5 && g_running) {
@@ -3056,14 +3820,23 @@ static void *ue_hook_manager_thread(void *arg)
         pid_t pid = g_hooked_ue_pid;
         pthread_mutex_unlock(&g_ue_lock);
 
+        int reload_requested = 0;
         int pfd = (pid > 1) ? (int)syscall(__NR_pidfd_open, pid, 0) : -1;
         if (pfd >= 0) {
             while (g_running) {
+                pthread_mutex_lock(&g_ue_lock);
+                if (g_ue_reinject_req) {
+                    g_ue_reinject_req = 0;
+                    reload_requested = 1;
+                }
+                pthread_mutex_unlock(&g_ue_lock);
+                if (reload_requested) break;
+
                 struct pollfd pf;
                 pf.fd = pfd;
                 pf.events = POLLIN;
                 pf.revents = 0;
-                int pr = poll(&pf, 1, 1000);
+                int pr = poll(&pf, 1, 250);
                 if (pr > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
                     break;
                 }
@@ -3074,12 +3847,25 @@ static void *ue_hook_manager_thread(void *arg)
             close(pfd);
         } else {
             while (g_running && pid > 1 && kill(pid, 0) == 0) {
-                sleep_interruptible_ms(1000);
+                pthread_mutex_lock(&g_ue_lock);
+                if (g_ue_reinject_req) {
+                    g_ue_reinject_req = 0;
+                    reload_requested = 1;
+                }
+                pthread_mutex_unlock(&g_ue_lock);
+                if (reload_requested) break;
+                sleep_interruptible_ms(250);
             }
         }
 
         if (is_shutdown_active()) {
             break;
+        }
+
+        if (reload_requested) {
+            force_reinject = 1;
+            log_msg("INFO", "Reload requested: re-injecting update_engine private mount namespace");
+            continue;
         }
 
         pthread_mutex_lock(&g_ue_lock);
@@ -3311,7 +4097,7 @@ static int check_clean_stock_candidate(int slot, int active_slot, const char *pa
         return -1;
     }
 
-    if (!native_noavb) {
+    if (!native_noavb && is_abl_or_xbl_part(part_base)) {
         char pinned_path[PATH_MAX];
         snprintf(pinned_path, sizeof(pinned_path), "%s/%s.img", PABL_PINNED_DIR, part_base);
         uint8_t pinned_sha[32];
@@ -3344,27 +4130,107 @@ static int check_clean_stock_candidate(int slot, int active_slot, const char *pa
     return 0;
 }
 
+typedef struct {
+    char        part_base[32];
+    const char *path;
+} init_part_arg_t;
+
+static uint64_t get_slot_partition_size_opt(const char *part_base, int slot)
+{
+    if (!part_base || !part_base[0] || (slot != 0 && slot != 1)) return 0;
+    char part_slot[64], dev[PATH_MAX];
+    snprintf(part_slot, sizeof(part_slot), "%s%s", part_base, slot_suffix(slot));
+    if (resolve_real_part_dev(part_slot, dev, sizeof(dev)) != 0) return 0;
+    int fd = open(dev, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    uint64_t sz = 0;
+    if (get_fd_byte_size(fd, &sz) != 0) sz = 0;
+    close(fd);
+    return sz;
+}
+
 static int cmd_init_baseline(int argc, char **argv)
 {
     ensure_dirs();
     load_config();
     const char *slot_arg = NULL;
-    const char *stock_abl = NULL, *stock_xbl = NULL, *stock_boot = NULL;
-    const char *pinned_abl = NULL, *pinned_xbl = NULL, *pinned_pabl = NULL;
+    const char *stock_boot = NULL;
+    const char *pinned_pabl = NULL;
+    init_part_arg_t stock_parts[MAX_PINNED_PARTS];
+    size_t stock_part_cnt = 0;
+    init_part_arg_t pinned_parts[MAX_PINNED_PARTS];
+    size_t pinned_part_cnt = 0;
     int native_noavb = 0;
+    char err[512] = {0};
 
     for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--slot") == 0 && i + 1 < argc) slot_arg = argv[++i];
-        else if (strcmp(argv[i], "--stock-abl") == 0 && i + 1 < argc) stock_abl = argv[++i];
-        else if (strcmp(argv[i], "--stock-xbl") == 0 && i + 1 < argc) stock_xbl = argv[++i];
-        else if (strcmp(argv[i], "--stock-boot") == 0 && i + 1 < argc) stock_boot = argv[++i];
-        else if (strcmp(argv[i], "--pinned-abl") == 0 && i + 1 < argc) pinned_abl = argv[++i];
-        else if (strcmp(argv[i], "--pinned-xbl") == 0 && i + 1 < argc) pinned_xbl = argv[++i];
-        else if (strcmp(argv[i], "--pinned-pabl-fb") == 0 && i + 1 < argc) pinned_pabl = argv[++i];
-        else if (strcmp(argv[i], "--stock-is-native-noavb") == 0) native_noavb = 1;
-        else {
+        const char *add_stock_name = NULL, *add_stock_path = NULL;
+        const char *add_pinned_name = NULL, *add_pinned_path = NULL;
+
+        if (strcmp(argv[i], "--slot") == 0 && i + 1 < argc) {
+            slot_arg = argv[++i];
+        } else if (strcmp(argv[i], "--stock-abl") == 0 && i + 1 < argc) {
+            add_stock_name = "abl";
+            add_stock_path = argv[++i];
+        } else if (strcmp(argv[i], "--stock-xbl") == 0 && i + 1 < argc) {
+            add_stock_name = "xbl";
+            add_stock_path = argv[++i];
+        } else if (strcmp(argv[i], "--stock-recovery") == 0 && i + 1 < argc) {
+            add_stock_name = "recovery";
+            add_stock_path = argv[++i];
+        } else if (strcmp(argv[i], "--stock-part") == 0 && i + 2 < argc) {
+            add_stock_name = argv[++i];
+            add_stock_path = argv[++i];
+        } else if (strcmp(argv[i], "--stock-boot") == 0 && i + 1 < argc) {
+            stock_boot = argv[++i];
+        } else if (strcmp(argv[i], "--pinned-abl") == 0 && i + 1 < argc) {
+            add_pinned_name = "abl";
+            add_pinned_path = argv[++i];
+        } else if (strcmp(argv[i], "--pinned-xbl") == 0 && i + 1 < argc) {
+            add_pinned_name = "xbl";
+            add_pinned_path = argv[++i];
+        } else if (strcmp(argv[i], "--pinned-recovery") == 0 && i + 1 < argc) {
+            add_pinned_name = "recovery";
+            add_pinned_path = argv[++i];
+        } else if (strcmp(argv[i], "--pinned-part") == 0 && i + 2 < argc) {
+            add_pinned_name = argv[++i];
+            add_pinned_path = argv[++i];
+        } else if (strcmp(argv[i], "--pinned-pabl-fb") == 0 && i + 1 < argc) {
+            pinned_pabl = argv[++i];
+        } else if (strcmp(argv[i], "--stock-is-native-noavb") == 0) {
+            native_noavb = 1;
+        } else {
             fprintf(stderr, "unknown argument: %s\n", argv[i]);
             return 1;
+        }
+
+        if (add_stock_name) {
+            if (!is_valid_pinned_part_name(add_stock_name, err, sizeof(err))) {
+                fprintf(stderr, "invalid stock partition name: %s\n", err);
+                return 1;
+            }
+            if (stock_part_cnt >= MAX_PINNED_PARTS) {
+                fprintf(stderr, "too many --stock-* arguments (max %d)\n", MAX_PINNED_PARTS);
+                return 1;
+            }
+            snprintf(stock_parts[stock_part_cnt].part_base,
+                     sizeof(stock_parts[0].part_base), "%s", add_stock_name);
+            stock_parts[stock_part_cnt].path = add_stock_path;
+            stock_part_cnt++;
+        }
+        if (add_pinned_name) {
+            if (!is_valid_pinned_part_name(add_pinned_name, err, sizeof(err))) {
+                fprintf(stderr, "invalid pinned partition name: %s\n", err);
+                return 1;
+            }
+            if (pinned_part_cnt >= MAX_PINNED_PARTS) {
+                fprintf(stderr, "too many --pinned-* arguments (max %d)\n", MAX_PINNED_PARTS);
+                return 1;
+            }
+            snprintf(pinned_parts[pinned_part_cnt].part_base,
+                     sizeof(pinned_parts[0].part_base), "%s", add_pinned_name);
+            pinned_parts[pinned_part_cnt].path = add_pinned_path;
+            pinned_part_cnt++;
         }
     }
 
@@ -3385,37 +4251,36 @@ static int cmd_init_baseline(int argc, char **argv)
         }
     }
     const char *sname = slot_name(target_slot);
-    char err[512] = {0};
 
-    if (!pinned_abl && !pinned_xbl) {
+    if (pinned_part_cnt == 0) {
         (void)capture_pinned_from_active(0, 0);
     }
 
-    if (pinned_abl) {
+    for (size_t i = 0; i < pinned_part_cnt; i++) {
+        uint64_t part_sz = get_slot_partition_size_opt(pinned_parts[i].part_base, target_slot);
+        if (part_sz > 0) {
+            struct stat pst;
+            if (stat(pinned_parts[i].path, &pst) == 0 && (uint64_t)pst.st_size > part_sz) {
+                fprintf(stderr, "pinned-%s error: image size (%lld B) exceeds partition size (%llu B)\n",
+                        pinned_parts[i].part_base, (long long)pst.st_size, (unsigned long long)part_sz);
+                return 1;
+            }
+        }
         char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/abl.img", PABL_PINNED_DIR);
-        if (atomic_backup_partition(pinned_abl, dst, err, sizeof(err)) != 0) {
-            fprintf(stderr, "pinned-abl error: %s\n", err);
+        snprintf(dst, sizeof(dst), "%s/%s.img", PABL_PINNED_DIR, pinned_parts[i].part_base);
+        if (atomic_import_padded_image(pinned_parts[i].path, dst, 0, err, sizeof(err)) != 0) {
+            fprintf(stderr, "pinned-%s error: %s\n", pinned_parts[i].part_base, err);
             return 1;
         }
-        printf("Imported pinned abl -> %s\n", dst);
+        printf("Imported pinned %s -> %s\n", pinned_parts[i].part_base, dst);
     }
-    if (pinned_xbl) {
-        char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/xbl.img", PABL_PINNED_DIR);
-        if (atomic_backup_partition(pinned_xbl, dst, err, sizeof(err)) != 0) {
-            fprintf(stderr, "pinned-xbl error: %s\n", err);
-            return 1;
-        }
-        printf("Imported pinned xbl -> %s\n", dst);
-    }
-    if (pinned_abl || pinned_xbl) {
+    if (pinned_part_cnt > 0) {
         write_pinned_meta("user_import", -1);
     }
     if (pinned_pabl) {
         char dst[PATH_MAX];
         snprintf(dst, sizeof(dst), "%s/pabl_fb.img", PABL_PINNED_DIR);
-        if (atomic_backup_partition(pinned_pabl, dst, err, sizeof(err)) != 0) {
+        if (atomic_import_padded_image(pinned_pabl, dst, 0, err, sizeof(err)) != 0) {
             fprintf(stderr, "pinned-pabl-fb error: %s\n", err);
             return 1;
         }
@@ -3423,47 +4288,40 @@ static int cmd_init_baseline(int argc, char **argv)
     }
 
     int imported_stock = 0;
-    if (stock_abl) {
-        if (check_clean_stock_candidate(target_slot, active_slot, "abl",
-                                        stock_abl, native_noavb, err, sizeof(err)) != 0) {
-            fprintf(stderr, "stock-abl error: %s\n", err);
+    int imported_core = 0;
+    for (size_t i = 0; i < stock_part_cnt; i++) {
+        const char *pbase = stock_parts[i].part_base;
+        if (check_clean_stock_candidate(target_slot, active_slot, pbase,
+                                        stock_parts[i].path, native_noavb, err, sizeof(err)) != 0) {
+            fprintf(stderr, "stock-%s error: %s\n", pbase, err);
             return 1;
         }
+        uint64_t part_sz = get_slot_partition_size_opt(pbase, target_slot);
         char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/%s/abl.img", PABL_STOCK_DIR, sname);
-        if (atomic_backup_partition(stock_abl, dst, err, sizeof(err)) != 0) {
-            fprintf(stderr, "stock-abl error: %s\n", err);
+        snprintf(dst, sizeof(dst), "%s/%s/%s.img", PABL_STOCK_DIR, sname, pbase);
+        if (atomic_import_padded_image(stock_parts[i].path, dst, part_sz, err, sizeof(err)) != 0) {
+            fprintf(stderr, "stock-%s error: %s\n", pbase, err);
             return 1;
         }
-        printf("Imported CLEAN stock abl -> %s\n", dst);
+        printf("Imported CLEAN stock %s -> %s%s\n",
+               pbase, dst, (part_sz > 0) ? " (partition-sized)" : "");
         imported_stock = 1;
-    }
-    if (stock_xbl) {
-        if (check_clean_stock_candidate(target_slot, active_slot, "xbl",
-                                        stock_xbl, native_noavb, err, sizeof(err)) != 0) {
-            fprintf(stderr, "stock-xbl error: %s\n", err);
-            return 1;
+        if (is_abl_or_xbl_part(pbase)) {
+            imported_core = 1;
         }
-        char dst[PATH_MAX];
-        snprintf(dst, sizeof(dst), "%s/%s/xbl.img", PABL_STOCK_DIR, sname);
-        if (atomic_backup_partition(stock_xbl, dst, err, sizeof(err)) != 0) {
-            fprintf(stderr, "stock-xbl error: %s\n", err);
-            return 1;
-        }
-        printf("Imported CLEAN stock xbl -> %s\n", dst);
-        imported_stock = 1;
     }
     if (stock_boot) {
         char dst[PATH_MAX];
         snprintf(dst, sizeof(dst), "%s/%s/boot.img", PABL_STOCK_DIR, sname);
-        if (atomic_backup_partition(stock_boot, dst, err, sizeof(err)) != 0) {
+        if (atomic_import_padded_image(stock_boot, dst, 0, err, sizeof(err)) != 0) {
             fprintf(stderr, "stock-boot error: %s\n", err);
             return 1;
         }
         printf("Imported stock boot -> %s\n", dst);
+        imported_stock = 1;
     }
 
-    if (imported_stock) {
+    if (imported_core) {
         char clean_reason[128] = {0};
         char fp[256] = {0};
         get_build_fingerprint(fp, sizeof(fp));
@@ -3473,6 +4331,9 @@ static int cmd_init_baseline(int argc, char **argv)
             printf("Baseline status (%s): %s\n", sname, clean_reason);
         }
         clear_last_error();
+    }
+    if (imported_stock) {
+        (void)send_daemon_reload(NULL, 0);
     }
     update_module_prop_description(NULL);
     return 0;
@@ -4933,70 +5794,414 @@ static int cmd_reboot_pabl(int argc, char **argv)
     return 0;
 }
 
-static int cmd_config_set_url(const char *url)
+static int validate_manifest_url(const char *url, char *err, size_t err_sz)
 {
     if (!url || (strncmp(url, "https://", 8) != 0 && strncmp(url, "http://", 7) != 0)) {
-        fprintf(stderr, "config-set-url: URL must start with https:// or http://\n");
-        return 1;
+        if (err && err_sz) snprintf(err, err_sz, "URL must start with https:// or http://");
+        return -1;
     }
     size_t len = strlen(url);
-    if (len >= 500) {
-        fprintf(stderr, "config-set-url: URL too long\n");
-        return 1;
+    if (len >= 500U) {
+        if (err && err_sz) snprintf(err, err_sz, "URL too long");
+        return -1;
     }
     for (size_t i = 0; i < len; i++) {
         uint8_t c = (uint8_t)url[i];
         if (c <= 0x20U || c > 0x7EU || c == '"' || c == '\'' || c == '\\') {
-            fprintf(stderr, "config-set-url: URL contains invalid character\n");
+            if (err && err_sz) snprintf(err, err_sz, "URL contains invalid character");
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int cmd_config_set_url(const char *url)
+{
+    char err[256] = {0};
+    if (validate_manifest_url(url, err, sizeof(err)) != 0) {
+        fprintf(stderr, "config-set-url: %s\n", err);
+        return 1;
+    }
+    ensure_dirs();
+    const char *keys[] = { "update_manifest_url" };
+    const char *vals[] = { url };
+    if (update_config_kv_batch(PABL_CONFIG_PATH, keys, vals, 1, err, sizeof(err)) != 0) {
+        fprintf(stderr, "config-set-url: %s\n", err);
+        return 1;
+    }
+    printf("OK: update_manifest_url=%s\n", url);
+    return 0;
+}
+
+static int part_exists_on_device(const char *part_base, int active_slot)
+{
+    if (!part_base || !part_base[0]) return 0;
+    char part_slot[64], dev[PATH_MAX];
+    if (active_slot == 0 || active_slot == 1) {
+        snprintf(part_slot, sizeof(part_slot), "%s%s", part_base, slot_suffix(active_slot));
+        return (resolve_real_part_dev(part_slot, dev, sizeof(dev)) == 0);
+    }
+    snprintf(part_slot, sizeof(part_slot), "%s_a", part_base);
+    if (resolve_real_part_dev(part_slot, dev, sizeof(dev)) == 0) return 1;
+    snprintf(part_slot, sizeof(part_slot), "%s_b", part_base);
+    return (resolve_real_part_dev(part_slot, dev, sizeof(dev)) == 0);
+}
+
+static int cmd_config_get(int argc, char **argv)
+{
+    int json_out = 0;
+    const char *cfg_path = PABL_CONFIG_PATH;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) {
+            json_out = 1;
+        } else if (strcmp(argv[i], "--config-file") == 0 && i + 1 < argc) {
+            cfg_path = argv[++i];
+        } else {
+            fprintf(stderr, "Usage: %s config-get [--json] [--config-file <path>]\n", argv[0]);
+            return 1;
+        }
+    }
+
+    load_config_from_path(cfg_path);
+    int cfg_exists = (access(cfg_path, R_OK) == 0);
+    int slot = detect_active_slot();
+
+    char ksud_path[PATH_MAX] = {0};
+    int ksud_avail = (resolve_ksud_path(ksud_path, sizeof(ksud_path)) == 0);
+    char detected_kmi[64] = {0};
+    if (ksud_avail) {
+        char kerr[128] = {0};
+        char saved_kmi[64];
+        snprintf(saved_kmi, sizeof(saved_kmi), "%s", g_cfg.ksud_kmi);
+        snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "auto");
+        if (detect_ksud_kmi(ksud_path, detected_kmi, sizeof(detected_kmi), kerr, sizeof(kerr)) != 0) {
+            detected_kmi[0] = '\0';
+        }
+        snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "%s", saved_kmi);
+    }
+
+    int init_boot_exists = part_exists_on_device("init_boot", slot);
+    int ib_stock_present = 0;
+    char ib_stock_sha[65] = {0};
+    if (slot >= 0) {
+        char ib_path[PATH_MAX];
+        snprintf(ib_path, sizeof(ib_path), "%s/%s/init_boot.img", PABL_STOCK_DIR, slot_name(slot));
+        uint8_t sha[32];
+        char err[128] = {0};
+        if (access(ib_path, R_OK) == 0 &&
+            verify_optional_sha256_sidecar(ib_path, sha, err, sizeof(err)) == 0) {
+            ib_stock_present = 1;
+            pabl_sha256_hex(sha, ib_stock_sha);
+        }
+    }
+
+    static const char *const presets[] = { "abl", "xbl", "recovery", "vendor_boot", "dtbo" };
+    const size_t num_presets = sizeof(presets) / sizeof(presets[0]);
+
+    if (json_out) {
+        printf("{");
+        printf("\"config_path\":"); print_json_escaped(cfg_path); printf(",");
+        printf("\"config_exists\":%s,", cfg_exists ? "true" : "false");
+        printf("\"active_slot\":"); print_json_escaped((slot >= 0) ? slot_suffix(slot) : "unknown"); printf(",");
+        printf("\"pinned_partitions\":[");
+        for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+            if (i > 0) putchar(',');
+            print_json_escaped(g_cfg.pinned[i].part_base);
+        }
+        printf("],");
+        printf("\"pinned_details\":[");
+        for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+            const char *pb = g_cfg.pinned[i].part_base;
+            char ppath[PATH_MAX];
+            snprintf(ppath, sizeof(ppath), "%s/%s.img", PABL_PINNED_DIR, pb);
+            uint8_t psha[32];
+            char perr[128] = {0};
+            int p_ok = (access(ppath, R_OK) == 0 &&
+                        verify_optional_sha256_sidecar(ppath, psha, perr, sizeof(perr)) == 0);
+            char phex[65] = {0};
+            if (p_ok) pabl_sha256_hex(psha, phex);
+
+            int s_ok = 0;
+            int s_clean = 0;
+            char s_reason[128] = "unknown";
+            if (slot >= 0) {
+                char spath[PATH_MAX];
+                snprintf(spath, sizeof(spath), "%s/%s/%s.img", PABL_STOCK_DIR, slot_name(slot), pb);
+                uint8_t ssha[32];
+                char serr[128] = {0};
+                s_ok = (access(spath, R_OK) == 0 &&
+                        verify_optional_sha256_sidecar(spath, ssha, serr, sizeof(serr)) == 0);
+                s_clean = is_single_pinned_stock_clean(slot, pb, s_reason, sizeof(s_reason));
+            }
+            int exists = part_exists_on_device(pb, slot);
+
+            if (i > 0) putchar(',');
+            printf("{");
+            printf("\"name\":"); print_json_escaped(pb); printf(",");
+            printf("\"pinned_ok\":%s,", p_ok ? "true" : "false");
+            printf("\"pinned_sha256\":"); print_json_escaped(phex); printf(",");
+            printf("\"stock_ok\":%s,", s_ok ? "true" : "false");
+            printf("\"stock_clean\":%s,", s_clean ? "true" : "false");
+            printf("\"stock_reason\":"); print_json_escaped(s_reason); printf(",");
+            printf("\"part_exists\":%s", exists ? "true" : "false");
+            printf("}");
+        }
+        printf("],");
+        printf("\"available_presets\":{");
+        for (size_t i = 0; i < num_presets; i++) {
+            if (i > 0) putchar(',');
+            print_json_escaped(presets[i]);
+            printf(":%s", part_exists_on_device(presets[i], slot) ? "true" : "false");
+        }
+        printf("},");
+        printf("\"ksud_restore_init_boot\":%s,", g_cfg.ksud_restore_init_boot ? "true" : "false");
+        printf("\"ksud_patch_ota\":%s,", g_cfg.ksud_patch_ota ? "true" : "false");
+        printf("\"ksud_kmi\":"); print_json_escaped(g_cfg.ksud_kmi); printf(",");
+        printf("\"ksud_available\":%s,", ksud_avail ? "true" : "false");
+        printf("\"ksud_path\":"); print_json_escaped(ksud_path); printf(",");
+        printf("\"detected_kmi\":"); print_json_escaped(detected_kmi); printf(",");
+        printf("\"init_boot_exists\":%s,", init_boot_exists ? "true" : "false");
+        printf("\"init_boot_stock_present\":%s,", ib_stock_present ? "true" : "false");
+        printf("\"init_boot_stock_sha256\":"); print_json_escaped(ib_stock_sha); printf(",");
+        printf("\"check_oem_pubkey\":%s,", g_cfg.check_oem_pubkey ? "true" : "false");
+        printf("\"use_pinned_pabl_fb\":%s,", g_cfg.use_pinned_pabl_fb ? "true" : "false");
+        printf("\"manifest_url\":"); print_json_escaped(g_cfg.update_manifest_url);
+        printf("}\n");
+        return 0;
+    }
+
+    printf("Config File            : %s (%s)\n", cfg_path, cfg_exists ? "present" : "using defaults");
+    printf("Pinned Partitions      :");
+    if (g_cfg.pinned_count == 0) {
+        printf(" none");
+    } else {
+        for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+            printf(" %s", g_cfg.pinned[i].part_base);
+        }
+    }
+    printf("\n");
+    printf("KSUD Restore init_boot : %d (RO shadow auto-export)\n", g_cfg.ksud_restore_init_boot ? 1 : 0);
+    printf("KSUD Patch OTA         : %d (kmi=%s, detected=%s)\n",
+           g_cfg.ksud_patch_ota ? 1 : 0, g_cfg.ksud_kmi,
+           detected_kmi[0] ? detected_kmi : "unknown");
+    printf("Manifest URL           : %s\n", g_cfg.update_manifest_url);
+    return 0;
+}
+
+static int cmd_config_set(int argc, char **argv)
+{
+    const char *pinned_arg = NULL;
+    const char *restore_ib_arg = NULL;
+    const char *patch_ota_arg = NULL;
+    const char *kmi_arg = NULL;
+    const char *url_arg = NULL;
+    const char *cfg_path = PABL_CONFIG_PATH;
+    int no_reload = 0;
+    int skip_part_check = 0;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--pinned-partitions") == 0 && i + 1 < argc) {
+            pinned_arg = argv[++i];
+        } else if (strcmp(argv[i], "--ksud-restore-init-boot") == 0 && i + 1 < argc) {
+            restore_ib_arg = argv[++i];
+        } else if (strcmp(argv[i], "--ksud-patch-ota") == 0 && i + 1 < argc) {
+            patch_ota_arg = argv[++i];
+        } else if (strcmp(argv[i], "--ksud-kmi") == 0 && i + 1 < argc) {
+            kmi_arg = argv[++i];
+        } else if (strcmp(argv[i], "--manifest-url") == 0 && i + 1 < argc) {
+            url_arg = argv[++i];
+        } else if (strcmp(argv[i], "--config-file") == 0 && i + 1 < argc) {
+            cfg_path = argv[++i];
+            no_reload = 1;
+            skip_part_check = 1;
+        } else if (strcmp(argv[i], "--no-reload") == 0) {
+            no_reload = 1;
+        } else if (strcmp(argv[i], "--skip-part-check") == 0) {
+            skip_part_check = 1;
+        } else {
+            fprintf(stderr, "config-set: unknown option %s\n", argv[i]);
+            return 1;
+        }
+    }
+
+    if (!pinned_arg && !restore_ib_arg && !patch_ota_arg && !kmi_arg && !url_arg) {
+        fprintf(stderr,
+                "Usage: %s config-set [--pinned-partitions <csv|none>] "
+                "[--ksud-restore-init-boot <0|1>] [--ksud-patch-ota <0|1>] "
+                "[--ksud-kmi <auto|kmi>] [--manifest-url <url>] "
+                "[--no-reload] [--skip-part-check] [--config-file <path>]\n",
+                argv[0]);
+        return 1;
+    }
+
+    char err[256] = {0};
+    char normalized_pinned[512] = {0};
+    const char *keys[8];
+    const char *vals[8];
+    size_t kv_cnt = 0;
+
+    if (pinned_arg) {
+        char names[MAX_PINNED_PARTS][32];
+        size_t cnt = 0;
+        if (parse_pinned_partitions_csv(pinned_arg, names, &cnt, err, sizeof(err)) != 0) {
+            fprintf(stderr, "config-set: invalid --pinned-partitions: %s\n", err);
+            return 1;
+        }
+        if (cnt == 0) {
+            snprintf(normalized_pinned, sizeof(normalized_pinned), "none");
+        } else {
+            int active_slot = skip_part_check ? -1 : detect_active_slot();
+            size_t off = 0;
+            for (size_t i = 0; i < cnt; i++) {
+                if (!skip_part_check && !part_exists_on_device(names[i], active_slot)) {
+                    fprintf(stderr, "config-set: partition '%s' not found on this device\n", names[i]);
+                    return 1;
+                }
+                int w = snprintf(normalized_pinned + off, sizeof(normalized_pinned) - off,
+                                 "%s%s", (i > 0) ? "," : "", names[i]);
+                if (w < 0 || (size_t)w >= sizeof(normalized_pinned) - off) {
+                    fprintf(stderr, "config-set: pinned_partitions string too long\n");
+                    return 1;
+                }
+                off += (size_t)w;
+            }
+        }
+        keys[kv_cnt] = "pinned_partitions";
+        vals[kv_cnt] = normalized_pinned;
+        kv_cnt++;
+    }
+
+    if (restore_ib_arg) {
+        if (strcmp(restore_ib_arg, "0") != 0 && strcmp(restore_ib_arg, "1") != 0) {
+            fprintf(stderr, "config-set: --ksud-restore-init-boot must be 0 or 1\n");
+            return 1;
+        }
+        keys[kv_cnt] = "ksud_restore_init_boot";
+        vals[kv_cnt] = restore_ib_arg;
+        kv_cnt++;
+    }
+
+    if (patch_ota_arg) {
+        if (strcmp(patch_ota_arg, "0") != 0 && strcmp(patch_ota_arg, "1") != 0) {
+            fprintf(stderr, "config-set: --ksud-patch-ota must be 0 or 1\n");
+            return 1;
+        }
+        keys[kv_cnt] = "ksud_patch_ota";
+        vals[kv_cnt] = patch_ota_arg;
+        kv_cnt++;
+    }
+
+    if (kmi_arg) {
+        if (strcmp(kmi_arg, "auto") != 0 && !is_valid_kmi_str(kmi_arg)) {
+            fprintf(stderr, "config-set: invalid --ksud-kmi '%s' (expected 'auto' or e.g. android15-6.6)\n",
+                    kmi_arg);
+            return 1;
+        }
+        keys[kv_cnt] = "ksud_kmi";
+        vals[kv_cnt] = kmi_arg;
+        kv_cnt++;
+    }
+
+    if (url_arg) {
+        if (validate_manifest_url(url_arg, err, sizeof(err)) != 0) {
+            fprintf(stderr, "config-set: invalid --manifest-url: %s\n", err);
+            return 1;
+        }
+        keys[kv_cnt] = "update_manifest_url";
+        vals[kv_cnt] = url_arg;
+        kv_cnt++;
+    }
+
+    if (strcmp(cfg_path, PABL_CONFIG_PATH) == 0) {
+        ensure_dirs();
+    }
+    if (update_config_kv_batch(cfg_path, keys, vals, kv_cnt, err, sizeof(err)) != 0) {
+        fprintf(stderr, "config-set: %s\n", err);
+        return 1;
+    }
+
+    char reload_note[256] = "reload skipped";
+    if (!no_reload) {
+        if (pinned_arg) {
+            (void)capture_pinned_from_active(0, 1);
+        }
+        char reply[256] = {0};
+        int rrc = send_daemon_reload(reply, sizeof(reply));
+        if (rrc == 0) {
+            snprintf(reload_note, sizeof(reload_note), "%s", reply[0] ? reply : "reloaded");
+        } else if (rrc == 1) {
+            snprintf(reload_note, sizeof(reload_note), "daemon offline (saved to config)");
+        } else {
+            fprintf(stderr, "config-set: saved config, but daemon reload failed: %s\n",
+                    reply[0] ? reply : "socket error");
+            return 1;
+        }
+        update_module_prop_description(NULL);
+    }
+
+    printf("OK:");
+    for (size_t i = 0; i < kv_cnt; i++) {
+        printf(" %s=%s", keys[i], vals[i]);
+    }
+    printf(" (%s)\n", reload_note);
+    return 0;
+}
+
+static int cmd_restore_init_boot(int argc, char **argv)
+{
+    int force = 0;
+    int no_reload = 0;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--force") == 0) {
+            force = 1;
+        } else if (strcmp(argv[i], "--no-reload") == 0) {
+            no_reload = 1;
+        } else {
+            fprintf(stderr, "Usage: %s restore-init-boot [--force] [--no-reload]\n", argv[0]);
             return 1;
         }
     }
 
     ensure_dirs();
-    char tmp[PATH_MAX];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", PABL_CONFIG_PATH);
-    int out_fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (out_fd < 0) {
-        fprintf(stderr, "config-set-url: failed to open %s: %s\n", tmp, strerror(errno));
+    int slot = detect_active_slot();
+    if (slot < 0) {
+        fprintf(stderr, "restore-init-boot: cannot detect active slot\n");
         return 1;
     }
 
-    int replaced = 0;
-    FILE *in = fopen(PABL_CONFIG_PATH, "r");
-    if (in) {
-        char line[1024];
-        while (fgets(line, sizeof(line), in)) {
-            char copy[1024];
-            snprintf(copy, sizeof(copy), "%s", line);
-            char *s = trim_ws(copy);
-            if (strncmp(s, "update_manifest_url", 19) == 0 &&
-                (s[19] == '=' || isspace((unsigned char)s[19]))) {
-                if (!replaced) {
-                    dprintf(out_fd, "update_manifest_url=%s\n", url);
-                    replaced = 1;
-                }
-            } else {
-                size_t llen = strlen(line);
-                (void)write(out_fd, line, llen);
-                if (llen > 0 && line[llen - 1] != '\n') {
-                    (void)write(out_fd, "\n", 1);
-                }
-            }
-        }
-        fclose(in);
-    }
-    if (!replaced) {
-        dprintf(out_fd, "update_manifest_url=%s\n", url);
-    }
-    fsync(out_fd);
-    close(out_fd);
-    if (rename(tmp, PABL_CONFIG_PATH) != 0) {
-        unlink(tmp);
-        fprintf(stderr, "config-set-url: rename failed: %s\n", strerror(errno));
+    char sha_hex[65] = {0};
+    char err[256] = {0};
+    if (restore_init_boot_shadow(slot, force, sha_hex, sizeof(sha_hex), err, sizeof(err)) != 0) {
+        fprintf(stderr, "restore-init-boot failed: %s\n", err);
         return 1;
     }
-    printf("OK: update_manifest_url=%s\n", url);
+
+    if (!no_reload) {
+        char reply[256] = {0};
+        (void)send_daemon_reload(reply, sizeof(reply));
+    }
+
+    log_msg("INFO", "Restored stock init_boot%s to RO shadow baseline (sha256=%s)",
+            slot_suffix(slot), sha_hex);
+    printf("OK: restored stock init_boot%s to RO shadow baseline (sha256=%s)\n",
+           slot_suffix(slot), sha_hex);
     return 0;
+}
+
+static int cmd_reload(void)
+{
+    char reply[256] = {0};
+    int rc = send_daemon_reload(reply, sizeof(reply));
+    if (rc == 0) {
+        printf("%s\n", reply[0] ? reply : "OK reloaded");
+        return 0;
+    }
+    if (rc == 1) {
+        fprintf(stderr, "reload: daemon offline (%s)\n", PABL_SOCK_PATH);
+        return 1;
+    }
+    fprintf(stderr, "reload failed: %s\n", reply[0] ? reply : "socket error");
+    return 1;
 }
 
 static int cmd_status(void)
@@ -5137,6 +6342,8 @@ static int cmd_status(void)
             printf("KernelSU OTA Patch: ENABLED (ksud=%s, kmi=%s)\n", kp, kk);
         }
     }
+    printf("InitBoot RO Shadow: %s\n",
+           g_cfg.ksud_restore_init_boot ? "ENABLED (RO shadow auto-export)" : "DISABLED");
 
     char clean_reason[128] = "unknown";
     int stock_clean = (slot >= 0) ? is_stock_baseline_clean(slot, clean_reason, sizeof(clean_reason)) : 0;
@@ -5258,15 +6465,18 @@ int main(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr,
-                "Usage: %s <daemon|status|capture-pinned [--force]|update-prop|clear-error|"
-                "verify-boot <path>|init-baseline ...|update-hint-get|update-hint-set|"
-                "update-hint-dismiss|update-hint-clear|sync-rtc-anchor [--force]|"
-                "reboot-pabl [--no-reboot] [--force]|config-set-url <url>|stage-b64 ...|flash-pabl <img_path>>\n",
+                "Usage: %s <daemon|status|reload|capture-pinned [--force]|update-prop|clear-error|"
+                "verify-boot <path>|init-baseline ...|restore-init-boot [--force] [--no-reload]|"
+                "config-get [--json]|config-set ...|config-set-url <url>|"
+                "update-hint-get|update-hint-set|update-hint-dismiss|update-hint-clear|"
+                "sync-rtc-anchor [--force]|reboot-pabl [--no-reboot] [--force]|"
+                "stage-b64 ...|flash-pabl <img_path>>\n",
                 argv[0]);
         return 1;
     }
     if (strcmp(argv[1], "daemon") == 0) return run_daemon();
     if (strcmp(argv[1], "status") == 0) return cmd_status();
+    if (strcmp(argv[1], "reload") == 0) return cmd_reload();
     if (strcmp(argv[1], "capture-pinned") == 0) {
         int force = (argc >= 3 && strcmp(argv[2], "--force") == 0);
         return capture_pinned_from_active(force, 0);
@@ -5284,6 +6494,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(argv[1], "verify-boot") == 0 && argc >= 3) return cmd_verify_boot(argv[2]);
     if (strcmp(argv[1], "init-baseline") == 0) return cmd_init_baseline(argc, argv);
+    if (strcmp(argv[1], "restore-init-boot") == 0) return cmd_restore_init_boot(argc, argv);
+    if (strcmp(argv[1], "config-get") == 0) return cmd_config_get(argc, argv);
+    if (strcmp(argv[1], "config-set") == 0) return cmd_config_set(argc, argv);
     if (strcmp(argv[1], "update-hint-get") == 0) return cmd_update_hint_get(argc, argv);
     if (strcmp(argv[1], "update-hint-set") == 0) return cmd_update_hint_set(argc, argv);
     if (strcmp(argv[1], "update-hint-dismiss") == 0) return cmd_update_hint_dismiss(argc, argv);

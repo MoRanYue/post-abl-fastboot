@@ -31,7 +31,7 @@
 1. 在 `post-fs-data.sh` 阶段，脚本创建权限收紧为 `0700` 的纯内存运行目录 `/dev/pabl_ota`（普通应用无法探测），将 `pabl_ue_shim`、`libpabl_ue_hook.so`（放入 `/dev/pabl_ota/lib64_layer` 并设置对应 SELinux 标签）与 `pabld` 复制至 `tmpfs` 后启动守护进程；此阶段不执行任何全局挂载，守护进程启动即切换到 `/` 工作目录且不保留常驻 `/data` 文件描述符。
 2. `pabld` 启动后准备本地影子设备（基于 `/dev/loop-control`，4096 字节块大小、匹配原厂 SELinux 标签）：
    - GPT 洞可读写 loop 设备（仅在 `gpt_holes > 0` 时启用，例如 TB522 的 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`）：通过活动槽锚点分区（`vbmeta_b`、`boot_a`、`boot_b`、`abl_a`、`abl_b`）在 sysfs 中动态解析共同所属的 LUN4 整盘块设备，并在校验 GPT 头、可用 LBA 范围与配置的洞不与现有分区重叠后，从对应物理 LBA 预读内容做初始种子并记录初始 SHA-256；其余未配置洞表的机型自动跳过此步。
-   - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；当配置了 `pinned_partitions`（如 `abl,xbl`）时，仅在对应基线为 `CLEAN` 后挂出只读影子；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，亦同步挂出 `init_boot_<active>` 只读影子，避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
+   - 当前活动槽只读影子 loop 设备：`boot_<active>` 首次启动由物理分区内的无损 `TrailingBoot` 字节级重建至 `/data/adb/pabl_ota/work/src_boot.img` 并保存元数据缓存 `/data/adb/pabl_ota/work/src_boot.meta`（包含活动槽位、`pabl_read_phys_boot_meta_fast()` 计算的物理头/尾紧凑指纹、payload CRC32 与缓存文件 inode/mtime），后续开机只要物理 `boot_<active>` 与缓存文件未变化即直接复用 `src_boot.img`，避免重复读写 96 MiB 分区与全盘哈希（旧版有损镜像可回退使用 `stock/slot_<active>/boot.img`）；当配置了 `pinned_partitions`（默认 `abl,xbl`，可自选加入 `recovery` 等 A/B 分区）时，逐分区独立校验对应基线并仅对通过校验的分区挂出只读影子（自动继承物理分区 SELinux 上下文，导入或回填小于分区尺寸的第三方镜像时自动补零对齐）；当 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 已归档时，同步挂出 `init_boot_<active>` 只读影子（缺失且启用 `ksud_restore_init_boot=1` 时自动通过 `ksud boot-restore` 无损导出至影子文件而不触碰物理分区），避免已修补 KernelSU LKM 的活动槽影响下一次增量 OTA diff。
 3. 零冲突关机卸载：`pabld` 内部通过独立线程调用 Bionic `__system_property_wait()` 持续监听 `sys.powerctl`、`sys.shutdown.requested` 与 `init.svc.vold`（由 `running` 离开至 `stopping`/`stopped`），在系统重启或关机初期（先于 `sysrq: Terminate All Tasks` 与 `init` 首次尝试卸载 `/data`）立即置位退出状态、确保全局 `/system/bin/update_engine` 无任何残留挂载、关闭监听套接字并按 `g_mig_lock` 同步卸载全部已挂载影子 loop 设备后退出。
 4. 零残留瞬态热切与私有命名空间接管：独立线程等待 `init.svc.update_engine=running` 且确认 `zygote`（含 `zygote_secondary`）已完成 `CLONE_NEWNS` 命名空间隔离后，执行一次毫秒级瞬态注入：`ctl.stop update_engine` -> 将 `/dev/pabl_ota/pabl_ue_shim` 临时 bind-mount 至 `/system/bin/update_engine` -> `ctl.start update_engine`。`pabl_ue_shim` 启动即调用 `unshare(CLONE_NEWNS)` 并发起 `PREPARE_NS <pid>`；`pabld` 通过 `setns()` 进入该私有命名空间，先调用 `umount2("/system/bin/update_engine", MNT_DETACH)` 揭掉顶层 shim 以露出底层原厂二进制，再以只读多 `lowerdir` OverlayFS（`lowerdir=/dev/pabl_ota/lib64_layer:/system/lib64`）将 `libpabl_ue_hook.so` 仅暴露给该私有命名空间，并用 `tmpfs` 接管 `/dev/block/by-name` 与动态探测到的平台 `*.ufshc/by-name`（如 `/dev/block/bootdevice/by-name` 目标目录）指向影子 loop（其余目标分区全部直通真实物理分区）。`PREPARE_NS` 返回或超时后，`pabld` 立即在全局命名空间无条件卸载 `/system/bin/update_engine` 临时挂载，从而做到全局 `/proc/self/mountinfo` 零残留（不依赖 `try_umount` 或 SUSFS，也不牵连 `modules.img` 与 `/data` 卸载耗时）；同时通过 `pidfd_open` 监控 `update_engine` 进程存活，运行期意外退出时自动重注。
 5. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
@@ -44,7 +44,7 @@
 2. 检查 3 个 GPT 洞的实时内容；若内容被本次 OTA 修改，则重新按锚点分区解析并校验 LUN4 整盘设备（且要求与启动时一致）后写回对应 LBA 并回读校验 SHA-256。
 3. 从新写入的目标分区原子备份纯净原厂 `abl_<target>`、`xbl_<target>` 到 `/data/adb/pabl_ota/stock/slot_<target>/`（连同 `.sha256`），供下一次增量 OTA diff 使用。
 4. 将新槽原厂 `boot_<target>` 暂存后校验其 1032 字节 OEM AVB 公钥与当前活动槽一致（防止不同签名密钥导致 `/data` FBE 解密失败），连同当前活动槽（或 `pinned/pabl_fb.img`）的 PABL-FB 前端封装为无损 `TrailingBoot` 格式写回 `boot_<target>`，并完成 CRC32 与重建 SHA-256 双重回读验证。
-5. 动态解析 `readlink -f /dev/block/by-name/abl_<target>` 与 `xbl_<target>`（自动清理并恢复 `force_ro` 与 `BLKROSET` 只读标志），回填 `/data/adb/pabl_ota/pinned/` 中经验证可用的 NO_AVB `abl.img` 与 `xbl.img`，写后回读校验 SHA-256。
+5. 动态解析 `readlink -f /dev/block/by-name/<part>_<target>`（自动清理并恢复 `force_ro` 与 `BLKROSET` 只读标志），回填 `/data/adb/pabl_ota/pinned/` 中经验证可用的镜像（如 `abl.img`、`xbl.img` 以及用户自选的 `recovery.img`，小于分区尺寸时末尾补零并校验全盘写回），写后回读校验 SHA-256。
 6. 将目标槽位原厂 `init_boot_<target>` 备份至 `/data/adb/pabl_ota/stock/slot_<target>/init_boot.img`，清除 `init_boot_<target>` 的 `BLKROSET` 只读标志，并在可写工作目录执行 `ksud boot-patch --ota --kmi <kmi> --flash`（失败则直接 fail-closed 中止切槽并恢复只读保护）。
 7. 仅当以上步骤全部成功时，钩子才放行真正的 `setActiveBootSlot(target_slot)`；在迁移结束或失败时，系统更新界面停留在完成阶段或直接报错中止切槽，不暴露重启入口且活动槽保持为旧槽。
 
@@ -59,7 +59,24 @@
 2. 在迁移末尾（切槽前）先将新写入的纯净原厂 `init_boot_<target>` 归档至 `/data/adb/pabl_ota/stock/slot_<target>/init_boot.img`（供后续增量 OTA 挂出只读影子参与块级 diff），再清除 `BLKROSET` 只读锁并切换到可写工作目录执行 `ksud boot-patch --ota --kmi <kmi> --flash`，并将完整日志记录到 `/data/adb/pabl_ota/logs/ksud_patch.log`。
 3. 该步骤同样遵循 fail-closed：若 `ksud` 缺失、KMI 无法判定或修补刷写任一环节失败，迁移会立即中止并拦截切槽。迁移全部成功后即可直接点击系统更新重启，无需再手动进 KernelSU App 选槽修补。
 
-若某次升级暂不希望自动注入 KernelSU，可在 `/data/adb/pabl_ota/config.conf` 中将 `ksud_patch_ota=0`。
+若某次升级暂不希望自动注入 KernelSU，可在 `/data/adb/pabl_ota/config.conf`、CLI（`pabld config-set --ksud-patch-ota 0`）或 WebUI 中关闭 `ksud_patch_ota`。
+
+针对首次安装前已用 KernelSU 修补过当前槽 `init_boot`、尚未保存原厂 `init_boot` 的情况，模块默认开启 `ksud_restore_init_boot=1`：
+
+1. 守护进程启动或执行 `pabld restore-init-boot` 时，先把当前物理 `init_boot_<active>` 拷贝至临时工作文件，再调用 `ksud boot-restore` 从内嵌备份还原出纯净原厂 `init_boot` 镜像（全程不改写物理 `init_boot` 分区、不丢失当前 Root）。
+2. 将校验通过的原厂镜像按分区尺寸补零对齐后保存至 `/data/adb/pabl_ota/stock/slot_<active>/init_boot.img` 并挂出只读影子，直接满足下一次增量 OTA diff 条件。
+
+## 第三方 Recovery 等可选分区固定与还原
+
+模块默认仅固定 `abl,xbl`（`pinned_partitions=abl,xbl`）；若设备具备独立 `recovery_a` / `recovery_b` 分区（如 TB522FU）且希望在增量或全量 OTA 后自动保留 TWRP / OrangeFox 等第三方 Recovery，可通过 CLI 或 WebUI 将 `recovery` 加入 `pinned_partitions`：
+
+```sh
+/data/adb/modules/pabl_ota_bridge/bin/pabld config-set --pinned-partitions abl,xbl,recovery
+```
+
+- 生效前提与空间占用：启用 `recovery` 固定前需先刷入第三方 Recovery 并确认设备存在 `recovery_a` / `recovery_b`；`pinned/recovery.img` 与双槽 `stock/slot_*/recovery.img` 合计约占用 200~300 MiB `/data` 空间。
+- 增量基线导入：若当前已刷入第三方 Recovery 并需要立即接收增量 OTA，可使用 `pabld init-baseline --stock-recovery <stock_recovery.img>`（或通用参数 `--stock-part <name> <path>`、`--pinned-part <name> <path>`）导入对应系统版本的原厂 `recovery.img`（自动按分区大小补零对齐并热重载影子）；若后续先执行一次全量 OTA，系统亦会自动归档目标槽原厂 `recovery` 并回填 `pinned/recovery.img`。
+- 不再需要保留第三方 Recovery 时，可随时通过 `pabld config-set --pinned-partitions abl,xbl`（或 WebUI 取消勾选并保存重载）移出列表。
 
 ## 构建模块与 Day-0 基线导入
 
@@ -106,9 +123,9 @@ bash android_ota/build_module.sh
 
 - 动态模块描述：`pabld` 会在安装、启动、基线变更以及 OTA 迁移成功/失败时自动原子更新 `/data/adb/modules/pabl_ota_bridge/module.prop` 的 `description=` 行，在 KernelSU 管理器模块列表直接展示实时状态（如 `[Status: Baseline ✅ | Pinned ✅]`、`[Status: Baseline ❌ | Pinned ✅, apply full OTA or init-baseline first]` 或 `[Status: ERROR ❌, boot signature mismatch!]`）。
 - 手动刷新与错误清理：可执行 `pabld update-prop` 立即重新计算描述状态；若需清除持久化错误提示（`/data/adb/pabl_ota/last_error.txt`），可执行 `pabld clear-error`。
-- 启动与守护进程日志：`/data/adb/pabl_ota/logs/pabld.log`、`/data/adb/pabl_ota/logs/service.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`
+- 启动与守护进程日志：`/data/adb/pabl_ota/logs/pabld.log`、`/data/adb/pabl_ota/logs/service.log`、`/data/adb/pabl_ota/logs/ksud_patch.log`、`/data/adb/pabl_ota/logs/ksud_restore.log`
 - 最近一次迁移与错误摘要：`/data/adb/pabl_ota/last_migration.txt`、`/data/adb/pabl_ota/last_error.txt`
-- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_patch_ota`、`ksud_kmi`、`update_manifest_url`、`device_id` 与 `gpt_holes`）
+- 策略配置文件：`/data/adb/pabl_ota/config.conf`（支持调整 `pinned_partitions`、`check_oem_pubkey`、`use_pinned_pabl_fb`、`ksud_restore_init_boot`、`ksud_patch_ota`、`ksud_kmi`、`update_manifest_url`、`device_id` 与 `gpt_holes`）
 
 ## 模块自更新、极简 WebUI 与 `misc+0x2000` 更新联动
 
@@ -124,8 +141,16 @@ bash android_ota/build_module.sh
   - 支持在系统内直接就地刷入 PABL-FB 前段（自动探测并刷入所有包含有效 PABL-FB 魔数的 `boot_a`/`boot_b` 槽位，先写非活动槽再写活动槽，严格保留 `0x7FF000` `PABT` 元数据与尾随 Android 内核，并在完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 及 `.sha256`）：
     - 在线下载更新（`update.json`）：强制要求 `pabl_fb.sha256` 为有效 64 位 SHA-256 十六进制串，下载并校验哈希通过后分段写入暂存区刷入。
     - 本地文件或路径刷入：支持网页文件选择器上传或直接指定设备本地路径，对输入镜像执行 BootImg v3/v4 头、`PurePayloadEnd <= 0x7FF000`、零填充尾部、BootShim `ARMd`（`+0x38`）、UEFI `_FVH`（`+0x98`）及完整 gzip 流校验后刷入。
+  - 支持在界面配置 OTA 策略与 Root / Recovery 选项（保存后自动通知守护进程热重载并重新接管 `update_engine` 私有命名空间，免重启生效）：
+    - 分区还原 / 固定列表（`pinned_partitions`）：默认仅勾选 `abl`、`xbl`，提供 `recovery` 快捷复选框（显示设备探测状态）与附加自定义分区输入栏，展示各分区 `pinned/` 与 `stock/` 就绪状态，并支持一键从当前活动槽抓取固定分区。
+    - `ksud` 还原 `init_boot`（`ksud_restore_init_boot`）：控制缺失时是否自动导出原厂 `init_boot` 到只读影子基线，并提供“立即导出原厂 `init_boot` 到影子基线”按钮（纯影子导出，不刷写物理分区、不移除 Root）。
+    - 自动修补目标插槽保留 Root（`ksud_patch_ota` 与 `ksud_kmi`）：控制切槽前是否自动调用 `ksud` 修补目标槽位及可选 KMI 覆盖。
   - 支持手动写入测试版本号、忽略当前远端版本（`dismissed_ver_code`）或清除 `misc+0x2000` 提示，以及刷新 `pabld status`。
-- 新增 `pabld` 更新联动与刷入子命令：
+- 新增 `pabld` 策略管理、更新联动与刷入子命令：
+  - `pabld config-get [--json] [--config-file <path>]`：读取当前策略配置、`pinned/` 与 `stock/` 状态、设备可用预设分区及 `init_boot` 只读影子状态。
+  - `pabld config-set [--pinned-partitions <csv|none>] [--ksud-restore-init-boot <0|1>] [--ksud-patch-ota <0|1>] [--ksud-kmi <auto|kmi>] [--manifest-url <url>] [--no-reload] [--skip-part-check]`：校验并原子写入 `config.conf`，默认自动抓取新增固定分区并向守护进程发送热重载指令。
+  - `pabld restore-init-boot [--force] [--no-reload]`：将当前活动槽物理 `init_boot` 复制至临时文件并调用 `ksud boot-restore` 无损导出纯净原厂镜像至 `stock/slot_<active>/init_boot.img`，随后热重载只读影子。
+  - `pabld reload`：向运行中的 `pabld` 守护进程发送 `RELOAD` 指令，重新加载配置、刷新影子 loop 设备并重新接管 `update_engine` 私有命名空间。
   - `pabld update-hint-get [--json] [--misc-file <path>]`：读取当前运行版本、模块版本、双槽 PABL-FB 状态、`pinned/pabl_fb.img` 哈希、`misc+0x1000` 的 `Primary Boot OS` / 一次性标志状态与 `misc+0x2000` 提示状态。
   - `pabld reboot-pabl [--no-reboot] [--force] [--misc-file <path>]`：校验当前活动槽位包含有效 PABL-FB（可通过 `--force` 跳过）后，向 `misc+0x1000` 写入一次性 `PABL-FB` 停留标志（保留原有 `Primary Boot OS` 与日志开关），并触发系统重启进入 PABL-FB；传入 `--no-reboot` 时仅写入标志而不立即重启。
   - `pabld update-hint-set --pabl-code <u32> --pabl-name <str> [--mod-code <u32>] [--mod-name <str>] [--module-upd <0|1>] [--enabled <0|1>] [--reset-dismiss] [--misc-file <path>]`：在 `misc+0x2000` 写入带 IEEE CRC32 校验的更新提示并回读验证，不触碰 `0x0000` BCB、`0x1000` 启动配置及 `0x8000` Virtual A/B 区域。

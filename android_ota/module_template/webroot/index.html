@@ -115,21 +115,87 @@
 </div>
 
 <div class="box">
-  <h2 data-i18n="sec4.title">4. Manual misc+0x2000 Hint Controls</h2>
+  <h2 data-i18n="sec4.title">4. OTA Strategy &amp; Root / Recovery Options</h2>
   <div class="row">
-    <span data-i18n="sec4.pablVerCode">PABL VerCode:</span> <input id="m_code" type="number" min="1" style="width:90px;" value="999">
-    <span data-i18n="sec4.verName">VerName:</span> <input id="m_name" type="text" style="width:140px;" value="v0.9.9-test">
+    <b data-i18n="sec4.pinTitle">Partition Restore / Pin List (pinned_partitions):</b>
+    <div style="margin-top:4px;">
+      <label><input type="checkbox" id="cfg_pin_abl" checked> <code>abl</code> <span id="cfg_preset_abl" class="tagline"></span></label><br>
+      <label><input type="checkbox" id="cfg_pin_xbl" checked> <code>xbl</code> <span id="cfg_preset_xbl" class="tagline"></span></label><br>
+      <label><input type="checkbox" id="cfg_pin_recovery"> <code>recovery</code> <span id="cfg_preset_recovery" class="tagline"></span></label>
+    </div>
+    <div style="margin-top:4px;">
+      <span data-i18n="sec4.pinCustomLabel">Additional custom partitions (comma-separated, e.g. vendor_boot,dtbo):</span><br>
+      <input id="cfg_pinned_extra" type="text" style="width:100%;" placeholder="vendor_boot,dtbo">
+    </div>
+    <div style="margin-top:4px;font-size:11px;color:#555;" data-i18n="sec4.pinHint">
+      Default: abl,xbl. Checked/listed partitions are shadowed with clean stock during incremental OTA and backfilled from pinned/ onto the target slot.
+    </div>
+    <table id="cfg_pinned_tbl" style="margin-top:6px;">
+      <thead>
+        <tr>
+          <th data-i18n="sec4.colPart">Partition</th>
+          <th data-i18n="sec4.colPinned">pinned/</th>
+          <th data-i18n="sec4.colStock">stock/</th>
+          <th data-i18n="sec4.colDevice">Device</th>
+        </tr>
+      </thead>
+      <tbody id="cfg_pinned_tbody"></tbody>
+    </table>
+    <div class="row">
+      <button id="btn_capture_pinned" onclick="capturePinnedNow()" data-i18n="sec4.capturePinnedBtn">Capture Pinned from Active Slot</button>
+    </div>
   </div>
-  <div class="row">
-    <button onclick="writeManualHint()" data-i18n="sec4.writeHintBtn">Write Hint</button>
-    <button onclick="dismissHint()" data-i18n="sec4.dismissHintBtn">Dismiss Current Remote Version</button>
-    <button onclick="clearHint()" data-i18n="sec4.clearHintBtn">Clear Hint</button>
+
+  <div class="row sub">
+    <b data-i18n="sec4.ibRestoreTitle">ksud Restore init_boot (RO Shadow Baseline):</b>
+    <div style="margin-top:4px;">
+      <label>
+        <input type="checkbox" id="cfg_ksud_restore_ib" checked>
+        <span data-i18n="sec4.ibRestoreCheck">Auto-export stock init_boot via ksud boot-restore into RO shadow baseline when missing (non-destructive, keeps Root)</span>
+      </label>
+    </div>
+    <div class="row" id="cfg_ib_status" style="font-size:12px;">-</div>
+    <div class="row">
+      <button id="btn_restore_ib" onclick="restoreInitBootNow()" data-i18n="sec4.ibRestoreBtn">Export Stock init_boot to Shadow Now</button>
+    </div>
+  </div>
+
+  <div class="row sub">
+    <b data-i18n="sec4.ksudPatchTitle">Auto-Patch Target Slot to Keep Root (ksud_patch_ota):</b>
+    <div style="margin-top:4px;">
+      <label>
+        <input type="checkbox" id="cfg_ksud_patch_ota" checked>
+        <span data-i18n="sec4.ksudPatchCheck">Auto-patch target slot via ksud during OTA migration to keep Root</span>
+      </label>
+    </div>
+    <div class="row">
+      <span data-i18n="sec4.ksudKmiLabel">KMI Override (auto or e.g. android15-6.6):</span>
+      <input id="cfg_ksud_kmi" type="text" style="width:160px;" value="auto">
+      <span id="cfg_detected_kmi" style="font-size:12px;color:#555;"></span>
+    </div>
+  </div>
+
+  <div class="row sub">
+    <button id="btn_save_policy" onclick="savePolicyConfig()" data-i18n="sec4.saveApplyBtn">Save &amp; Reload Policy</button>
   </div>
 </div>
 
 <div class="box">
-  <h2 data-i18n="sec5.title">5. OTA Bridge Status</h2>
-  <button onclick="refreshStatus()" data-i18n="sec5.refreshStatusBtn">Refresh Status</button>
+  <h2 data-i18n="sec5.title">5. Manual misc+0x2000 Hint Controls</h2>
+  <div class="row">
+    <span data-i18n="sec5.pablVerCode">PABL VerCode:</span> <input id="m_code" type="number" min="1" style="width:90px;" value="999">
+    <span data-i18n="sec5.verName">VerName:</span> <input id="m_name" type="text" style="width:140px;" value="v0.9.9-test">
+  </div>
+  <div class="row">
+    <button onclick="writeManualHint()" data-i18n="sec5.writeHintBtn">Write Hint</button>
+    <button onclick="dismissHint()" data-i18n="sec5.dismissHintBtn">Dismiss Current Remote Version</button>
+    <button onclick="clearHint()" data-i18n="sec5.clearHintBtn">Clear Hint</button>
+  </div>
+</div>
+
+<div class="box">
+  <h2 data-i18n="sec6.title">6. OTA Bridge Status</h2>
+  <button onclick="refreshStatus()" data-i18n="sec6.refreshStatusBtn">Refresh Status</button>
   <pre id="status_pre">(click Refresh Status)</pre>
 </div>
 
@@ -138,10 +204,12 @@
 var PABLD_BIN = "/data/adb/modules/pabl_ota_bridge/bin/pabld";
 var STAGE_IMG = "/data/adb/pabl_ota/work/pabl_stage.img";
 var gState = null;
+var gConfig = null;
 var gRemotePabl = null;
 var gRemoteData = null;
 var gFlashing = false;
 var gRebooting = false;
+var gPolicyBusy = false;
 var gFlashLogDirty = false;
 var gStatusState = "idle";
 var gStatusErrorMsg = "";
@@ -469,6 +537,7 @@ function renderDynamicUi() {
   renderMsgBar();
   renderTargetPolicy();
   renderState();
+  renderConfigStatus();
   renderRemoteUpdates();
   updateOnlineFlashButton();
 
@@ -477,11 +546,219 @@ function renderDynamicUi() {
   }
   var statusPre = document.getElementById("status_pre");
   if (gStatusState === "idle") {
-    statusPre.textContent = t("sec5.statusPlaceholder");
+    statusPre.textContent = t("sec6.statusPlaceholder");
   } else if (gStatusState === "loading") {
-    statusPre.textContent = t("sec5.loading");
+    statusPre.textContent = t("sec6.loading");
   } else if (gStatusState === "error") {
     statusPre.textContent = t("log.error", { error: gStatusErrorMsg });
+  }
+}
+
+function setPolicyBusy(busy) {
+  gPolicyBusy = busy;
+  document.getElementById("btn_save_policy").disabled = busy;
+  document.getElementById("btn_capture_pinned").disabled = busy;
+  document.getElementById("btn_restore_ib").disabled = busy;
+}
+
+function populateConfigInputs(cfg) {
+  if (!cfg) return;
+  var list = Array.isArray(cfg.pinned_partitions) ? cfg.pinned_partitions : [];
+  document.getElementById("cfg_pin_abl").checked = (list.indexOf("abl") !== -1);
+  document.getElementById("cfg_pin_xbl").checked = (list.indexOf("xbl") !== -1);
+  document.getElementById("cfg_pin_recovery").checked = (list.indexOf("recovery") !== -1);
+  var extras = [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] !== "abl" && list[i] !== "xbl" && list[i] !== "recovery") {
+      extras.push(list[i]);
+    }
+  }
+  document.getElementById("cfg_pinned_extra").value = extras.join(",");
+  document.getElementById("cfg_ksud_restore_ib").checked = !!cfg.ksud_restore_init_boot;
+  document.getElementById("cfg_ksud_patch_ota").checked = !!cfg.ksud_patch_ota;
+  document.getElementById("cfg_ksud_kmi").value = cfg.ksud_kmi || "auto";
+}
+
+function renderConfigStatus() {
+  var presets = ["abl", "xbl", "recovery"];
+  var avail = (gConfig && gConfig.available_presets) ? gConfig.available_presets : null;
+  for (var i = 0; i < presets.length; i++) {
+    var el = document.getElementById("cfg_preset_" + presets[i]);
+    if (!el) continue;
+    if (!avail || typeof avail[presets[i]] !== "boolean") {
+      el.textContent = "";
+    } else {
+      el.textContent = avail[presets[i]] ? t("sec4.presetDetected") : t("sec4.presetMissing");
+    }
+  }
+
+  var tbody = document.getElementById("cfg_pinned_tbody");
+  if (tbody) {
+    tbody.textContent = "";
+    var details = (gConfig && Array.isArray(gConfig.pinned_details)) ? gConfig.pinned_details : [];
+    if (details.length === 0) {
+      var tr0 = document.createElement("tr");
+      var td0 = document.createElement("td");
+      td0.colSpan = 4;
+      td0.textContent = gConfig ? t("val.none") : "-";
+      tr0.appendChild(td0);
+      tbody.appendChild(tr0);
+    } else {
+      for (var di = 0; di < details.length; di++) {
+        var d = details[di];
+        var tr = document.createElement("tr");
+        var tdName = document.createElement("td");
+        tdName.textContent = d.name || "-";
+        var tdPin = document.createElement("td");
+        tdPin.className = d.pinned_ok ? "ok" : "err";
+        tdPin.textContent = d.pinned_ok ? t("sec4.statusOkShort", { sha: (d.pinned_sha256 || "").slice(0, 12) }) : t("sec4.statusMissing");
+        var tdStk = document.createElement("td");
+        tdStk.className = d.stock_clean ? "ok" : "warn";
+        tdStk.textContent = d.stock_reason || (d.stock_ok ? t("val.yes") : t("sec4.statusMissing"));
+        var tdDev = document.createElement("td");
+        tdDev.className = d.part_exists ? "ok" : "err";
+        tdDev.textContent = d.part_exists ? t("sec4.partPresent") : t("sec4.partAbsent");
+        tr.appendChild(tdName);
+        tr.appendChild(tdPin);
+        tr.appendChild(tdStk);
+        tr.appendChild(tdDev);
+        tbody.appendChild(tr);
+      }
+    }
+  }
+
+  var ibEl = document.getElementById("cfg_ib_status");
+  if (ibEl) {
+    if (!gConfig) {
+      ibEl.textContent = "-";
+      ibEl.className = "row";
+    } else if (!gConfig.init_boot_exists) {
+      ibEl.className = "row warn";
+      ibEl.textContent = t("sec4.ibNotPresent");
+    } else if (gConfig.init_boot_stock_present) {
+      ibEl.className = "row ok";
+      ibEl.textContent = t("sec4.ibShadowPresent", {
+        slot: gConfig.active_slot || "",
+        sha: (gConfig.init_boot_stock_sha256 || "").slice(0, 16)
+      });
+    } else {
+      ibEl.className = "row warn";
+      ibEl.textContent = t("sec4.ibShadowMissing", {
+        slot: gConfig.active_slot || "",
+        ksud: gConfig.ksud_available ? t("val.yes") : t("val.no")
+      });
+    }
+  }
+
+  var kmiEl = document.getElementById("cfg_detected_kmi");
+  if (kmiEl) {
+    if (!gConfig) {
+      kmiEl.textContent = "";
+    } else {
+      kmiEl.textContent = t("sec4.detectedKmi", {
+        kmi: gConfig.detected_kmi || t("val.unknown"),
+        ksud: gConfig.ksud_available ? t("val.yes") : t("val.no")
+      });
+    }
+  }
+}
+
+async function loadConfig() {
+  try {
+    var raw = await runPabld("config-get --json");
+    var cfg = JSON.parse(raw);
+    gConfig = cfg;
+    populateConfigInputs(cfg);
+    renderConfigStatus();
+  } catch (e) {
+    setMsgKey("msg.loadConfigFailed", { error: e.message }, "err");
+  }
+}
+
+function collectPinnedCsvFromUi() {
+  var list = [];
+  if (document.getElementById("cfg_pin_abl").checked) list.push("abl");
+  if (document.getElementById("cfg_pin_xbl").checked) list.push("xbl");
+  if (document.getElementById("cfg_pin_recovery").checked) list.push("recovery");
+  var extraRaw = document.getElementById("cfg_pinned_extra").value.trim();
+  if (extraRaw && extraRaw.toLowerCase() !== "none") {
+    var parts = extraRaw.split(",");
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i].trim();
+      if (p && list.indexOf(p) === -1) {
+        list.push(p);
+      }
+    }
+  }
+  return list.length ? list.join(",") : "none";
+}
+
+async function savePolicyConfig() {
+  if (gPolicyBusy) return;
+  var pinnedCsv = collectPinnedCsvFromUi();
+  var restoreIb = document.getElementById("cfg_ksud_restore_ib").checked ? "1" : "0";
+  var patchOta = document.getElementById("cfg_ksud_patch_ota").checked ? "1" : "0";
+  var kmi = document.getElementById("cfg_ksud_kmi").value.trim() || "auto";
+  setPolicyBusy(true);
+  setMsgKey("msg.savingPolicy", null, "");
+  try {
+    var args = "config-set --pinned-partitions " + shQuote(pinnedCsv) +
+               " --ksud-restore-init-boot " + shQuote(restoreIb) +
+               " --ksud-patch-ota " + shQuote(patchOta) +
+               " --ksud-kmi " + shQuote(kmi);
+    var out = await runPabld(args);
+    await loadConfig();
+    await loadState();
+    if (gStatusState === "loaded") {
+      await refreshStatus();
+    }
+    setMsg(out.trim() || t("msg.savePolicyOk"), "ok");
+  } catch (e) {
+    setMsgKey("msg.savePolicyFailed", { error: e.message }, "err");
+  } finally {
+    setPolicyBusy(false);
+  }
+}
+
+async function capturePinnedNow() {
+  if (gPolicyBusy) return;
+  setPolicyBusy(true);
+  setMsgKey("msg.capturingPinned", null, "");
+  try {
+    var out = await runPabld("capture-pinned");
+    try { await runPabld("reload"); } catch (_) {}
+    await loadConfig();
+    await loadState();
+    if (gStatusState === "loaded") {
+      await refreshStatus();
+    }
+    setMsg(out.trim() || t("msg.capturePinnedOk"), "ok");
+  } catch (e) {
+    setMsgKey("msg.capturePinnedFailed", { error: e.message }, "err");
+  } finally {
+    setPolicyBusy(false);
+  }
+}
+
+async function restoreInitBootNow() {
+  if (gPolicyBusy) return;
+  if (!confirm(t("confirm.restoreInitBoot"))) {
+    return;
+  }
+  setPolicyBusy(true);
+  setMsgKey("msg.restoringInitBoot", null, "");
+  try {
+    var out = await runPabld("restore-init-boot --force");
+    await loadConfig();
+    await loadState();
+    if (gStatusState === "loaded") {
+      await refreshStatus();
+    }
+    setMsg(out.trim() || t("msg.restoreInitBootOk"), "ok");
+  } catch (e) {
+    setMsgKey("msg.restoreInitBootFailed", { error: e.message }, "err");
+  } finally {
+    setPolicyBusy(false);
   }
 }
 
@@ -495,6 +772,9 @@ async function loadState() {
     var urlEl = document.getElementById("manifest_url");
     if (!urlEl.value) {
       urlEl.value = st.manifest_url || st.module_update_json || "";
+    }
+    if (!gConfig) {
+      await loadConfig();
     }
   } catch (e) {
     setMsgKey("msg.loadFailed", { error: e.message }, "err");
@@ -787,7 +1067,7 @@ async function refreshStatus() {
   var pre = document.getElementById("status_pre");
   gStatusState = "loading";
   gStatusErrorMsg = "";
-  pre.textContent = t("sec5.loading");
+  pre.textContent = t("sec6.loading");
   try {
     var out = await runPabld("status");
     gStatusState = "loaded";
@@ -844,6 +1124,7 @@ window.addEventListener("DOMContentLoaded", async function() {
     renderDynamicUi();
   } else {
     loadState();
+    loadConfig();
   }
 });
 </script>

@@ -25,6 +25,8 @@ check_oem_pubkey=1
 use_pinned_pabl_fb=0
 # Automatically run `ksud boot-patch --ota --kmi <kmi> --flash` during OTA migration (fail-closed).
 ksud_patch_ota=1
+# Automatically export stock init_boot via ksud boot-restore into RO shadow baseline when missing (non-destructive).
+ksud_restore_init_boot=1
 # KMI version passed to ksud boot-patch (`auto` uses `ksud boot-info current-kmi` / uname, e.g. android15-6.6).
 ksud_kmi=auto
 # Update manifest JSON URL checked by the minimal WebUI.

@@ -50,6 +50,8 @@ extern "C" {
 #define PABL_LOG_FILE               "/data/adb/pabl_ota/logs/pabld.log"
 #define PABL_KSUD_LOG_FILE          "/data/adb/pabl_ota/logs/ksud_patch.log"
 #define PABL_KSUD_TMP_DIR           "/data/adb/pabl_ota/work/ksud_tmp"
+#define PABL_KSUD_RESTORE_LOG_FILE  "/data/adb/pabl_ota/logs/ksud_restore.log"
+#define PABL_KSUD_RESTORE_TMP_DIR   "/data/adb/pabl_ota/work/ksud_restore_tmp"
 #define PABL_LAST_MIG_FILE          "/data/adb/pabl_ota/last_migration.txt"
 #define PABL_LAST_ERR_FILE          "/data/adb/pabl_ota/last_error.txt"
 #define PABL_DEFAULT_MODULE_PROP    "/data/adb/modules/pabl_ota_bridge/module.prop"
@@ -95,6 +97,7 @@ extern "C" {
 #define PABL_BYNAME_DIR_B           "/dev/block/platform/soc/1d84000.ufshc/by-name"
 
 #define SELINUX_CTX_BOOT_BLK        "u:object_r:boot_block_device:s0"
+#define SELINUX_CTX_RECOVERY_BLK    "u:object_r:recovery_block_device:s0"
 #define SELINUX_CTX_VENDOR_AB_BLK   "u:object_r:vendor_custom_ab_block_device:s0"
 #define SELINUX_CTX_XBL_BLK         "u:object_r:vendor_xbl_block_device:s0"
 #define SELINUX_CTX_LNK             "u:object_r:block_device:s0"

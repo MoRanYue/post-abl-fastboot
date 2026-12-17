@@ -14,6 +14,7 @@ allow update_engine_exec tmpfs filesystem associate
 allow system_lib_file tmpfs filesystem associate
 allow update_engine loop_device blk_file { read write open getattr ioctl }
 allow update_engine boot_block_device blk_file { read write open getattr ioctl }
+allow update_engine recovery_block_device blk_file { read write open getattr ioctl }
 allow update_engine vendor_custom_ab_block_device blk_file { read write open getattr ioctl }
 allow update_engine vendor_xbl_block_device blk_file { read write open getattr ioctl }
 # Allow kernel loop worker (kworker) to read PABL-FB's tmpfs-backed /fstab.erofs (loop29) after page-cache eviction
