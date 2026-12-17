@@ -344,6 +344,11 @@ def verify_universal_core(
 ) -> None:
     vcfg = cfg["verify"]
     sec_tok = (vcfg.get("sec_finder_token") or "PakalaSecFinder").encode("ascii")
+    stage_token = ROOT / "emergencyunlockpplz"
+    assert stage_token.is_file(), "Missing AOSP fastboot stage token helper file"
+    assert stage_token.read_bytes() == b"emergencyunlockpplz", (
+        "emergencyunlockpplz must contain exactly 19 ASCII bytes without a trailing newline"
+    )
 
     assert sec_tok in pei_pe, f"{img_path.name}: PeiUniCore missing {sec_tok!r}"
     assert b"Scheduler Protocol Address not found (variant 1)" not in pei_pe, (
@@ -488,6 +493,12 @@ def verify_universal_core(
         b"oem allow-rpmb-operations\x00",
         b"allow-rpmb-operations\x00",
         b"allow-rpmb-operations: 1 (volatile)\x00",
+        b"oem unlock-go\x00",
+        b"emergencyunlockpplz\x00",
+        b"Usage: fastboot oem unlock-go\x00",
+        b"Device already unlocked\x00",
+        b"Stage emergencyunlockpplz first\x00",
+        b"Failed to persist FRP allow-unlock: %r\x00",
         b"oem rpmb-info\x00",
         b"Usage: fastboot oem rpmb-info [all]\x00",
         b"devinfo_source: %a\x00",

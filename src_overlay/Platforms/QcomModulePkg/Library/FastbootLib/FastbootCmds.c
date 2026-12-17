@@ -260,6 +260,9 @@ STATIC BOOLEAN LunSet;
 STATIC FASTBOOT_CMD *cmdlist;
 STATIC UINT32 IsAllowUnlock;
 STATIC BOOLEAN mAllowRpmbOperations = FALSE;
+#ifdef ENABLE_UPDATE_PARTITIONS_CMDS
+STATIC CONST CHAR8 mEmergencyUnlockStageMagic[] = "emergencyunlockpplz";
+#endif
 
 STATIC BOOLEAN
 IsRpmbOperationAllowed (VOID)
@@ -5990,6 +5993,102 @@ Exit:
   return Status;
 }
 
+#ifdef ENABLE_UPDATE_PARTITIONS_CMDS
+STATIC EFI_STATUS
+PersistAllowUnlockValue (VOID)
+{
+  EFI_STATUS Status;
+  EFI_BLOCK_IO_PROTOCOL *BlockIo = NULL;
+  EFI_HANDLE *Handle = NULL;
+  UINT8 *Buffer;
+  UINTN BlockSize;
+
+  Status = PartitionGetInfo ((CHAR16 *)L"frp", &BlockIo, &Handle);
+  if ((Status != EFI_SUCCESS) || (BlockIo == NULL) || (BlockIo->Media == NULL))
+    return (Status != EFI_SUCCESS) ? Status : EFI_NOT_FOUND;
+
+  if (BlockIo->Media->ReadOnly)
+    return EFI_WRITE_PROTECTED;
+
+  BlockSize = BlockIo->Media->BlockSize;
+  if (BlockSize == 0)
+    return EFI_DEVICE_ERROR;
+
+  Buffer = AllocateZeroPool (BlockSize);
+  if (Buffer == NULL)
+    return EFI_OUT_OF_RESOURCES;
+
+  Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId,
+                                BlockIo->Media->LastBlock, BlockSize, Buffer);
+  if (Status != EFI_SUCCESS)
+    goto Exit;
+
+  if (Buffer[BlockSize - 1] != 0x01) {
+    Buffer[BlockSize - 1] = 0x01;
+    Status = BlockIo->WriteBlocks (BlockIo, BlockIo->Media->MediaId,
+                                   BlockIo->Media->LastBlock, BlockSize, Buffer);
+    if (Status != EFI_SUCCESS)
+      goto Exit;
+
+    Status = BlockIo->FlushBlocks (BlockIo);
+    if (Status != EFI_SUCCESS)
+      goto Exit;
+  }
+
+  IsAllowUnlock = 1;
+
+Exit:
+  FreePool (Buffer);
+  return Status;
+}
+
+STATIC BOOLEAN
+IsEmergencyUnlockStageValid (VOID)
+{
+  UINTN TokenLen = sizeof (mEmergencyUnlockStageMagic) - 1;
+
+  if ((mUsbDataBuffer == NULL) || (mNumDataBytes != TokenLen))
+    return FALSE;
+
+  return (CompareMem (mUsbDataBuffer, mEmergencyUnlockStageMagic, TokenLen) == 0);
+}
+
+STATIC VOID
+CmdOemUnlockGo (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  EFI_STATUS Status;
+  CHAR8 Response[MAX_RSP_SIZE];
+  CHAR8 Trimmed[MAX_RSP_SIZE];
+
+  OemArgTrim (Arg, Trimmed, sizeof (Trimmed));
+  if (Trimmed[0] != '\0') {
+    FastbootFail ("Usage: fastboot oem unlock-go");
+    return;
+  }
+
+  if (IsUnlocked ()) {
+    FastbootFail ("Device already unlocked");
+    return;
+  }
+
+  if (!IsEmergencyUnlockStageValid ()) {
+    FastbootFail ("Stage emergencyunlockpplz first");
+    return;
+  }
+
+  Status = PersistAllowUnlockValue ();
+  if (Status != EFI_SUCCESS) {
+    AsciiSPrint (Response, sizeof (Response),
+                 "Failed to persist FRP allow-unlock: %r", Status);
+    FastbootFail (Response);
+    return;
+  }
+
+  DEBUG ((EFI_D_INFO, "FRP unlock permission persisted; entering standard unlock workflow\n"));
+  SetDeviceUnlock (UNLOCK, TRUE);
+}
+#endif
+
 /* Registers all Stock commands, Publishes all stock variables
  * and partitiion sizes. base and size are the respective parameters
  * to the Fastboot Buffer used to store the downloaded image for flashing
@@ -6055,6 +6154,9 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
       {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
       {"oem device-info", CmdOemDevinfo},
+#ifdef ENABLE_UPDATE_PARTITIONS_CMDS
+      {"oem unlock-go", CmdOemUnlockGo},
+#endif
       {"oem reboot-post-abl", CmdOemRebootPostAbl},
       {"oem reboot-edl", CmdOemRebootEdl},
       {"oem boot-android", CmdOemBootAndroid},
