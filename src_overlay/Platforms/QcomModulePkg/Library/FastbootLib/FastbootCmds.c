@@ -3035,6 +3035,20 @@ RefreshOemRotVars (VOID)
   }
 }
 
+STATIC CONST CHAR8 *
+PrimaryBootTargetToVarName (IN UINT8 Target)
+{
+  switch (Target) {
+  case POST_ABL_PRIMARY_BOOT_ESP:
+    return "esp";
+  case POST_ABL_PRIMARY_BOOT_ANDROID:
+    return "android";
+  case POST_ABL_PRIMARY_BOOT_FASTBOOT:
+  default:
+    return "fastboot";
+  }
+}
+
 STATIC VOID
 RefreshTrailingBootVars (VOID)
 {
@@ -3044,18 +3058,8 @@ RefreshTrailingBootVars (VOID)
   PABL_TRAILING_BOOT_META Meta;
   UINT8                   Target = GetPrimaryBootTarget ();
 
-  switch (Target) {
-  case POST_ABL_PRIMARY_BOOT_ESP:
-    AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr), "esp");
-    break;
-  case POST_ABL_PRIMARY_BOOT_ANDROID:
-    AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr), "android");
-    break;
-  case POST_ABL_PRIMARY_BOOT_FASTBOOT:
-  default:
-    AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr), "fastboot");
-    break;
-  }
+  AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr),
+                PrimaryBootTargetToVarName (Target));
 
   ZeroMem (BootPartName, sizeof (BootPartName));
   Status = ResolveBootPartitionForSlot (NULL, BootPartName,
@@ -5075,6 +5079,59 @@ CmdOemRecordEarlyKlog (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
                          : "record-early-klog: 0 (persistent)");
 }
 
+STATIC VOID
+CmdOemSetPrimaryBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8       ArgBuf[32];
+  CHAR8       RspBuf[MAX_RSP_SIZE];
+  CONST CHAR8 *Ptr;
+  UINT8       NewTarget;
+  EFI_STATUS  Status;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    AsciiSPrint (RspBuf, sizeof (RspBuf), "primary-boot-os: %a",
+                 PrimaryBootTargetToVarName (GetPrimaryBootTarget ()));
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if (*Ptr == '\0') {
+    AsciiSPrint (RspBuf, sizeof (RspBuf), "primary-boot-os: %a",
+                 PrimaryBootTargetToVarName (GetPrimaryBootTarget ()));
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  if (AsciiStriCmp (Ptr, "android") == 0) {
+    NewTarget = POST_ABL_PRIMARY_BOOT_ANDROID;
+  } else if (AsciiStriCmp (Ptr, "esp") == 0) {
+    NewTarget = POST_ABL_PRIMARY_BOOT_ESP;
+  } else if ((AsciiStriCmp (Ptr, "pabl") == 0) ||
+             (AsciiStriCmp (Ptr, "fastboot") == 0)) {
+    NewTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
+  } else {
+    FastbootFail ("Usage: fastboot oem set-primary-boot <android|esp|pabl>");
+    return;
+  }
+
+  Status = SetPrimaryBootTarget (NewTarget);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to persist primary-boot-os to misc");
+    return;
+  }
+
+  RefreshTrailingBootVars ();
+  AsciiSPrint (RspBuf, sizeof (RspBuf), "primary-boot-os: %a (persistent)",
+               PrimaryBootTargetToVarName (NewTarget));
+  FastbootOkay (RspBuf);
+}
+
 #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
      defined(ENABLE_UPDATE_PARTITIONS_CMDS))
 STATIC UINT8
@@ -6163,6 +6220,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem boot-recovery", CmdOemBootRecovery},
       {"oem toggle-log-display", CmdOemToggleLogDisplay},
       {"oem record-early-klog", CmdOemRecordEarlyKlog},
+      {"oem set-primary-boot", CmdOemSetPrimaryBoot},
       {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
       {"oem rpmb-info", CmdOemRpmbInfo},
       {"oem clearindex", CmdOemClearIndex},

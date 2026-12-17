@@ -174,6 +174,23 @@ fastboot oem record-early-klog     # 查询当前状态（返回 record-early-kl
 fastboot getvar record-early-klog  # 返回 no / yes
 ```
 
+## `fastboot oem set-primary-boot <android|esp|pabl>`（持久化切换默认启动目标）
+
+从命令行直接查询或持久化切换 `misc + 0x1000`（`POST_ABL_MISC_CFG`）中的默认启动目标，与 Fastboot 菜单中的 `Toggle Primary Boot OS` 写入同一持久化配置块，锁定态与解锁态下均可用：
+
+- 接受参数（不区分大小写）：`android`（尾随 Android 内核）、`esp`（UEFI ESP）、`pabl`（Post-ABL Fastboot 菜单，亦接受 `fastboot` 别名）；不带参数执行则返回当前状态 `OKAY primary-boot-os: <fastboot|esp|android>`。
+- 写入成功后立即刷新 `getvar primary-boot-os` 变量缓存与屏幕上的 `Primary Boot OS -` 状态行，并返回 `OKAY primary-boot-os: <target> (persistent)`；同时清零 `OneShotAction` 避免旧一次性标志干扰后续启动。
+
+用法与状态查询：
+
+```powershell
+fastboot oem set-primary-boot android  # 设为默认引导 Android（返回 primary-boot-os: android (persistent)）
+fastboot oem set-primary-boot esp      # 设为默认引导 UEFI ESP（返回 primary-boot-os: esp (persistent)）
+fastboot oem set-primary-boot pabl     # 设为默认停留 PABL-FB（返回 primary-boot-os: fastboot (persistent)）
+fastboot oem set-primary-boot          # 查询当前默认启动目标
+fastboot getvar primary-boot-os        # 返回 fastboot / esp / android
+```
+
 ## `fastboot flash` / `erase` `boot` 保护、`kernel_boot`、`pabl_fb` 与 `raw_boot`
 
 用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入、擦除并持久化引导 Android / Linux `boot.img`，或仅更新前段 `[0x000000, 0x7FF000)` 的 Post-ABL Fastboot（`pabl_fb`）而完整保留尾随内核与 `0x7FF000` 元数据块。为防止用户按肌肉记忆执行 `fastboot flash boot` 或 `fastboot erase boot` 意外覆盖前段 PABL-FB，在本 Fastboot 内 `boot[_a|_b|_ab]` 的写入与擦除操作固定重定向至尾随内核区，完整物理 `boot` 写入与擦除则通过 `raw_boot[_a|_b|_ab]` 显式触发（`boot` 与全部虚拟目标均不受设备锁态限制）：
@@ -250,6 +267,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem reboot-post-abl` | 写入 `misc` `+0x1000` 一次性标志并重启，下次启动强制停留在 Post-ABL Fastboot 菜单 |
 | `fastboot oem toggle-log-display <0\|1>` | 持久化切换 `LinuxLoader` 阶段屏幕文本日志输出开关（PrePi / DXE 默认静默以保留原厂开机 Logo，不带参数查询当前状态，不影响 `logfs` 归档） |
 | `fastboot oem record-early-klog <0\|1>` | 持久化切换是否录制 `t=0` 早期内核 `ramoops`（默认 `0` 使用原厂 `/soc/qcom_ramoops`；设 `1` 时注入 `0xF3000000` 参数并禁用 `/soc/qcom_ramoops` 以归档 `\KERNEL\KLOG*.TXT`） |
+| `fastboot oem set-primary-boot <android\|esp\|pabl>` | 持久化切换 `misc + 0x1000` 默认启动目标（亦接受 `fastboot` 别名，不带参数查询当前目标），立即刷新 `getvar primary-boot-os` 与屏幕 `Primary Boot OS -` 状态行 |
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot > EDL` 触发，锁定态与解锁态均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
 | `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态与尾随内核公钥覆写状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |

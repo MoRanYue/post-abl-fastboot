@@ -509,6 +509,30 @@ BOOLEAN IsRecordEarlyKlogEnabled (VOID)
 }
 
 EFI_STATUS
+SetPrimaryBootTarget (
+  IN UINT8 Target
+  )
+{
+  EFI_STATUS Status;
+  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
+  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
+
+  if (Target > POST_ABL_PRIMARY_BOOT_ANDROID) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = WritePostAblMiscCfg (Target, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "SetPrimaryBootTarget: persist to misc failed: %r\n",
+            Status));
+    return Status;
+  }
+
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
 SetScreenLogDisplayEnabled (
   IN BOOLEAN Enabled
   )
@@ -801,10 +825,8 @@ TogglePrimaryBootOs (VOID)
   EFI_STATUS Status;
   UINT8      CurrentTarget = GetPrimaryBootTarget ();
   UINT8      NewTarget = (UINT8)((CurrentTarget + 1U) % 3U);
-  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
-  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
 
-  Status = WritePostAblMiscCfg (NewTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog);
+  Status = SetPrimaryBootTarget (NewTarget);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "TogglePrimaryBootOs: persist to misc failed: %r\n", Status));
     mPrimaryBootTargetCached = NewTarget;

@@ -39,7 +39,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 在 UFS `misc` 分区偏移 `0x1000`（LBA 1）存放独立配置块，与 `0x0000` 的 AOSP BCB 及 `0x8000` 的 Virtual A/B 区域完全隔离：
 
 - 数据格式：带有 `'PABL'` 魔数与 CRC32 校验。
-- 持久化默认启动目标：保存 `Toggle Primary Boot OS` 设置，在 `Post-ABL Fastboot`（`0`）、`UEFI ESP`（`1`）与 `Android (Trailing Boot)`（`2`）三种模式之间循环切换（向后兼容旧版 0/1 布局）。
+- 持久化默认启动目标：保存 `Toggle Primary Boot OS` 设置，在 `Post-ABL Fastboot`（`0`）、`UEFI ESP`（`1`）与 `Android (Trailing Boot)`（`2`）三种模式之间循环切换（向后兼容旧版 0/1 布局），亦可通过 `fastboot oem set-primary-boot <android|esp|pabl>` 在命令行直接切换或查询。
 - 持久化屏幕日志开关：`DisableScreenLog`（位于原 `Reserved[20]` 首字节，向后兼容全 0 旧布局），由 `fastboot oem toggle-log-display <0|1>` 读写；PrePi 与 DXE 阶段通过 `FbConInitSilentBoot()` 默认保持屏显静默以保留原厂开机 Logo（仍写入 `MU_RING_LOG`），`LinuxLoader` 连接块设备后读取 `misc` 决定是否开启屏显（开启前先通过 `BackUpBootLogoBltBuffer()` 备份原厂开机 Logo，避免 `fastboot boot` 还原出旧日志画面），严重异常输出（`SerialPortWriteCritical`）及 `logfs` 归档不受屏蔽影响。
 - 持久化早期内核日志开关：`RecordEarlyKlog`（紧随 `DisableScreenLog`，向后兼容全 0 旧布局，默认 `0`），由 `fastboot oem record-early-klog <0|1>` 读写；为 `0` 时使用原厂 `/soc/qcom_ramoops` 避免冲突，为 `1` 时注入 `0xF3000000` `ramoops` 参数并在 DTB 中禁用 `/soc/qcom_ramoops` 以启用 `\KERNEL\` 早期日志录制。
 - 一次性目标引导标志（`OneShotAction`）：支持 `POST_ABL_ONESHOT_FASTBOOT_MENU`（`1`，供 `Reboot > PABL-FB` 与 `fastboot oem reboot-post-abl` 使用）、`POST_ABL_ONESHOT_ANDROID`（`2`，供 `Reboot > Android` 冷重启使用）与 `POST_ABL_ONESHOT_ESP`（`3`，供 `Reboot > ESP` 冷重启使用）；进入 `LinuxLoader` 后立即消费并清零该一次性标记，平时保持只读不写。

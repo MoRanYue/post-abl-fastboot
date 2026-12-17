@@ -1074,7 +1074,7 @@
  VOID RestoreBootLogoBitBuffer (VOID);
 --- a/QcomModulePkg/Include/Library/FastbootMenu.h
 +++ b/QcomModulePkg/Include/Library/FastbootMenu.h
-@@ -29,7 +29,110 @@
+@@ -29,7 +29,111 @@
  #ifndef _FASTBOOTMENU_H_
  #define _FASTBOOTMENU_H_
  
@@ -1165,6 +1165,7 @@
 +VOID ConsumePostAblOneShotAndInitCfg (OUT UINT8 *OutOneShotAction);
 +VOID ReloadPostAblMiscCfg (VOID);
 +UINT8 GetPrimaryBootTarget (VOID);
++EFI_STATUS SetPrimaryBootTarget (IN UINT8 Target);
 +CONST CHAR8 *GetPrimaryBootTargetName (IN UINT8 Target);
 +BOOLEAN IsPrimaryBootEspEnabled (VOID);
 +BOOLEAN IsScreenLogDisplayEnabled (VOID);
@@ -7123,12 +7124,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     113U
-+#define PABL_FB_VERSION_CODE_STR "113"
++#define PABL_FB_VERSION_CODE     114U
++#define PABL_FB_VERSION_CODE_STR "114"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "1b40c70"
++#define PABL_FB_GIT_SHA1         "d13975c"
 +#define PABL_FB_BUILD_DATE       "2026-12-18"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#113, 1b40c70, 2026-12-18)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#114, d13975c, 2026-12-18)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -8470,7 +8471,7 @@
  #include <Library/KeyPad.h>
  #include <Library/LinuxLoaderLib.h>
  #include <Library/MenuKeysDetection.h>
-@@ -79,12 +88,840 @@
+@@ -79,12 +88,862 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
@@ -8895,6 +8896,30 @@
 +}
 +
 +EFI_STATUS
++SetPrimaryBootTarget (
++  IN UINT8 Target
++  )
++{
++  EFI_STATUS Status;
++  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
++  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
++
++  if (Target > POST_ABL_PRIMARY_BOOT_ANDROID) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  Status = WritePostAblMiscCfg (Target, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog);
++  if (EFI_ERROR (Status)) {
++    DEBUG ((EFI_D_ERROR,
++            "SetPrimaryBootTarget: persist to misc failed: %r\n",
++            Status));
++    return Status;
++  }
++
++  return EFI_SUCCESS;
++}
++
++EFI_STATUS
 +SetScreenLogDisplayEnabled (
 +  IN BOOLEAN Enabled
 +  )
@@ -9187,10 +9212,8 @@
 +  EFI_STATUS Status;
 +  UINT8      CurrentTarget = GetPrimaryBootTarget ();
 +  UINT8      NewTarget = (UINT8)((CurrentTarget + 1U) % 3U);
-+  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
-+  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
 +
-+  Status = WritePostAblMiscCfg (NewTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog);
++  Status = SetPrimaryBootTarget (NewTarget);
 +  if (EFI_ERROR (Status)) {
 +    DEBUG ((EFI_D_ERROR, "TogglePrimaryBootOs: persist to misc failed: %r\n", Status));
 +    mPrimaryBootTargetCached = NewTarget;
@@ -9311,7 +9334,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -144,6 +981,29 @@
+@@ -144,6 +1003,29 @@
    EFI_GUID Ptype = gEfiMiscPartitionGuid;
    MemCardType CardType = UNKNOWN;
  
@@ -9341,7 +9364,7 @@
    /* Clear the screen */
    gST->ConOut->ClearScreen (gST->ConOut);
  
-@@ -154,13 +1014,26 @@
+@@ -154,13 +1036,26 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -9372,7 +9395,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +1041,12 @@
+@@ -168,6 +1063,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -9385,7 +9408,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +1081,21 @@
+@@ -202,6 +1103,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -15096,14 +15119,14 @@
  
 -  UnicodeSPrint (OutputString, sizeof (OutputString),
 -                 (CONST CHAR16 *)L"Downloading %d bytes\r\n", mNumDataBytes);
--
++  AsciiSPrint (Response, sizeof (Response), "DATA%08x", (UINT32)mNumDataBytes);
+ 
 -  /* NumBytesString is a 8 bit string, InitStrLen is 4, and the AsciiStrnCpyS()
 -   * require "DestMax > SourceLen", so init length of Response as 13.
 -   */
 -  AsciiStrnCpyS (Response + InitStrLen, sizeof (Response) - InitStrLen,
 -                 NumBytesString, AsciiStrLen (NumBytesString));
-+  AsciiSPrint (Response, sizeof (Response), "DATA%08x", (UINT32)mNumDataBytes);
- 
+-
 -  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response,
 -                sizeof (Response));
 +  gBS->CopyMem (GetFastbootDeviceData ()->gTxBuffer, Response, 12);
@@ -15373,8 +15396,7 @@
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
-+  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
+-
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
 -      (TargetBuildVariantUser ()))) {
@@ -15382,7 +15404,8 @@
 -      FastbootFail ("Flashing is not allowed in Lock State");
 -      return;
 -    }
--
++  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
+ 
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Flashing is not allowed for Critical Partitions\n");
 -      return;
@@ -16087,7 +16110,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2954,261 @@
+@@ -2400,10 +2954,265 @@
    Finished = TRUE;
  }
  
@@ -16172,6 +16195,20 @@
 +  }
 +}
 +
++STATIC CONST CHAR8 *
++PrimaryBootTargetToVarName (IN UINT8 Target)
++{
++  switch (Target) {
++  case POST_ABL_PRIMARY_BOOT_ESP:
++    return "esp";
++  case POST_ABL_PRIMARY_BOOT_ANDROID:
++    return "android";
++  case POST_ABL_PRIMARY_BOOT_FASTBOOT:
++  default:
++    return "fastboot";
++  }
++}
++
 +STATIC VOID
 +RefreshTrailingBootVars (VOID)
 +{
@@ -16181,18 +16218,8 @@
 +  PABL_TRAILING_BOOT_META Meta;
 +  UINT8                   Target = GetPrimaryBootTarget ();
 +
-+  switch (Target) {
-+  case POST_ABL_PRIMARY_BOOT_ESP:
-+    AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr), "esp");
-+    break;
-+  case POST_ABL_PRIMARY_BOOT_ANDROID:
-+    AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr), "android");
-+    break;
-+  case POST_ABL_PRIMARY_BOOT_FASTBOOT:
-+  default:
-+    AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr), "fastboot");
-+    break;
-+  }
++  AsciiStrCpyS (PrimaryBootOsVarStr, sizeof (PrimaryBootOsVarStr),
++                PrimaryBootTargetToVarName (Target));
 +
 +  ZeroMem (BootPartName, sizeof (BootPartName));
 +  Status = ResolveBootPartitionForSlot (NULL, BootPartName,
@@ -16350,7 +16377,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +3218,22 @@
+@@ -2413,17 +3222,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -16376,7 +16403,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3411,11 @@
+@@ -2601,6 +3415,11 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -16388,7 +16415,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,11 +3574,6 @@
+@@ -2759,11 +3578,6 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -16400,7 +16427,7 @@
        Status = SetSnapshotMergeStatus (CANCELLED);
        if (Status != EFI_SUCCESS) {
          FastbootFail ("Failed to update snapshot state to cancel");
-@@ -2774,6 +3584,8 @@
+@@ -2774,6 +3588,8 @@
        AsciiSPrint (SnapshotMergeState,
                      AsciiStrLen (VabSnapshotMergeStatus[NONE_MERGE_STATUS]) + 1,
                      "%a", VabSnapshotMergeStatus[NONE_MERGE_STATUS]);
@@ -16409,7 +16436,7 @@
        FastbootOkay ("");
        return;
      }
-@@ -2785,31 +3597,38 @@
+@@ -2785,31 +3601,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -16468,7 +16495,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3645,71 @@
+@@ -2826,37 +3649,71 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -16548,7 +16575,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3725,10 @@
+@@ -2872,8 +3729,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -16560,7 +16587,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3737,16 @@
+@@ -2882,8 +3741,16 @@
      return;
    }
  
@@ -16578,7 +16605,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3754,131 @@
+@@ -2891,26 +3758,131 @@
          return;
        }
  
@@ -16717,7 +16744,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,11 +3910,6 @@
+@@ -2942,11 +3914,6 @@
        return;
      }
    }
@@ -16729,7 +16756,7 @@
    if (Size < sizeof (boot_img_hdr)) {
      FastbootFail ("Invalid Boot image Header");
      return;
-@@ -2958,6 +3921,10 @@
+@@ -2958,6 +3925,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -16740,7 +16767,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +3966,924 @@
+@@ -2999,20 +3970,924 @@
      goto out;
    }
  
@@ -17666,7 +17693,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +4895,186 @@
+@@ -3024,6 +4899,239 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -17850,10 +17877,63 @@
 +                         : "record-early-klog: 0 (persistent)");
 +}
 +
++STATIC VOID
++CmdOemSetPrimaryBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
++{
++  CHAR8       ArgBuf[32];
++  CHAR8       RspBuf[MAX_RSP_SIZE];
++  CONST CHAR8 *Ptr;
++  UINT8       NewTarget;
++  EFI_STATUS  Status;
++
++  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
++    FastbootFail ("Unknown command");
++    return;
++  }
++
++  if ((Arg == NULL) || (Arg[0] == '\0')) {
++    AsciiSPrint (RspBuf, sizeof (RspBuf), "primary-boot-os: %a",
++                 PrimaryBootTargetToVarName (GetPrimaryBootTarget ()));
++    FastbootOkay (RspBuf);
++    return;
++  }
++
++  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
++  if (*Ptr == '\0') {
++    AsciiSPrint (RspBuf, sizeof (RspBuf), "primary-boot-os: %a",
++                 PrimaryBootTargetToVarName (GetPrimaryBootTarget ()));
++    FastbootOkay (RspBuf);
++    return;
++  }
++
++  if (AsciiStriCmp (Ptr, "android") == 0) {
++    NewTarget = POST_ABL_PRIMARY_BOOT_ANDROID;
++  } else if (AsciiStriCmp (Ptr, "esp") == 0) {
++    NewTarget = POST_ABL_PRIMARY_BOOT_ESP;
++  } else if ((AsciiStriCmp (Ptr, "pabl") == 0) ||
++             (AsciiStriCmp (Ptr, "fastboot") == 0)) {
++    NewTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
++  } else {
++    FastbootFail ("Usage: fastboot oem set-primary-boot <android|esp|pabl>");
++    return;
++  }
++
++  Status = SetPrimaryBootTarget (NewTarget);
++  if (EFI_ERROR (Status)) {
++    FastbootFail ("Failed to persist primary-boot-os to misc");
++    return;
++  }
++
++  RefreshTrailingBootVars ();
++  AsciiSPrint (RspBuf, sizeof (RspBuf), "primary-boot-os: %a (persistent)",
++               PrimaryBootTargetToVarName (NewTarget));
++  FastbootOkay (RspBuf);
++}
++
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3458,6 +5509,11 @@
+@@ -3458,6 +5566,11 @@
                 "get_unlock_ability: %d", IsAllowUnlock);
    FastbootInfo (UnlockAbilityInfo);
    WaitForTransferComplete ();
@@ -17865,7 +17945,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5584,10 @@
+@@ -3528,6 +5641,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -17876,7 +17956,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +5802,7 @@
+@@ -3742,7 +5859,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -17885,7 +17965,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +5855,7 @@
+@@ -3795,7 +5912,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -17894,7 +17974,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +5886,25 @@
+@@ -3826,15 +5943,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -17925,7 +18005,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +5919,12 @@
+@@ -3849,10 +5976,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -17941,7 +18021,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3921,6 +5993,102 @@
+@@ -3921,6 +6050,102 @@
    return Status;
  }
  
@@ -18044,7 +18124,7 @@
  /* Registers all Stock commands, Publishes all stock variables
   * and partitiion sizes. base and size are the respective parameters
   * to the Fastboot Buffer used to store the downloaded image for flashing
-@@ -3986,6 +6154,20 @@
+@@ -3986,6 +6211,21 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -18057,6 +18137,7 @@
 +      {"oem boot-recovery", CmdOemBootRecovery},
 +      {"oem toggle-log-display", CmdOemToggleLogDisplay},
 +      {"oem record-early-klog", CmdOemRecordEarlyKlog},
++      {"oem set-primary-boot", CmdOemSetPrimaryBoot},
 +      {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
 +      {"oem rpmb-info", CmdOemRpmbInfo},
 +      {"oem clearindex", CmdOemClearIndex},
@@ -18065,7 +18146,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +6176,7 @@
+@@ -3994,6 +6234,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -18073,7 +18154,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +6191,60 @@
+@@ -4008,14 +6249,60 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -18138,7 +18219,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6279,8 @@
+@@ -4050,6 +6337,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -18147,7 +18228,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4080,6 +6311,8 @@
+@@ -4080,6 +6369,8 @@
    for (i = 1; i < FastbootCmdCnt; i++)
      FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
  
@@ -18156,7 +18237,7 @@
    if (IsDynamicPartitionSupport ()) {
      FastbootRegister ("reboot-recovery", CmdRebootRecovery);
      FastbootRegister ("reboot-fastboot", CmdRebootFastboot);
-@@ -4126,3 +6359,9 @@
+@@ -4126,3 +6417,9 @@
  {
    return mState;
  }

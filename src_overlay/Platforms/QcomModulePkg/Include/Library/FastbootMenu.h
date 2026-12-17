@@ -116,6 +116,7 @@ VOID ClearBootToRecoveryRequest (VOID);
 VOID ConsumePostAblOneShotAndInitCfg (OUT UINT8 *OutOneShotAction);
 VOID ReloadPostAblMiscCfg (VOID);
 UINT8 GetPrimaryBootTarget (VOID);
+EFI_STATUS SetPrimaryBootTarget (IN UINT8 Target);
 CONST CHAR8 *GetPrimaryBootTargetName (IN UINT8 Target);
 BOOLEAN IsPrimaryBootEspEnabled (VOID);
 BOOLEAN IsScreenLogDisplayEnabled (VOID);
