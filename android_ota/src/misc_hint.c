@@ -578,3 +578,67 @@ int pabl_prop_requests_pabl_reboot(const char *prop_name, const char *prop_val)
     }
     return 0;
 }
+
+int pabl_extract_kmsg_powerctl(const char *kmsg_record, char *out_val, size_t out_sz)
+{
+    if (!kmsg_record || !out_val || out_sz == 0) {
+        return 0;
+    }
+    out_val[0] = '\0';
+
+    const char *semi = NULL;
+    for (const char *p = kmsg_record; *p != '\0' && *p != '\n'; p++) {
+        if (*p == ';') {
+            semi = p;
+            break;
+        }
+    }
+    if (!semi) {
+        return 0;
+    }
+
+    static const char kPrefix[] = "init: Received sys.powerctl='";
+    static const char kSuffix[] = "' from pid: ";
+    const size_t prefix_len = sizeof(kPrefix) - 1;
+    const size_t suffix_len = sizeof(kSuffix) - 1;
+
+    const char *msg = semi + 1;
+    if (strncmp(msg, kPrefix, prefix_len) != 0) {
+        return 0;
+    }
+    const char *val_start = msg + prefix_len;
+    const char *val_end = NULL;
+    for (const char *p = val_start; *p != '\0' && *p != '\n'; p++) {
+        if (*p == '\r') {
+            return 0;
+        }
+        if (*p == '\'' && strncmp(p, kSuffix, suffix_len) == 0) {
+            val_end = p;
+            break;
+        }
+    }
+    if (!val_end || val_end == val_start) {
+        return 0;
+    }
+    size_t val_len = (size_t)(val_end - val_start);
+    if (val_len >= out_sz) {
+        return 0;
+    }
+    memcpy(out_val, val_start, val_len);
+    out_val[val_len] = '\0';
+    return 1;
+}
+
+int pabl_powerctl_is_shutdown_cmd(const char *val)
+{
+    if (!val || !val[0]) {
+        return 0;
+    }
+    if (strcmp(val, "reboot") == 0 || strncmp(val, "reboot,", 7) == 0) {
+        return 1;
+    }
+    if (strcmp(val, "shutdown") == 0 || strncmp(val, "shutdown,", 9) == 0) {
+        return 1;
+    }
+    return 0;
+}

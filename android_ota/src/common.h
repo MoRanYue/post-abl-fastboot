@@ -246,6 +246,8 @@ int pabl_read_misc_cfg_fd(int fd, pabl_misc_cfg_t *out_cfg, int *out_state,
 int pabl_arm_oneshot_pabl_fd(int fd, pabl_misc_cfg_t *out_cfg,
                              char *err, size_t err_sz);
 int pabl_prop_requests_pabl_reboot(const char *prop_name, const char *prop_val);
+int pabl_extract_kmsg_powerctl(const char *kmsg_record, char *out_val, size_t out_sz);
+int pabl_powerctl_is_shutdown_cmd(const char *val);
 
 int pabl_validate_ver_name(const char *s, int allow_empty);
 void pabl_sanitize_ver_name(char *s, size_t sz);

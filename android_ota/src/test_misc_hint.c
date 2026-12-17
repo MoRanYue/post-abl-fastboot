@@ -290,6 +290,71 @@ int main(void)
     assert(pabl_prop_requests_pabl_reboot("init.svc.vold", "stopping") == 0);
     assert(pabl_prop_requests_pabl_reboot("init.svc.vold", "reboot,pabl") == 0);
 
+    /* 20. /dev/kmsg 'init: Received sys.powerctl=...' parser and shutdown command check */
+    char kmsg_val[64];
+    assert(pabl_extract_kmsg_powerctl(
+               "14,10820,337734248,-,caller=T240;init: Received sys.powerctl='reboot,pabl' from pid: 2491 (/apex/com.android.adbd/bin/adbd)\n",
+               kmsg_val, sizeof(kmsg_val)) == 1);
+    assert(strcmp(kmsg_val, "reboot,pabl") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd(kmsg_val) == 1);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", kmsg_val) == 1);
+
+    assert(pabl_extract_kmsg_powerctl(
+               "14,10821,337734300,-,caller=T240;init: Received sys.powerctl='reboot,pabl,userrequested' from pid: 1000 (system_server)\n SUBSYSTEM=misc\n",
+               kmsg_val, sizeof(kmsg_val)) == 1);
+    assert(strcmp(kmsg_val, "reboot,pabl,userrequested") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd(kmsg_val) == 1);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", kmsg_val) == 1);
+
+    assert(pabl_extract_kmsg_powerctl(
+               "14,10822,337734400,-,caller=T240;init: Received sys.powerctl='reboot' from pid: 2491 (adbd)\n",
+               kmsg_val, sizeof(kmsg_val)) == 1);
+    assert(strcmp(kmsg_val, "reboot") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd(kmsg_val) == 1);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", kmsg_val) == 0);
+
+    assert(pabl_extract_kmsg_powerctl(
+               "14,10823,337734500,-,caller=T240;init: Received sys.powerctl='shutdown,userrequested' from pid: 1000\n",
+               kmsg_val, sizeof(kmsg_val)) == 1);
+    assert(strcmp(kmsg_val, "shutdown,userrequested") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd(kmsg_val) == 1);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", kmsg_val) == 0);
+
+    assert(pabl_extract_kmsg_powerctl(
+               "14,10824,337734600,-,caller=T240;init: Received sys.powerctl='1' from pid: 999\n",
+               kmsg_val, sizeof(kmsg_val)) == 1);
+    assert(strcmp(kmsg_val, "1") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd(kmsg_val) == 0);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", kmsg_val) == 0);
+
+    assert(pabl_extract_kmsg_powerctl(
+               "14,10825,337734700,-,caller=T240;init: Received sys.powerctl='reboot,pabl-fb' from pid: 2491\n",
+               kmsg_val, sizeof(kmsg_val)) == 1);
+    assert(strcmp(kmsg_val, "reboot,pabl-fb") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd(kmsg_val) == 1);
+    assert(pabl_prop_requests_pabl_reboot("sys.powerctl", kmsg_val) == 0);
+
+    assert(pabl_extract_kmsg_powerctl(NULL, kmsg_val, sizeof(kmsg_val)) == 0);
+    assert(pabl_extract_kmsg_powerctl("14,1,2,-;init: Received sys.powerctl='reboot,pabl' from pid: 1\n", NULL, 16) == 0);
+    assert(pabl_extract_kmsg_powerctl("14,1,2,-;init: Received sys.powerctl='reboot,pabl' from pid: 1\n", kmsg_val, 0) == 0);
+    assert(pabl_extract_kmsg_powerctl("14,1,2,-;init: Received sys.powerctl='reboot,pabl' from pid: 1\n", kmsg_val, 5) == 0);
+    assert(pabl_extract_kmsg_powerctl("no_semicolon_here", kmsg_val, sizeof(kmsg_val)) == 0);
+    assert(pabl_extract_kmsg_powerctl("14,1,2,-;foo init: Received sys.powerctl='reboot,pabl' from pid: 1\n", kmsg_val, sizeof(kmsg_val)) == 0);
+    assert(pabl_extract_kmsg_powerctl("14,1,2,-;init: Received sys.powerctl='reboot,pabl' missing suffix\n", kmsg_val, sizeof(kmsg_val)) == 0);
+    assert(pabl_extract_kmsg_powerctl("14,1,2,-;init: Received sys.powerctl='' from pid: 1\n", kmsg_val, sizeof(kmsg_val)) == 0);
+    assert(pabl_extract_kmsg_powerctl("14,1,2,-;init: Received sys.powerctl='reboot,pabl\r' from pid: 1\n", kmsg_val, sizeof(kmsg_val)) == 0);
+
+    assert(pabl_powerctl_is_shutdown_cmd("reboot") == 1);
+    assert(pabl_powerctl_is_shutdown_cmd("reboot,pabl") == 1);
+    assert(pabl_powerctl_is_shutdown_cmd("shutdown") == 1);
+    assert(pabl_powerctl_is_shutdown_cmd("shutdown,thermal") == 1);
+    assert(pabl_powerctl_is_shutdown_cmd(NULL) == 0);
+    assert(pabl_powerctl_is_shutdown_cmd("") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd("1") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd("reboot2") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd("shutdown2") == 0);
+    assert(pabl_powerctl_is_shutdown_cmd("pabl") == 0);
+
     close(fd);
     unlink(tmp_path);
     printf("test_misc_hint: ALL PASSED\n");

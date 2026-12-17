@@ -113,9 +113,16 @@ static void log_kmsg_only(const char *fmt, ...)
     vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
 
+    char out[520];
+    if (msg[0] != '<') {
+        snprintf(out, sizeof(out), "<3>%s", msg);
+    } else {
+        snprintf(out, sizeof(out), "%s", msg);
+    }
+
     int kfd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
     if (kfd >= 0) {
-        (void)write(kfd, msg, strlen(msg));
+        (void)write(kfd, out, strlen(out));
         close(kfd);
     }
 }
@@ -3410,6 +3417,9 @@ static void on_sig(int sig)
 static int sync_misc_rtc_anchor(const char *misc_override, int force_write, int quiet_kmsg);
 
 #ifdef __ANDROID__
+static pthread_mutex_t g_shutdown_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile sig_atomic_t g_shutdown_triggered = 0;
+
 static int arm_misc_oneshot_pabl_path(const char *misc_override, pabl_misc_cfg_t *out_cfg,
                                       char *err, size_t err_sz);
 static int probe_slot_has_pabl(const char *override_path, const char *slot_sfx,
@@ -3472,6 +3482,86 @@ static void maybe_arm_pabl_reboot_for_prop(const char *prop_name, const char *pr
                   prop_name, prop_val, pabl_primary_boot_name(cfg.primary_boot_esp));
 }
 
+static void trigger_daemon_shutdown(const char *trigger_name, const char *val)
+{
+    pthread_mutex_lock(&g_shutdown_lock);
+    if (g_shutdown_triggered) {
+        pthread_mutex_unlock(&g_shutdown_lock);
+        return;
+    }
+    g_shutdown_triggered = 1;
+    pthread_mutex_unlock(&g_shutdown_lock);
+
+    log_kmsg_only("pabld: shutdown trigger (%s='%s') detected, detaching loops and exiting\n",
+                  trigger_name, val);
+    maybe_arm_pabl_reboot_for_prop(trigger_name, val);
+    g_running = 0;
+    pthread_mutex_lock(&g_ue_lock);
+    if (g_ue_cond_init) {
+        pthread_cond_broadcast(&g_ue_cond);
+    }
+    pthread_mutex_unlock(&g_ue_lock);
+    int fd = g_listen_fd;
+    if (fd >= 0) shutdown(fd, SHUT_RDWR);
+    kill(getpid(), SIGTERM);
+}
+
+static void *kmsg_powerctl_watch_thread(void *arg)
+{
+    (void)arg;
+    int kfd = open("/dev/kmsg", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (kfd < 0) {
+        log_msg("WARN", "failed to open /dev/kmsg for sys.powerctl watch: %s", strerror(errno));
+        return NULL;
+    }
+    (void)lseek(kfd, 0, SEEK_END);
+
+    while (g_running) {
+        struct pollfd pf;
+        pf.fd = kfd;
+        pf.events = POLLIN;
+        pf.revents = 0;
+        int pr = poll(&pf, 1, 500);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) {
+            continue;
+        }
+        if (!(pf.revents & POLLIN)) {
+            if (pf.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+            continue;
+        }
+
+        for (;;) {
+            char buf[4096];
+            ssize_t n = read(kfd, buf, sizeof(buf) - 1);
+            if (n < 0) {
+                if (errno == EINTR || errno == EPIPE) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                close(kfd);
+                return NULL;
+            }
+            if (n == 0) {
+                break;
+            }
+            buf[n] = '\0';
+
+            char val[PROP_VALUE_MAX];
+            if (pabl_extract_kmsg_powerctl(buf, val, sizeof(val)) &&
+                pabl_powerctl_is_shutdown_cmd(val)) {
+                close(kfd);
+                trigger_daemon_shutdown("sys.powerctl", val);
+                return NULL;
+            }
+        }
+    }
+
+    close(kfd);
+    return NULL;
+}
+
 static void *powerctl_watch_thread(void *arg)
 {
     (void)arg;
@@ -3485,7 +3575,8 @@ static void *powerctl_watch_thread(void *arg)
         char val[PROP_VALUE_MAX] = {0};
         const char *trigger_name = NULL;
 
-        if (check_prop_nonempty(&pi_powerctl, "sys.powerctl", val, sizeof(val))) {
+        if (check_prop_nonempty(&pi_powerctl, "sys.powerctl", val, sizeof(val)) &&
+            pabl_powerctl_is_shutdown_cmd(val)) {
             trigger_name = "sys.powerctl";
         } else if (check_prop_nonempty(&pi_shutdown, "sys.shutdown.requested", val, sizeof(val))) {
             trigger_name = "sys.shutdown.requested";
@@ -3498,22 +3589,11 @@ static void *powerctl_watch_thread(void *arg)
         }
 
         if (trigger_name != NULL) {
-            log_kmsg_only("pabld: shutdown trigger (%s='%s') detected, detaching loops and exiting\n",
-                          trigger_name, val);
-            maybe_arm_pabl_reboot_for_prop(trigger_name, val);
-            g_running = 0;
-            pthread_mutex_lock(&g_ue_lock);
-            if (g_ue_cond_init) {
-                pthread_cond_broadcast(&g_ue_cond);
-            }
-            pthread_mutex_unlock(&g_ue_lock);
-            int fd = g_listen_fd;
-            if (fd >= 0) shutdown(fd, SHUT_RDWR);
-            kill(getpid(), SIGTERM);
+            trigger_daemon_shutdown(trigger_name, val);
             break;
         }
 
-        struct timespec ts = { 1, 0 };
+        struct timespec ts = { 0, 200000000 };
         uint32_t next_serial = area_serial;
         if (__system_property_wait(NULL, area_serial, &next_serial, &ts)) {
             area_serial = next_serial;
@@ -3688,7 +3768,7 @@ static int is_proc_loaded_hook(pid_t pid)
 
 static int is_shutdown_active(void)
 {
-    if (!g_running) return 1;
+    if (!g_running || g_shutdown_triggered) return 1;
     char val[PROP_VALUE_MAX] = {0};
     if (read_prop_value("sys.powerctl", val, sizeof(val)) == 0 && val[0] != '\0') return 1;
     if (read_prop_value("sys.shutdown.requested", val, sizeof(val)) == 0 && val[0] != '\0') return 1;
@@ -4074,6 +4154,16 @@ static int run_daemon(void)
             log_msg("WARN", "failed to start sys.powerctl watcher thread");
         }
         pthread_attr_destroy(&pattr);
+    }
+    {
+        pthread_t kth;
+        pthread_attr_t kattr;
+        pthread_attr_init(&kattr);
+        pthread_attr_setdetachstate(&kattr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&kth, &kattr, kmsg_powerctl_watch_thread, NULL) != 0) {
+            log_msg("WARN", "failed to start /dev/kmsg sys.powerctl watcher thread");
+        }
+        pthread_attr_destroy(&kattr);
     }
     {
         pthread_t uth;
