@@ -176,6 +176,18 @@ int main(void)
     CHECK(pabl_builtin_gpt_holes_for_device("2410DPN6CC", holes, PABL_MAX_GPT_HOLES) == 3U);
     CHECK(pabl_builtin_gpt_holes_for_device("xiaomi-haotian", holes, PABL_MAX_GPT_HOLES) == 3U);
     CHECK(pabl_builtin_gpt_holes_for_device("sm8750/xiaomi-haotian", holes, PABL_MAX_GPT_HOLES) == 3U);
+    CHECK(pabl_builtin_gpt_holes_for_device("dada", holes, PABL_MAX_GPT_HOLES) == 3U);
+    CHECK(strcmp(holes[0].name, "vbmeta_a") == 0 && holes[0].first_lba == 164998ULL && holes[0].num_lbas == 32ULL);
+    CHECK(strcmp(holes[0].selinux_ctx, SELINUX_CTX_VENDOR_AB_BLK) == 0 && holes[0].slot_hint == 0);
+    CHECK(strcmp(holes[1].name, "pvmfw_a") == 0 && holes[1].first_lba == 244822ULL && holes[1].num_lbas == 256ULL);
+    CHECK(strcmp(holes[1].selinux_ctx, SELINUX_CTX_VENDOR_AB_BLK) == 0 && holes[1].slot_hint == 0);
+    CHECK(strcmp(holes[2].name, "pvmfw_b") == 0 && holes[2].first_lba == 482444ULL && holes[2].num_lbas == 256ULL);
+    CHECK(strcmp(holes[2].selinux_ctx, SELINUX_CTX_VENDOR_AB_BLK) == 0 && holes[2].slot_hint == 1);
+    CHECK(pabl_builtin_gpt_holes_for_device("24129PN74C", holes, PABL_MAX_GPT_HOLES) == 3U);
+    CHECK(pabl_builtin_gpt_holes_for_device("24129PN74G", holes, PABL_MAX_GPT_HOLES) == 3U);
+    CHECK(pabl_builtin_gpt_holes_for_device("24129PN74I", holes, PABL_MAX_GPT_HOLES) == 3U);
+    CHECK(pabl_builtin_gpt_holes_for_device("xiaomi-dada", holes, PABL_MAX_GPT_HOLES) == 3U);
+    CHECK(pabl_builtin_gpt_holes_for_device("sm8750/xiaomi-dada", holes, PABL_MAX_GPT_HOLES) == 3U);
     CHECK(pabl_builtin_gpt_holes_for_device("nx789s", holes, PABL_MAX_GPT_HOLES) == 0U);
     CHECK(pabl_builtin_gpt_holes_for_device("oneplus13", holes, PABL_MAX_GPT_HOLES) == 0U);
     CHECK(pabl_builtin_gpt_holes_for_device("tb710fu", holes, PABL_MAX_GPT_HOLES) == 0U);
@@ -191,6 +203,11 @@ int main(void)
     CHECK(pabl_parse_gpt_holes_spec("tb522", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) == 0);
     CHECK(hcnt == 3U);
     CHECK(pabl_parse_gpt_holes_spec("haotian", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) == 0);
+    CHECK(hcnt == 3U);
+    CHECK(strcmp(holes[0].name, "vbmeta_a") == 0 && holes[0].first_lba == 164998ULL && holes[0].num_lbas == 32ULL);
+    CHECK(strcmp(holes[1].name, "pvmfw_a") == 0 && holes[1].first_lba == 244822ULL && holes[1].num_lbas == 256ULL);
+    CHECK(strcmp(holes[2].name, "pvmfw_b") == 0 && holes[2].first_lba == 482444ULL && holes[2].num_lbas == 256ULL);
+    CHECK(pabl_parse_gpt_holes_spec("dada", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) == 0);
     CHECK(hcnt == 3U);
     CHECK(strcmp(holes[0].name, "vbmeta_a") == 0 && holes[0].first_lba == 164998ULL && holes[0].num_lbas == 32ULL);
     CHECK(strcmp(holes[1].name, "pvmfw_a") == 0 && holes[1].first_lba == 244822ULL && holes[1].num_lbas == 256ULL);
@@ -233,6 +250,30 @@ int main(void)
     fd = init_sparse_disk(tmp_path, size_haotian);
     CHECK(fd >= 0);
     CHECK(write_gpt_header(fd, 6ULL, 504824ULL, 2ULL, 96U, 128U) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 15U, "qupfw_a", 164966ULL, 164997ULL) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 17U, "dtbo_a", 165030ULL, 171173ULL) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 29U, "cpucp_dtb_a", 244806ULL, 244821ULL) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 31U, "soccp_debug_a", 245078ULL, 245205ULL) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 51U, "vbmeta_b", 410300ULL, 410331ULL) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 63U, "cpucp_dtb_b", 482428ULL, 482443ULL) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 65U, "soccp_debug_b", 482700ULL, 482827ULL) == 0);
+    CHECK(pabl_validate_lun4_gpt_holes_fd(fd, tmp_path, holes, hcnt, &got_sz, err, sizeof(err)) == 0);
+    /* Stock matching partitions at exact LBAs -> PASS */
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 16U, "vbmeta_a", 164998ULL, 165029ULL) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 30U, "pvmfw_a", 244822ULL, 245077ULL) == 0);
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 64U, "pvmfw_b", 482444ULL, 482699ULL) == 0);
+    CHECK(pabl_validate_lun4_gpt_holes_fd(fd, tmp_path, holes, hcnt, &got_sz, err, sizeof(err)) == 0);
+    /* Overlapping non-matching partition over pvmfw_a -> FAIL */
+    CHECK(write_gpt_entry(fd, 2ULL, 128U, 30U, "rogue_part", 244822ULL, 245077ULL) == 0);
+    CHECK(pabl_validate_lun4_gpt_holes_fd(fd, tmp_path, holes, hcnt, &got_sz, err, sizeof(err)) != 0);
+    close(fd);
+
+    /* 11. Dada synthetic LUN4 GPT validation (3-hole, stock exact, overlap reject) */
+    const uint64_t size_dada = 500881ULL * PABL_SECTOR_SIZE;
+    CHECK(pabl_parse_gpt_holes_spec("dada", holes, PABL_MAX_GPT_HOLES, &hcnt, err, sizeof(err)) == 0);
+    fd = init_sparse_disk(tmp_path, size_dada);
+    CHECK(fd >= 0);
+    CHECK(write_gpt_header(fd, 6ULL, 500875ULL, 2ULL, 96U, 128U) == 0);
     CHECK(write_gpt_entry(fd, 2ULL, 128U, 15U, "qupfw_a", 164966ULL, 164997ULL) == 0);
     CHECK(write_gpt_entry(fd, 2ULL, 128U, 17U, "dtbo_a", 165030ULL, 171173ULL) == 0);
     CHECK(write_gpt_entry(fd, 2ULL, 128U, 29U, "cpucp_dtb_a", 244806ULL, 244821ULL) == 0);

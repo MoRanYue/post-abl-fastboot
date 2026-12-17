@@ -19,6 +19,7 @@
 | --- | --- | --- | --- | --- |
 | `sm8750/lenovo-tb522` | Lenovo Legion Tab Y900 13"（TB522FU / mojito） | SM8750 | 已实机验证 | 完整支持、BootImg v4、含联想可选扩展与三洞 OTA 桥接 |
 | `sm8750/xiaomi-haotian` | Xiaomi 15 Pro（haotian / O2） | SM8750 | 已实机验证 | BootImg v4，支持 NO_AVB 引导与 FBE 解密，支持有/无 PABL 无损自由切换 |
+| `sm8750/xiaomi-dada` | Xiaomi 15（dada / O3） | SM8750 | 编译校验通过（待实机验证） | BootImg v4，适配 1200x2670 面板、小米 NO_AVB 与三洞 OTA 桥接 |
 | `sm8750/nubia-rm10` | Nubia RedMagic 10 Pro（NX789S） | SM8750 | 编译校验档案 | 基于通用空厂商实现构建（BootImg v3，待实机进一步完善） |
 
 其他厂商或新增机型请参阅下方多设备适配与厂商速查入口。
@@ -51,8 +52,9 @@
 
 新增高通 SoC 或不同 OEM 机型时，通用核心与各厂商扩展能力完全解耦，可按厂商速查指引快速核对配置与兼容性要点：
 
+- [新设备适配完整指南](docs/adaptation/new-device-guide.md)：从原厂固件解包、内存对齐、DXE 补丁逆向、声明式建档到 OTA 空洞映射的完整移植步骤。
 - [联想（Lenovo）设备适配速查](docs/adaptation/lenovo.md)：涵盖已验证的 TB522FU 与 TB710FU 等机型的能力开关差异、联想 DXE 补丁经验与 OTA 布局说明。
-- [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian` / `O2`）的硬件规格、内存隔离、8 个 Post-ABL DXE 补丁与试机清单。
+- [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）与 Xiaomi 15（`dada`）的硬件规格、内存隔离、8 个 Post-ABL DXE 补丁与试机清单。
 - [一加（OnePlus）设备适配速查](docs/adaptation/oneplus.md)：基于通用空厂商基线的移植起点、内存与面板排查步骤、试机建议及待实机确认清单。
 - [平台底层适配参考](docs/platform-adaptation.md)：高通平台通用硬件内存布局、帧缓冲日志以及多硅片抽象框架说明。
 
@@ -117,8 +119,9 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 
 项目的所有底层技术细节、命令用法与编译刷入说明已按类别整理至 `docs/` 目录：
 
+- [新设备适配完整指南](docs/adaptation/new-device-guide.md)：新机型解包、内存映射、DXE 补丁逆向、声明式建档与 OTA 空洞配置全流程。
 - [联想设备适配速查](docs/adaptation/lenovo.md)：联想机型能力开关矩阵（含 TB522FU 与 TB710FU 差异）、DXE 适配要点与校验命令。
-- [小米设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）内存映射、外置电量计与 DXE 补丁及试机说明。
+- [小米设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）与 Xiaomi 15（`dada`）内存映射、外置电量计与 DXE 补丁及试机说明。
 - [一加设备适配速查](docs/adaptation/oneplus.md)：一加移植起点、配置骨架、安全试机流程与待实机验证项。
 - [平台适配与底层补丁](docs/platform-adaptation.md)：内存映射、高分屏帧缓冲适配、Post-ABL DXE 驱动补丁与多硅片厂商解耦架构。
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot 状态与 A/B 槽位保护。
