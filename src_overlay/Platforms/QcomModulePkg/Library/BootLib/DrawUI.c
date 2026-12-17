@@ -1030,7 +1030,8 @@ DrawMenuWithGradient (MENU_MSG_INFO *TargetMenu,
 }
 
 /**
-  Draw a horizontally centered single-line UTF-8 banner directly on screen.
+  Draw a horizontally centered UTF-8 banner directly on screen with optional
+  multi-line wrapping when the text exceeds screen width or contains newlines.
   Does not modify LogoBlt backup buffer.
 **/
 EFI_STATUS
@@ -1045,6 +1046,7 @@ DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
   EFI_IMAGE_OUTPUT *BltBuffer = NULL;
   EFI_GRAPHICS_OUTPUT_BLT_PIXEL *CellBuf = NULL;
   UINT32 *CodePoints = NULL;
+  RENDER_LINE_SPAN *Lines = NULL;
   CHAR16 *RunBuf = NULL;
   UINT32 Width = GetResolutionWidth ();
   UINT32 Height = GetResolutionHeight ();
@@ -1054,12 +1056,14 @@ DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
   UINT32 HalfW;
   UINT32 FullW;
   UINT32 LineH;
+  UINT32 MaxCols;
   UINTN MsgByteLen;
   UINTN CpCount = 0U;
   UINTN BytePos = 0U;
-  UINTN TotalCols = 0U;
-  UINTN TextWidth = 0U;
-  UINT32 BltX = 0U;
+  UINTN SingleLineCols = 0U;
+  BOOLEAN HasNewline = FALSE;
+  UINTN RowCount = 0U;
+  UINTN i;
 
   if (Msg == NULL || Msg[0] == '\0' || Width == 0 || Height == 0 || PosY >= Height) {
     return EFI_INVALID_PARAMETER;
@@ -1088,15 +1092,20 @@ DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
   HalfW = BaseW * ScaleFactor;
   FullW = HalfW * 2U;
   LineH = BaseH * ScaleFactor;
+  MaxCols = (HalfW > 0U) ? (Width / HalfW) : 1U;
+  if (MaxCols == 0U) {
+    MaxCols = 1U;
+  }
 
   MsgByteLen = AsciiStrLen (Msg);
   BltBuffer = AllocateZeroPool (sizeof (EFI_IMAGE_OUTPUT));
   FontDisplayInfo = AllocateZeroPool (sizeof (EFI_FONT_DISPLAY_INFO) + 100U);
   CodePoints = AllocateZeroPool ((MsgByteLen + 1U) * sizeof (UINT32));
+  Lines = AllocateZeroPool ((MsgByteLen + 2U) * sizeof (RENDER_LINE_SPAN));
   RunBuf = AllocateZeroPool ((MsgByteLen + 2U) * sizeof (CHAR16));
   CellBuf = AllocateZeroPool ((UINTN)FullW * (UINTN)LineH * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
   if ((BltBuffer == NULL) || (FontDisplayInfo == NULL) || (CodePoints == NULL) ||
-      (RunBuf == NULL) || (CellBuf == NULL)) {
+      (Lines == NULL) || (RunBuf == NULL) || (CellBuf == NULL)) {
     Status = EFI_OUT_OF_RESOURCES;
     goto Exit;
   }
@@ -1109,21 +1118,143 @@ DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
     if (!DecodeUtf8Next (Msg, &BytePos, MsgByteLen, &Cp)) {
       break;
     }
-    if ((Cp == '\r') || (Cp == '\n')) {
+    if (Cp == (UINT32)'\r') {
       continue;
     }
     CodePoints[CpCount++] = Cp;
-    TotalCols += (Cp < 0x80U) ? 1U : 2U;
+    if (Cp == (UINT32)'\n') {
+      HasNewline = TRUE;
+    } else {
+      SingleLineCols += (Cp < 0x80U) ? 1U : 2U;
+    }
   }
 
-  TextWidth = TotalCols * HalfW;
-  BltX = (Width > TextWidth) ? (UINT32)((Width - TextWidth) / 2U) : 0U;
+  if (!HasNewline && (SingleLineCols <= (UINTN)MaxCols)) {
+    Lines[0].StartCp = 0U;
+    Lines[0].EndCp = CpCount;
+    Lines[0].Cols = (UINT32)SingleLineCols;
+    RowCount = 1U;
+  } else {
+    UINT32 WrapCols = (MaxCols > 4U) ? (MaxCols - 2U) : MaxCols;
+    i = 0U;
+    while (i < CpCount) {
+      UINTN LineStart;
+      UINTN j;
+      UINT32 LineCols = 0U;
+      BOOLEAN HitOverflow = FALSE;
+      BOOLEAN HasBreak = FALSE;
+      UINTN BreakEnd;
+      UINT32 BreakCols = 0U;
+      UINTN BreakNext;
+      UINTN EndCp;
+      UINT32 FinalCols;
+      UINTN NextIdx;
 
-  Status = RenderUtf8Line (BltBuffer, FontDisplayInfo, CodePoints,
-                           0U, CpCount, BltX, PosY,
-                           HalfW, FullW, LineH, Width, Height,
-                           mColors[FgColor], mColors[BgColor],
-                           NULL, 0U, RunBuf, CellBuf);
+      while ((i < CpCount) && (CodePoints[i] == (UINT32)' ')) {
+        i++;
+      }
+      if (i >= CpCount) {
+        break;
+      }
+
+      if (CodePoints[i] == (UINT32)'\n') {
+        Lines[RowCount].StartCp = i;
+        Lines[RowCount].EndCp = i;
+        Lines[RowCount].Cols = 0U;
+        RowCount++;
+        i++;
+        continue;
+      }
+
+      LineStart = i;
+      j = i;
+      BreakEnd = i;
+      BreakNext = i;
+
+      while (j < CpCount) {
+        UINT32 Cp = CodePoints[j];
+        UINT32 CharCols;
+
+        if (Cp == (UINT32)'\n') {
+          break;
+        }
+
+        CharCols = (Cp < 0x80U) ? 1U : 2U;
+        if ((LineCols + CharCols > WrapCols) && (LineCols > 0U)) {
+          HitOverflow = TRUE;
+          break;
+        }
+
+        LineCols += CharCols;
+        if (Cp == (UINT32)' ') {
+          HasBreak = TRUE;
+          BreakEnd = j;
+          BreakCols = LineCols - 1U;
+          BreakNext = j + 1U;
+        } else if ((Cp == 0xFF0CU) || (Cp == 0x3002U) ||
+                   (Cp == 0xFF1BU) || (Cp == 0x3001U)) {
+          HasBreak = TRUE;
+          BreakEnd = j + 1U;
+          BreakCols = LineCols;
+          BreakNext = j + 1U;
+        }
+        j++;
+      }
+
+      if (HitOverflow && HasBreak && (BreakEnd > LineStart) &&
+          (BreakCols >= (WrapCols / 3U))) {
+        EndCp = BreakEnd;
+        FinalCols = BreakCols;
+        NextIdx = BreakNext;
+      } else {
+        EndCp = j;
+        FinalCols = LineCols;
+        NextIdx = ((j < CpCount) && (CodePoints[j] == (UINT32)'\n')) ? (j + 1U) : j;
+      }
+
+      while ((EndCp > LineStart) && (CodePoints[EndCp - 1U] == (UINT32)' ')) {
+        EndCp--;
+        if (FinalCols > 0U) {
+          FinalCols--;
+        }
+      }
+
+      Lines[RowCount].StartCp = LineStart;
+      Lines[RowCount].EndCp = EndCp;
+      Lines[RowCount].Cols = FinalCols;
+      RowCount++;
+
+      if (NextIdx <= i) {
+        NextIdx = i + 1U;
+      }
+      i = NextIdx;
+    }
+  }
+
+  for (i = 0U; i < RowCount; i++) {
+    UINT32 RowY = PosY + (UINT32)(i * LineH);
+    UINTN LineWidth;
+    UINT32 BltX;
+
+    if (RowY >= Height) {
+      break;
+    }
+    if (Lines[i].EndCp <= Lines[i].StartCp) {
+      continue;
+    }
+
+    LineWidth = (UINTN)Lines[i].Cols * (UINTN)HalfW;
+    BltX = (Width > LineWidth) ? (UINT32)((Width - LineWidth) / 2U) : 0U;
+
+    Status = RenderUtf8Line (BltBuffer, FontDisplayInfo, CodePoints,
+                             Lines[i].StartCp, Lines[i].EndCp, BltX, RowY,
+                             HalfW, FullW, LineH, Width, Height,
+                             mColors[FgColor], mColors[BgColor],
+                             NULL, 0U, RunBuf, CellBuf);
+    if (EFI_ERROR (Status)) {
+      break;
+    }
+  }
 
 Exit:
   if (CellBuf != NULL) {
@@ -1131,6 +1262,9 @@ Exit:
   }
   if (RunBuf != NULL) {
     FreePool (RunBuf);
+  }
+  if (Lines != NULL) {
+    FreePool (Lines);
   }
   if (CodePoints != NULL) {
     FreePool (CodePoints);

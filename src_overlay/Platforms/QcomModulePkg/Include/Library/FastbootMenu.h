@@ -144,5 +144,6 @@ EFI_STATUS ReadPostAblRtcAnchor (OUT PABL_RTC_ANCHOR *OutAnchor);
 BOOLEAN IsPostAblUpdateAvailable (OUT CHAR8 *OutVerName OPTIONAL,
                                     IN UINTN OutVerNameSize,
                                     OUT UINT32 *OutVerCode OPTIONAL);
+VOID DisplayBootExecutingOverlay (VOID);
 VOID DisplayBootUpdateHintOverlay (VOID);
 #endif

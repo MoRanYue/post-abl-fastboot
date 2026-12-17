@@ -455,9 +455,7 @@ ConsumePostAblOneShotAndInitCfg (
   mUiLanguageCached = UiLanguage;
   PablI18nSetLanguage (UiLanguage);
   mPostAblCfgLoaded = TRUE;
-  if (ScreenLogDisplay) {
-    BackUpBootLogoBltBuffer ();
-  }
+  BackUpBootLogoBltBuffer ();
   ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 
   if (OneShotAction != POST_ABL_ONESHOT_NONE) {
@@ -867,6 +865,34 @@ IsPostAblUpdateAvailable (
     *OutVerCode = Hint.LatestPablVerCode;
   }
   return TRUE;
+}
+
+VOID
+DisplayBootExecutingOverlay (VOID)
+{
+  CONST CHAR8 *BannerMsg = PablStr (STR_BOOT_EXECUTING_BANNER);
+  UINT32       ActualY = 0U;
+  EFI_STATUS   Status;
+
+  if ((BannerMsg == NULL) || (BannerMsg[0] == '\0')) {
+    return;
+  }
+
+  Status = DrawCenteredBootBannerAtPct (BannerMsg,
+                                        COMMON_FACTOR,
+                                        BGR_WHITE,
+                                        BGR_BLACK,
+                                        PABL_FB_UPDATE_BANNER_Y_PCT,
+                                        &ActualY);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "BootExecutingBanner: failed to draw banner (%r)\n",
+            Status));
+  } else {
+    DEBUG ((EFI_D_WARN,
+            "BootExecutingBanner: drew banner at Y=%u (%u%%)\n",
+            ActualY, PABL_FB_UPDATE_BANNER_Y_PCT));
+  }
 }
 
 VOID

@@ -383,10 +383,6 @@ BootFromTrailingKernel (
     goto out;
   }
 
-  RestoreBootLogoBitBuffer ();
-  if (!IntoRecovery) {
-    DisplayBootUpdateHintOverlay ();
-  }
   Status = BootLinux (&Info);
   DEBUG ((EFI_D_ERROR,
           "BootFromTrailingKernel: BootLinux returned %r\n",
@@ -447,6 +443,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   ConnectAllBlockDevices ();
 
   ConsumePostAblOneShotAndInitCfg (&OneShotAction);
+  DisplayBootExecutingOverlay ();
 
   // Initialize verified boot & Read Device Info (non-fatal)
   Status = DeviceInfoInit ();
@@ -655,6 +652,7 @@ fastboot:
     }
     if (IsBootToAndroidRequested ()) {
       ClearBootToAndroidRequest ();
+      DisplayBootExecutingOverlay ();
       Status = BootFromTrailingKernel (FALSE, SilentBootMode, BootReasonAlarm);
       DEBUG ((EFI_D_ERROR,
               "BootFromTrailingKernel returned: %r, returning to Fastboot...\n",
@@ -664,6 +662,7 @@ fastboot:
     }
     if (IsBootToRecoveryRequested ()) {
       ClearBootToRecoveryRequest ();
+      DisplayBootExecutingOverlay ();
       Status = BootFromTrailingKernel (TRUE, SilentBootMode, BootReasonAlarm);
       DEBUG ((EFI_D_ERROR,
               "Recovery BootFromTrailingKernel returned: %r, returning to Fastboot...\n",

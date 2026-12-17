@@ -4097,8 +4097,6 @@ BootLinux (BootInfo *Info)
   FreeVerifiedBootResource (Info);
 #endif
 
-  /* Free the boot logo blt buffer before starting kernel */
-  FreeBootLogoBltBuffer ();
   if (BootParamlistPtr.BootingWith32BitKernel &&
       sizeof (UINTN) != 4) {
     Status = gBS->LocateProtocol (&gQcomScmModeSwithProtocolGuid, NULL,
@@ -4192,6 +4190,11 @@ BootLinux (BootInfo *Info)
     DEBUG ((EFI_D_INFO, "\nShutting Down UEFI Boot Services: %lu ms\n",
             GetTimerCountms ()));
     BootStatsSetTimeStamp (BS_BL_END);
+    RestoreBootLogoBitBuffer ();
+    if (!Recovery) {
+      DisplayBootUpdateHintOverlay ();
+    }
+    FreeBootLogoBltBuffer ();
     /*Shut down UEFI boot services*/
     Status = ShutdownUefiBootServices ();
     if (EFI_ERROR (Status)) {

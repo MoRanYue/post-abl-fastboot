@@ -354,6 +354,10 @@
     "en": "PABL-FB update available: %a (#%u) [Y=%u%%]",
     "zh": "发现 PABL-FB 新版本: %a (#%u) [Y=%u%%]"
   },
+  "STR_BOOT_EXECUTING_BANNER": {
+    "en": "PABL-FB Executing - Press Power + Vol- to force reset if the screen freezes for 30s+",
+    "zh": "PABL-FB 正在运行 - 若卡屏超过 30 秒，请长按电源键 + 音量减强制重启"
+  },
   "STR_UNLOCK_P1": {
     "en": "\n\nBy unlocking the bootloader, you will be able to install custom operating system on this phone. A custom OS is not subject to the same level of testing as the original OS, and can cause your phone and installed applications to stop working properly.\n",
     "zh": "\n\n解锁 Bootloader 后，您将可以在此设备上安装第三方操作系统。第三方系统未经过与原厂系统同等标准的测试，可能导致设备及已安装应用无法正常工作。\n"

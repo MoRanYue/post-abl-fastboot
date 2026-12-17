@@ -749,6 +749,9 @@ def verify_universal_core(
         b"pabl-fb-version-code",
         b"PABL-FB update available:",
         b"BootUpdateHint:",
+        b"PABL-FB Executing - Press Power + Vol- to force reset if the screen freezes for 30s+\x00",
+        "PABL-FB 正在运行 - 若卡屏超过 30 秒，请长按电源键 + 音量减强制重启".encode("utf-8") + b"\x00",
+        b"BootExecutingBanner:",
         b"Avoid flashing between 00:00 and 06:00!",
     ]
     if banner_model:

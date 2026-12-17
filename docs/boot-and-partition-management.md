@@ -10,7 +10,7 @@ BDS 阶段移除了多余的启动项，直接引导 `LinuxLoader.efi`，进入�
 
 ### 多语言支持与 24×24 点阵子集字库（`PablI18nLib`）
 
-Fastboot 菜单、设备信息区（含 `OemPlatformLib` 各 OEM 扩展行）、开机更新提示横幅、`UnlockMenu`（含 RPMB 防回滚重置与区域切换确认页）及 `VerifiedBootMenu` 均已接入轻量化双语资源表 `PablI18nLib`（默认英文，可运行时切换为简体中文并持久化至 `misc + 0x1000`）：
+Fastboot 菜单、设备信息区（含 `OemPlatformLib` 各 OEM 扩展行）、开机运行与更新提示横幅、`UnlockMenu`（含 RPMB 防回滚重置与区域切换确认页）及 `VerifiedBootMenu` 均已接入轻量化双语资源表 `PablI18nLib`（默认英文，可运行时切换为简体中文并持久化至 `misc + 0x1000`）：
 
 - 资源与字形构建流水线：所有屏幕文案集中定义于 `src_overlay/Platforms/QcomModulePkg/Resources/pabl_i18n.json`，构建脚本 `scripts/build.sh` 调用 `scripts/gen_pabl_i18n.py` 在编译前校验中英文格式化占位符一致性与竖屏 22 半角列单行宽度上限，生成枚举头文件 `PablI18nIds.h` 与静态表 `PablI18nData.h`，并仅对 `pabl_i18n.json` 中实际出现的非 ASCII 码点按 24×24 1-bit（每字 72 字节）光栅化内置子集点阵字库，极大节省固件 FV 空间。
 - 混合文本渲染与行尾清零：`DrawUI.c` 按 UTF-8 码点拆行并按全角（2 半角列）/ 半角（1 列）自动换行；ASCII 字符沿用系统 `EFI_HII_FONT_PROTOCOL` 缩放字体绘制，非 ASCII 汉字则从内置 24×24 点阵表二分查找后直接通过 `GOP->Blt` 缩放渲染至对应像素网格，对左/右对齐刷新行与选项行使用 `EfiBltVideoFill` 填充整行背景以彻底消除不同语言切换或动态刷新时的字符残影。
@@ -59,7 +59,7 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
 
 - 数据格式：带有 `'PABL'` 魔数与 CRC32 校验。
 - 持久化默认启动目标：保存 `Toggle Primary Boot OS` 设置，在 `Post-ABL Fastboot`（`0`）、`UEFI ESP`（`1`）与 `Android (Trailing Boot)`（`2`）三种模式之间循环切换（向后兼容旧版 0/1 布局），亦可通过 `fastboot oem set-primary-boot <android|esp|pabl>` 在命令行直接切换或查询。
-- 持久化屏幕日志开关：`DisableScreenLog`（位于原 `Reserved[20]` 首字节，向后兼容全 0 旧布局），由 `fastboot oem toggle-log-display <0|1>` 读写；PrePi 与 DXE 阶段通过 `FbConInitSilentBoot()` 默认保持屏显静默以保留原厂开机 Logo（仍写入 `MU_RING_LOG`），`LinuxLoader` 连接块设备后读取 `misc` 决定是否开启屏显（开启前先通过 `BackUpBootLogoBltBuffer()` 备份原厂开机 Logo，避免 `fastboot boot` 还原出旧日志画面），严重异常输出（`SerialPortWriteCritical`）及 `logfs` 归档不受屏蔽影响。
+- 持久化屏幕日志开关：`DisableScreenLog`（位于原 `Reserved[20]` 首字节，向后兼容全 0 旧布局），由 `fastboot oem toggle-log-display <0|1>` 读写；PrePi 与 DXE 阶段通过 `FbConInitSilentBoot()` 默认保持屏显静默以保留原厂开机 Logo（仍写入 `MU_RING_LOG`），`LinuxLoader` 连接块设备后通过 `BackUpBootLogoBltBuffer()` 无条件备份纯净原厂开机 Logo 并按 `misc` 配置决定是否开启屏显，避免开机提示横幅或 `fastboot boot` 残留旧画面，严重异常输出（`SerialPortWriteCritical`）及 `logfs` 归档不受屏蔽影响。
 - 持久化早期内核日志开关：`RecordEarlyKlog`（紧随 `DisableScreenLog`，向后兼容全 0 旧布局，默认 `0`），由 `fastboot oem record-early-klog <0|1>` 读写；为 `0` 时使用原厂 `/soc/qcom_ramoops` 避免冲突，为 `1` 时注入 `0xF3000000` `ramoops` 参数并在 DTB 中禁用 `/soc/qcom_ramoops` 以启用 `\KERNEL\` 早期日志录制。
 - 持久化界面语言：`UiLanguage`（紧随 `RecordEarlyKlog`，向后兼容全 0 旧布局：`0` 为英文、`1` 为简体中文），可在 Fastboot 主菜单直接选择 `Language: EN / 中文` 运行时切换，或通过 `fastboot oem set-ui-lang <en|zh>` 与 `fastboot getvar ui-lang` 读写。
 - 一次性目标引导标志（`OneShotAction`）：支持 `POST_ABL_ONESHOT_FASTBOOT_MENU`（`1`，供 `Reboot > PABL-FB` 与 `fastboot oem reboot-post-abl` 使用）、`POST_ABL_ONESHOT_ANDROID`（`2`，供 `Reboot > Android` 冷重启使用）与 `POST_ABL_ONESHOT_ESP`（`3`，供 `Reboot > ESP` 冷重启使用）；进入 `LinuxLoader` 后立即消费并清零该一次性标记，平时保持只读不写。
@@ -87,7 +87,8 @@ Fastboot APP 支持直接通过 UEFI 平台特定复位流程暖重启进入高�
   - `UpdateCmdLine.c` 在引导内核时注入 `androidboot.pabl_fb.ver_code=<u32>` 与 `androidboot.pabl_fb.ver_name=<str>`（v4+ 写入 bootconfig，兼容 StockABL 透传合并；v0–v3 写入 cmdline）。
   - Fastboot 模式发布只读变量 `pabl-fb-version` 与 `pabl-fb-version-code`，并在检测到有效更新时于 Fastboot 菜单 `PABL-FB Version -` 行以黄色追加 `[Update: <ver> (#<code>)]`。
 - 开机启动画面居中提示横幅：
-  - 当 `ReadPostAblUpdateHint()` 校验通过、`PABL_UPD_FLAG_ENABLED` 置位且 `LatestPablVerCode > PABL_FB_VERSION_CODE` 且 `DismissedVerCode < LatestPablVerCode` 时，在 `BootFromTrailingKernel()` 正常启动 Android（非 Recovery）恢复开机 Logo 后、进入内核前，调用 `DrawCenteredBootBannerAtPct()` 在屏幕底部 Android 小机器人上方约 76% 高度（`PABL_FB_UPDATE_BANNER_Y_PCT = 76U`）居中绘制黄色 ASCII 提示 `PABL-FB update available: <ver> (#<code>)`。
+  - 早期运行提示横幅：进入 `LinuxLoaderEntry()` 后在 `ConsumePostAblOneShotAndInitCfg()` 加载界面语言并备份原厂开机 Logo 后立即调用 `DisplayBootExecutingOverlay()`（以及在从 Fastboot 菜单引导 Android / Recovery 前），在屏幕底部约 76% 高度（`PABL_FB_UPDATE_BANNER_Y_PCT = 76U`）居中绘制白色提示 `PABL-FB Executing - Press Power + Vol- to force reset if the screen freezes for 30s+`（支持随 `UiLanguage` 切换为简体中文；当文本超过竖屏单行宽度或包含 `\n` 时，`DrawCenteredBootBanner()` 自动按词与中文标点分多行居中绘制）。
+  - 内核交接清理与更新提示横幅：`BootLinux()` 在调用 `ShutdownUefiBootServices()` 移交控制权给 Linux 内核前，先调用 `RestoreBootLogoBitBuffer()` 恢复纯净原厂开机 Logo 以停止显示运行提示横幅并清除屏幕日志；若为非 Recovery 启动且 `ReadPostAblUpdateHint()` 校验通过、`PABL_UPD_FLAG_ENABLED` 置位且 `LatestPablVerCode > PABL_FB_VERSION_CODE` 且 `DismissedVerCode < LatestPablVerCode`，再调用 `DisplayBootUpdateHintOverlay()` 于同一位置居中绘制黄色更新提示 `PABL-FB update available: <ver> (#<code>)`，随后调用 `FreeBootLogoBltBuffer()` 释放备份缓冲。
   - `FastbootMenu.h` 中的实机位置校准开关 `PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT` 默认为 `0`（仅当 `misc+0x2000` 检测到更高版本且未忽略时显示）；若后续调整 `PABL_FB_UPDATE_BANNER_Y_PCT` 需重新校准横幅位置，可临时将其设为 `1` 以在正常开机时常显带 `[Y=76%]` 标记的占位横幅。
 
 ## `misc`（`+0x2100` 本地时间锚点）与 Fastboot 深夜刷机提示
