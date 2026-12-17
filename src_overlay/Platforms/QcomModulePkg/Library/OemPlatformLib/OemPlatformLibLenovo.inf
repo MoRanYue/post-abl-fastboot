@@ -20,6 +20,7 @@
   MemoryAllocationLib
   PcdLib
   PrintLib
+  PablI18nLib
   UefiBootServicesTableLib
 
 [Protocols]

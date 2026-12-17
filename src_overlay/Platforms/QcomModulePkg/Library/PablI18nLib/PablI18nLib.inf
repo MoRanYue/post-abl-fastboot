@@ -1,0 +1,17 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = PablI18nLib
+  FILE_GUID                      = 8d4a9b1e-7c2f-4e65-9a1b-3f5d7c8e9012
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = PablI18nLib
+
+[Sources]
+  PablI18nLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  QcomModulePkg/QcomModulePkg.dec
+
+[LibraryClasses]
+  BaseLib

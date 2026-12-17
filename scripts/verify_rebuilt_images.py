@@ -436,11 +436,18 @@ def verify_universal_core(
 
     banner_model = vcfg.get("banner_model") or ""
     abl_product = vcfg.get("abl_product") or ""
+    i18n_path = ROOT / "src_overlay/Platforms/QcomModulePkg/Resources/pabl_i18n.json"
+    i18n_data = json.loads(i18n_path.read_text(encoding="utf-8"))
+
+    def display_cols(text: str) -> int:
+        return sum(1 if ord(ch) < 0x80 else 2 for ch in text if ch not in ("\r", "\n"))
+
     menu_labels = [
         "START",
         "Reboot >",
         "RPMB Operations >",
         "Toggle Primary Boot OS",
+        "Language: EN / 中文",
         "Reboot > PABL-FB",
         "Reboot > Bootloader",
         "Reboot > Recovery",
@@ -476,18 +483,41 @@ def verify_universal_core(
             sf = 4
         max_chars_big = (res_w // 8) // (sf * 2)
     for lbl in menu_labels:
-        assert len(lbl) <= 22, (
-            f"{img_path.name}: menu label {lbl!r} ({len(lbl)} chars) exceeds tightest portrait 1-line bound (22)"
+        cols = display_cols(lbl)
+        assert cols <= 22, (
+            f"{img_path.name}: menu label {lbl!r} ({cols} cols) exceeds tightest portrait 1-line bound (22)"
         )
-        assert len(lbl) <= max_chars_big, (
-            f"{img_path.name}: menu label {lbl!r} ({len(lbl)} chars) exceeds {exp_res} BIG_FACTOR 1-line bound ({max_chars_big})"
+        assert cols <= max_chars_big, (
+            f"{img_path.name}: menu label {lbl!r} ({cols} cols) exceeds {exp_res} BIG_FACTOR 1-line bound ({max_chars_big})"
         )
+    for key, entry in i18n_data.items():
+        if "max_cols" in entry:
+            for lang in ("en", "zh"):
+                cols = display_cols(entry[lang])
+                assert cols <= 22 and cols <= max_chars_big, (
+                    f"{img_path.name}: i18n {key}.{lang} ({cols} cols) exceeds 1-line bound ({min(22, max_chars_big)})"
+                )
 
     core_ll_strings = [
         b"START\x00",
         b"Reboot >\x00",
         b"RPMB Operations >\x00",
         b"Toggle Primary Boot OS\x00",
+        "Language: EN / 中文".encode("utf-8") + b"\x00",
+        "语言: 中文 / EN".encode("utf-8") + b"\x00",
+        "启动系统".encode("utf-8") + b"\x00",
+        "重启选项 >".encode("utf-8") + b"\x00",
+        "RPMB 操作 >".encode("utf-8") + b"\x00",
+        "切换默认启动系统".encode("utf-8") + b"\x00",
+        "RPMB > 清除防回滚".encode("utf-8") + b"\x00",
+        "RPMB > 切换区域锁".encode("utf-8") + b"\x00",
+        "设备信息".encode("utf-8") + b"\x00",
+        "电池电压 - %u mV (最低阈值: %u mV, %a)".encode("utf-8") + b"\x00",
+        "发现 PABL-FB 新版本: %a (#%u)".encode("utf-8") + b"\x00",
+        "确认清除防回滚索引".encode("utf-8") + b"\x00",
+        "确认切换区域至 %a".encode("utf-8") + b"\x00",
+        "确认解锁 Bootloader".encode("utf-8") + b"\x00",
+        "按电源键暂停启动\n\n\n\n".encode("utf-8") + b"\x00",
         b"Reboot > PABL-FB\x00",
         b"Reboot > Bootloader\x00",
         b"Reboot > Recovery\x00",
@@ -599,6 +629,11 @@ def verify_universal_core(
         b"Usage: fastboot oem set-primary-boot <android|esp|pabl>\x00",
         b"primary-boot-os: %a (persistent)\x00",
         b"Failed to persist primary-boot-os to misc\x00",
+        b"oem set-ui-lang\x00",
+        b"ui-lang\x00",
+        b"Usage: fastboot oem set-ui-lang <en|zh>\x00",
+        b"ui-lang: %a (persistent)\x00",
+        b"Failed to persist ui-lang to misc\x00",
         b"/soc/qcom_ramoops\x00",
         b"Flash %s success\x00",
         "_ab".encode("utf-16le"),

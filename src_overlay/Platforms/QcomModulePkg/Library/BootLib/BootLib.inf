@@ -78,6 +78,7 @@
 	UbsanLib
 	SerialPortLib
 	OemPlatformLib
+	PablI18nLib
 
 [Guids]
 	gEfiFileInfoGuid

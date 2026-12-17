@@ -9,7 +9,7 @@
  *     copyright notice, this list of conditions and the following
  *     disclaimer in the documentation and/or other materials provided
  *     with the distribution.
- *   * Neither the name of The Linux Foundation, Inc. nor the names of its
+ *   * Neither the name of The Linux Foundation nor the names of its
  *     contributors may be used to endorse or promote products derived
  *     from this software without specific prior written permission.
  *
@@ -69,6 +69,7 @@
 #include <Library/DrawUI.h>
 #include <Library/Fonts.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/PablI18n.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UpdateDeviceTree.h>
 #include <Protocol/GraphicsOutput.h>
@@ -77,7 +78,7 @@
 
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL *GraphicsOutputProtocol;
 STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL *LogoBlt;
-STATIC EFI_HII_FONT_PROTOCOL  *gHiiFont = NULL;
+STATIC EFI_HII_FONT_PROTOCOL *gHiiFont = NULL;
 
 STATIC CHAR16 *mFactorName[] = {
         [1] = (CHAR16 *)L"",        [2] = (CHAR16 *)SYSFONT_2x,
@@ -99,30 +100,42 @@ STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL mColors[] = {
         [BGR_LIGHTBLUE] = {0xff, 0xbf, 0x4f, 0x00},
 };
 
+STATIC EFI_STATUS
+EnsureGraphicsOutput (VOID)
+{
+  EFI_HANDLE ConsoleHandle = (EFI_HANDLE)NULL;
+
+  if (GraphicsOutputProtocol != NULL) {
+    return EFI_SUCCESS;
+  }
+
+  gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL,
+                       (VOID **)&GraphicsOutputProtocol);
+  if (GraphicsOutputProtocol == NULL) {
+    ConsoleHandle = gST->ConsoleOutHandle;
+    if (ConsoleHandle != NULL) {
+      gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
+                           (VOID **)&GraphicsOutputProtocol);
+    }
+  }
+  if (GraphicsOutputProtocol == NULL) {
+    DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
+    return EFI_NOT_FOUND;
+  }
+  return EFI_SUCCESS;
+}
+
 STATIC UINT32 GetResolutionWidth (VOID)
 {
   STATIC UINT32 Width;
-  EFI_HANDLE ConsoleHandle = (EFI_HANDLE)NULL;
 
-  /* Get the width from the protocal at the first time */
   if (Width)
     return Width;
 
-  if (GraphicsOutputProtocol == NULL) {
-    gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL,
-                         (VOID **)&GraphicsOutputProtocol);
-    if (GraphicsOutputProtocol == NULL) {
-      ConsoleHandle = gST->ConsoleOutHandle;
-      if (ConsoleHandle != NULL) {
-        gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
-                             (VOID **)&GraphicsOutputProtocol);
-      }
-    }
-    if (GraphicsOutputProtocol == NULL) {
-      DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
-      return 0;
-    }
+  if (EFI_ERROR (EnsureGraphicsOutput ())) {
+    return 0;
   }
+
   Width = GraphicsOutputProtocol->Mode->Info->HorizontalResolution;
   if (!Width)
     DEBUG ((EFI_D_ERROR, "Failed to get the width of the screen.\n"));
@@ -133,27 +146,14 @@ STATIC UINT32 GetResolutionWidth (VOID)
 STATIC UINT32 GetResolutionHeight (VOID)
 {
   STATIC UINT32 Height;
-  EFI_HANDLE ConsoleHandle = (EFI_HANDLE)NULL;
 
-  /* Get the height from the protocal at the first time */
   if (Height)
     return Height;
 
-  if (GraphicsOutputProtocol == NULL) {
-    gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL,
-                         (VOID **)&GraphicsOutputProtocol);
-    if (GraphicsOutputProtocol == NULL) {
-      ConsoleHandle = gST->ConsoleOutHandle;
-      if (ConsoleHandle != NULL) {
-        gBS->HandleProtocol (ConsoleHandle, &gEfiGraphicsOutputProtocolGuid,
-                             (VOID **)&GraphicsOutputProtocol);
-      }
-    }
-    if (GraphicsOutputProtocol == NULL) {
-      DEBUG ((EFI_D_ERROR, "Failed to get the graphics output protocol.\n"));
-      return 0;
-    }
+  if (EFI_ERROR (EnsureGraphicsOutput ())) {
+    return 0;
   }
+
   Height = GraphicsOutputProtocol->Mode->Info->VerticalResolution;
   if (!Height)
     DEBUG ((EFI_D_ERROR, "Failed to get the height of the screen.\n"));
@@ -257,7 +257,7 @@ VOID FreeBootLogoBltBuffer (VOID)
   }
 }
 
-STATIC UINT32 GetDisplayMode  (VOID)
+STATIC UINT32 GetDisplayMode (VOID)
 {
   if (GetResolutionWidth () < GetResolutionHeight ()) {
     return PORTRAIT_MODE;
@@ -266,51 +266,71 @@ STATIC UINT32 GetDisplayMode  (VOID)
   return HORIZONTAL_MODE;
 }
 
+STATIC EFI_STATUS
+EnsureHiiFont (VOID)
+{
+  if (gHiiFont != NULL) {
+    return EFI_SUCCESS;
+  }
+  return gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
+                              (VOID **)&gHiiFont);
+}
+
+STATIC VOID
+GetBaseGlyphMetrics (OUT UINT32 *OutWidth, OUT UINT32 *OutHeight)
+{
+  STATIC BOOLEAN Cached = FALSE;
+  STATIC UINT32 BaseW = EFI_GLYPH_WIDTH;
+  STATIC UINT32 BaseH = EFI_GLYPH_HEIGHT;
+
+  if (!Cached && !EFI_ERROR (EnsureHiiFont ())) {
+    EFI_IMAGE_OUTPUT *Blt = NULL;
+    EFI_STATUS Status = gHiiFont->GetGlyph (gHiiFont, L'a', NULL, &Blt, NULL);
+    if (!EFI_ERROR (Status) && (Blt != NULL)) {
+      if (Blt->Width > 0) {
+        BaseW = Blt->Width;
+      }
+      if (Blt->Height > 0) {
+        BaseH = Blt->Height;
+      }
+      if (Blt->Image.Bitmap != NULL) {
+        FreePool (Blt->Image.Bitmap);
+      }
+      FreePool (Blt);
+      Cached = TRUE;
+    }
+  }
+
+  if (OutWidth != NULL) {
+    *OutWidth = BaseW;
+  }
+  if (OutHeight != NULL) {
+    *OutHeight = BaseH;
+  }
+}
+
 /* Get max row */
 STATIC UINT32 GetMaxRow (VOID)
 {
-  EFI_STATUS Status;
   UINT32 FontBaseHeight = EFI_GLYPH_HEIGHT;
-  UINT32 MaxRow = 0;
-  EFI_IMAGE_OUTPUT *Blt = NULL;
 
-  Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
-                               (VOID **) &gHiiFont);
-  if (EFI_ERROR (Status)) {
-    return MaxRow;
+  if (EFI_ERROR (EnsureHiiFont ())) {
+    return 0;
   }
-
-  Status = gHiiFont->GetGlyph (gHiiFont, 'a', NULL, &Blt, NULL);
-  if (!EFI_ERROR (Status)) {
-    if (Blt) {
-      FontBaseHeight = Blt->Height;
-    }
-  }
-  MaxRow = GetResolutionHeight() / FontBaseHeight;
-  return MaxRow;
+  GetBaseGlyphMetrics (NULL, &FontBaseHeight);
+  return GetResolutionHeight () / FontBaseHeight;
 }
 
 /* Get Max font count per row */
 STATIC UINT32 GetMaxFontCount (VOID)
 {
-  EFI_STATUS Status;
   UINT32 FontBaseWidth = EFI_GLYPH_WIDTH;
-  UINT32 max_count = 0;
-  EFI_IMAGE_OUTPUT *Blt = NULL;
 
-  Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
-                               (VOID **) &gHiiFont);
-  if (EFI_ERROR (Status)) {
-    return max_count;
+  if (EFI_ERROR (EnsureHiiFont ())) {
+    return 0;
   }
-
-  Status = gHiiFont->GetGlyph (gHiiFont, 'a', NULL, &Blt, NULL);
-  if (!EFI_ERROR (Status)) {
-    if (Blt)
-      FontBaseWidth = Blt->Width;
-  }
-  max_count = GetResolutionWidth () / FontBaseWidth;
-  return max_count;
+  GetBaseGlyphMetrics (&FontBaseWidth, NULL);
+  return GetResolutionWidth () / FontBaseWidth;
 }
 
 /**
@@ -330,7 +350,7 @@ GetFontScaleFactor (UINT32 ScaleFactorType)
 
   NumPerRow = CHAR_NUM_PERROW_POR;
   MaxRow = MAX_ROW_FOR_POR;
-  if (GetDisplayMode () ==  HORIZONTAL_MODE) {
+  if (GetDisplayMode () == HORIZONTAL_MODE) {
     NumPerRow = CHAR_NUM_PERROW_HOR;
     MaxRow = MAX_ROW_FOR_HOR;
   }
@@ -347,17 +367,13 @@ GetFontScaleFactor (UINT32 ScaleFactorType)
   return ScaleFactor * ScaleFactorType;
 }
 
-/* Get factor name base on the scale factor type */
 STATIC CHAR16 *
-GetFontFactorName (UINT32 ScaleFactorType)
+GetFontNameForScale (UINT32 ScaleFactor)
 {
-  UINT32 ScaleFactor = GetFontScaleFactor (ScaleFactorType);
-
-  if (ScaleFactor <= (ARRAY_SIZE (mFactorName) - 1)) {
+  if ((ScaleFactor >= 1U) && (ScaleFactor <= (ARRAY_SIZE (mFactorName) - 1U))) {
     return mFactorName[ScaleFactor];
-  } else {
-    return (CHAR16 *)SYSFONT_3x;
   }
+  return (CHAR16 *)SYSFONT_3x;
 }
 
 STATIC VOID
@@ -369,117 +385,325 @@ SetBltBuffer (EFI_IMAGE_OUTPUT *BltBuffer)
 }
 
 STATIC VOID
-SetDisplayInfo (MENU_MSG_INFO *TargetMenu,
-                EFI_FONT_DISPLAY_INFO *FontDisplayInfo)
+SetDisplayInfoWithScale (UINT32 FgColor,
+                         UINT32 BgColor,
+                         UINT32 ScaleFactor,
+                         EFI_FONT_DISPLAY_INFO *FontDisplayInfo)
 {
-  /* Foreground */
-  FontDisplayInfo->ForegroundColor.Blue = mColors[TargetMenu->FgColor].Blue;
-  FontDisplayInfo->ForegroundColor.Green = mColors[TargetMenu->FgColor].Green;
-  FontDisplayInfo->ForegroundColor.Red = mColors[TargetMenu->FgColor].Red;
-  /* Background */
-  FontDisplayInfo->BackgroundColor.Blue = mColors[TargetMenu->BgColor].Blue;
-  FontDisplayInfo->BackgroundColor.Green = mColors[TargetMenu->BgColor].Green;
-  FontDisplayInfo->BackgroundColor.Red = mColors[TargetMenu->BgColor].Red;
+  CHAR16 *FontName = GetFontNameForScale (ScaleFactor);
 
-  /* Set font name */
+  FontDisplayInfo->ForegroundColor.Blue = mColors[FgColor].Blue;
+  FontDisplayInfo->ForegroundColor.Green = mColors[FgColor].Green;
+  FontDisplayInfo->ForegroundColor.Red = mColors[FgColor].Red;
+  FontDisplayInfo->ForegroundColor.Reserved = 0x00;
+
+  FontDisplayInfo->BackgroundColor.Blue = mColors[BgColor].Blue;
+  FontDisplayInfo->BackgroundColor.Green = mColors[BgColor].Green;
+  FontDisplayInfo->BackgroundColor.Red = mColors[BgColor].Red;
+  FontDisplayInfo->BackgroundColor.Reserved = 0x00;
+
   FontDisplayInfo->FontInfoMask =
       EFI_FONT_INFO_ANY_SIZE | EFI_FONT_INFO_ANY_STYLE;
-  gBS->CopyMem (&FontDisplayInfo->FontInfo.FontName,
-                GetFontFactorName (TargetMenu->ScaleFactorType),
-                StrSize (GetFontFactorName (TargetMenu->ScaleFactorType)));
+  gBS->CopyMem (&FontDisplayInfo->FontInfo.FontName, FontName, StrSize (FontName));
+}
+
+STATIC BOOLEAN
+DecodeUtf8Next (IN  CONST CHAR8 *Str,
+                IN OUT UINTN    *BytePos,
+                IN  UINTN        ByteLen,
+                OUT UINT32      *OutCp)
+{
+  UINTN Pos;
+  UINT8 B0;
+
+  if ((Str == NULL) || (BytePos == NULL) || (OutCp == NULL) ||
+      (*BytePos >= ByteLen)) {
+    return FALSE;
+  }
+
+  Pos = *BytePos;
+  B0 = (UINT8)Str[Pos];
+  if (B0 < 0x80U) {
+    *OutCp = B0;
+    *BytePos = Pos + 1U;
+    return TRUE;
+  }
+
+  if ((B0 & 0xE0U) == 0xC0U) {
+    if ((Pos + 1U) < ByteLen) {
+      UINT8 B1 = (UINT8)Str[Pos + 1U];
+      if ((B1 & 0xC0U) == 0x80U) {
+        UINT32 Cp = ((UINT32)(B0 & 0x1FU) << 6U) | (UINT32)(B1 & 0x3FU);
+        if (Cp >= 0x80U) {
+          *OutCp = Cp;
+          *BytePos = Pos + 2U;
+          return TRUE;
+        }
+      }
+    }
+  } else if ((B0 & 0xF0U) == 0xE0U) {
+    if ((Pos + 2U) < ByteLen) {
+      UINT8 B1 = (UINT8)Str[Pos + 1U];
+      UINT8 B2 = (UINT8)Str[Pos + 2U];
+      if (((B1 & 0xC0U) == 0x80U) && ((B2 & 0xC0U) == 0x80U)) {
+        UINT32 Cp = ((UINT32)(B0 & 0x0FU) << 12U) |
+                    ((UINT32)(B1 & 0x3FU) << 6U) |
+                    (UINT32)(B2 & 0x3FU);
+        if ((Cp >= 0x800U) && ((Cp < 0xD800U) || (Cp > 0xDFFFU))) {
+          *OutCp = Cp;
+          *BytePos = Pos + 3U;
+          return TRUE;
+        }
+      }
+    }
+  } else if ((B0 & 0xF8U) == 0xF0U) {
+    if ((Pos + 3U) < ByteLen) {
+      UINT8 B1 = (UINT8)Str[Pos + 1U];
+      UINT8 B2 = (UINT8)Str[Pos + 2U];
+      UINT8 B3 = (UINT8)Str[Pos + 3U];
+      if (((B1 & 0xC0U) == 0x80U) &&
+          ((B2 & 0xC0U) == 0x80U) &&
+          ((B3 & 0xC0U) == 0x80U)) {
+        UINT32 Cp = ((UINT32)(B0 & 0x07U) << 18U) |
+                    ((UINT32)(B1 & 0x3FU) << 12U) |
+                    ((UINT32)(B2 & 0x3FU) << 6U) |
+                    (UINT32)(B3 & 0x3FU);
+        if ((Cp >= 0x10000U) && (Cp <= 0x10FFFFU)) {
+          *OutCp = Cp;
+          *BytePos = Pos + 4U;
+          return TRUE;
+        }
+      }
+    }
+  }
+
+  *OutCp = 0xFFFD;
+  *BytePos = Pos + 1U;
+  return TRUE;
 }
 
 STATIC VOID
-StrAlignRight (CHAR8 *Msg, CHAR8 *FilledChar, UINT32 ScaleFactorType)
+RenderCjkGlyph24ToCell (IN UINT32 CodePoint,
+                        IN UINT32 PosX,
+                        IN UINT32 PosY,
+                        IN UINT32 CellW,
+                        IN UINT32 CellH,
+                        IN UINT32 ScreenW,
+                        IN UINT32 ScreenH,
+                        IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL FgPixel,
+                        IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL BgPixel,
+                        IN OUT EFI_GRAPHICS_OUTPUT_BLT_PIXEL *CellBuf)
 {
-  UINT32 i = 0;
-  UINT32 diff = 0;
-  CHAR8 *StrSourceTemp = NULL;
-  UINT32 Max_x = GetMaxFontCount ();
-  UINT32 factor = GetFontScaleFactor (ScaleFactorType);
+  UINT32 DrawW;
+  UINT32 DrawH;
+  UINT32 GlyphBox;
+  UINT32 PadX;
+  UINT32 PadY;
+  UINT32 dx;
+  UINT32 dy;
+  UINTN TotalPixels;
+  CONST UINT8 *Bits;
 
-  if (Max_x / factor > AsciiStrLen (Msg)) {
-    diff = Max_x / factor - AsciiStrLen (Msg);
-    StrSourceTemp = AllocateZeroPool (MAX_MSG_SIZE);
-    if (StrSourceTemp == NULL) {
-      DEBUG ((EFI_D_ERROR,
-             "Failed to allocate zero pool for StrSourceTemp.\n"));
-      return;
-    }
-
-    for (i = 0; i < diff; i++) {
-      AsciiStrnCatS (StrSourceTemp, MAX_MSG_SIZE, FilledChar, 1);
-    }
-    AsciiStrnCatS (StrSourceTemp, MAX_MSG_SIZE, Msg, Max_x / factor);
-    gBS->CopyMem (Msg, StrSourceTemp, AsciiStrSize (StrSourceTemp));
-    FreePool (StrSourceTemp);
+  if ((CellBuf == NULL) || (PosX >= ScreenW) || (PosY >= ScreenH) ||
+      (CellW == 0U) || (CellH == 0U)) {
+    return;
   }
+
+  DrawW = ((PosX + CellW) <= ScreenW) ? CellW : (ScreenW - PosX);
+  DrawH = ((PosY + CellH) <= ScreenH) ? CellH : (ScreenH - PosY);
+  if ((DrawW == 0U) || (DrawH == 0U)) {
+    return;
+  }
+
+  TotalPixels = (UINTN)CellW * (UINTN)CellH;
+  for (dx = 0U; dx < TotalPixels; dx++) {
+    CellBuf[dx] = BgPixel;
+  }
+
+  GlyphBox = (CellW < CellH) ? CellW : CellH;
+  PadX = (CellW - GlyphBox) / 2U;
+  PadY = (CellH - GlyphBox) / 2U;
+
+  Bits = PablFont24LookupGlyph (CodePoint);
+  if (Bits != NULL) {
+    for (dy = 0U; dy < GlyphBox; dy++) {
+      UINT32 sy = (dy * PABL_FONT24_DIM) / GlyphBox;
+      CONST UINT8 *RowPtr = Bits + (sy * 3U);
+      EFI_GRAPHICS_OUTPUT_BLT_PIXEL *DstRow = CellBuf + (PadY + dy) * CellW + PadX;
+      for (dx = 0U; dx < GlyphBox; dx++) {
+        UINT32 sx = (dx * PABL_FONT24_DIM) / GlyphBox;
+        if ((RowPtr[sx >> 3U] & (0x80U >> (sx & 7U))) != 0U) {
+          DstRow[dx] = FgPixel;
+        }
+      }
+    }
+  } else {
+    /* Fallback hollow box if a glyph is ever missing */
+    UINT32 Border = (GlyphBox >= 16U) ? 2U : 1U;
+    for (dy = 0U; dy < GlyphBox; dy++) {
+      EFI_GRAPHICS_OUTPUT_BLT_PIXEL *DstRow = CellBuf + (PadY + dy) * CellW + PadX;
+      for (dx = 0U; dx < GlyphBox; dx++) {
+        if ((dy < Border) || (dy >= (GlyphBox - Border)) ||
+            (dx < Border) || (dx >= (GlyphBox - Border))) {
+          DstRow[dx] = FgPixel;
+        }
+      }
+    }
+  }
+
+  GraphicsOutputProtocol->Blt (
+      GraphicsOutputProtocol,
+      CellBuf,
+      EfiBltBufferToVideo,
+      0,
+      0,
+      PosX,
+      PosY,
+      DrawW,
+      DrawH,
+      CellW * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
 }
 
 STATIC VOID
-StrAlignLeft (CHAR8 *Msg,
-              UINT32 MaxMsgSize,
-              CHAR8 *FilledChar,
-              UINT32 ScaleFactorType)
+FlushAsciiRun (IN EFI_IMAGE_OUTPUT *BltBuffer,
+               IN EFI_FONT_DISPLAY_INFO *FontDisplayInfo,
+               IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL FgPixel,
+               IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL BgPixel,
+               IN CHAR16 *RunBuf,
+               IN UINTN RunLen,
+               IN UINT32 PosX,
+               IN UINT32 PosY)
 {
-  UINT32 i = 0;
-  UINT32 diff = 0;
-  CHAR8 *StrSourceTemp = NULL;
-  UINT32 Max_x = GetMaxFontCount ();
-  UINT32 factor = GetFontScaleFactor (ScaleFactorType);
-
-  if (Max_x / factor > AsciiStrLen (Msg)) {
-    diff = Max_x / factor - AsciiStrLen (Msg);
-    StrSourceTemp = AllocateZeroPool (MAX_MSG_SIZE);
-    if (StrSourceTemp == NULL) {
-      DEBUG ((EFI_D_ERROR,
-             "Failed to allocate zero pool for StrSourceTemp.\n"));
-      return;
-    }
-
-    for (i = 0; i < diff; i++) {
-      AsciiStrnCatS (StrSourceTemp, MAX_MSG_SIZE, FilledChar, 1);
-    }
-    AsciiStrnCatS (Msg, MaxMsgSize,
-                   StrSourceTemp, AsciiStrLen (StrSourceTemp));
-    FreePool (StrSourceTemp);
+  if ((RunLen == 0U) || (RunBuf == NULL)) {
+    return;
   }
-}
 
-/* Message string manipulation base on the attribute of the message
- * LINEATION:   Fill a string with "_", for drawing a line
- * ALIGN_RIGHT: String align right and fill this string with " "
- * ALIGN_LEFT:  String align left and fill this string with " "
- * OPTION_ITEM: String align left and fill this string with " ",
- *              for updating the whole line's background
- */
-STATIC VOID
-ManipulateMenuMsg (MENU_MSG_INFO *TargetMenu)
-{
-  switch (TargetMenu->Attribute) {
-  case LINEATION:
-    StrAlignLeft (TargetMenu->Msg, sizeof (TargetMenu->Msg), "_",
-                  TargetMenu->ScaleFactorType);
-    break;
-  case ALIGN_RIGHT:
-    StrAlignRight (TargetMenu->Msg, " ", TargetMenu->ScaleFactorType);
-    break;
-  case ALIGN_LEFT:
-  case OPTION_ITEM:
-    StrAlignLeft (TargetMenu->Msg, sizeof (TargetMenu->Msg), " ",
-                  TargetMenu->ScaleFactorType);
-    break;
-  }
+  RunBuf[RunLen] = L'\0';
+  FontDisplayInfo->ForegroundColor = FgPixel;
+  FontDisplayInfo->BackgroundColor = BgPixel;
+  gHiiFont->StringToImage (
+      gHiiFont,
+      EFI_HII_DIRECT_TO_SCREEN,
+      RunBuf,
+      FontDisplayInfo,
+      &BltBuffer,
+      PosX,
+      PosY,
+      NULL,
+      NULL,
+      NULL);
 }
 
 #define MAX_MENU_COLOR_SPANS 8
 
 typedef struct {
-  UINTN Start;
-  UINTN Len;
+  UINTN StartCp;
+  UINTN CpLen;
   UINT32 StartRgb;
   UINT32 EndRgb;
 } RESOLVED_MENU_COLOR_SPAN;
+
+typedef struct {
+  UINTN StartCp;
+  UINTN EndCp;
+  UINT32 Cols;
+} RENDER_LINE_SPAN;
+
+STATIC BOOLEAN
+ColorsEqual (IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL A,
+             IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL B)
+{
+  return (A.Red == B.Red) && (A.Green == B.Green) && (A.Blue == B.Blue);
+}
+
+STATIC EFI_STATUS
+RenderUtf8Line (IN EFI_IMAGE_OUTPUT *BltBuffer,
+                IN EFI_FONT_DISPLAY_INFO *FontDisplayInfo,
+                IN CONST UINT32 *CodePoints,
+                IN UINTN StartCp,
+                IN UINTN EndCp,
+                IN UINT32 StartX,
+                IN UINT32 RowY,
+                IN UINT32 HalfW,
+                IN UINT32 FullW,
+                IN UINT32 LineH,
+                IN UINT32 ScreenW,
+                IN UINT32 ScreenH,
+                IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL DefaultFg,
+                IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL BgPixel,
+                IN CONST RESOLVED_MENU_COLOR_SPAN *Resolved,
+                IN UINTN ResolvedCount,
+                IN OUT CHAR16 *RunBuf,
+                IN OUT EFI_GRAPHICS_OUTPUT_BLT_PIXEL *CellBuf)
+{
+  UINTN CpIdx;
+  UINT32 CurX = StartX;
+  UINTN RunLen = 0U;
+  UINT32 RunStartX = StartX;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL RunFg = DefaultFg;
+
+  for (CpIdx = StartCp; CpIdx < EndCp; CpIdx++) {
+    UINT32 Cp = CodePoints[CpIdx];
+    EFI_GRAPHICS_OUTPUT_BLT_PIXEL CharFg = DefaultFg;
+    UINTN SpanIdx;
+
+    if ((Cp == '\r') || (Cp == '\n')) {
+      continue;
+    }
+
+    for (SpanIdx = 0U; SpanIdx < ResolvedCount; SpanIdx++) {
+      if ((CpIdx >= Resolved[SpanIdx].StartCp) &&
+          (CpIdx < (Resolved[SpanIdx].StartCp + Resolved[SpanIdx].CpLen))) {
+        UINTN StartR = (Resolved[SpanIdx].StartRgb >> 16) & 0xFFU;
+        UINTN StartG = (Resolved[SpanIdx].StartRgb >> 8) & 0xFFU;
+        UINTN StartB = Resolved[SpanIdx].StartRgb & 0xFFU;
+        UINTN EndR = (Resolved[SpanIdx].EndRgb >> 16) & 0xFFU;
+        UINTN EndG = (Resolved[SpanIdx].EndRgb >> 8) & 0xFFU;
+        UINTN EndB = Resolved[SpanIdx].EndRgb & 0xFFU;
+        UINTN Denom = (Resolved[SpanIdx].CpLen > 1U) ? (Resolved[SpanIdx].CpLen - 1U) : 1U;
+        UINTN Step = CpIdx - Resolved[SpanIdx].StartCp;
+
+        CharFg.Red = (UINT8)((StartR * (Denom - Step) + EndR * Step + (Denom / 2U)) / Denom);
+        CharFg.Green = (UINT8)((StartG * (Denom - Step) + EndG * Step + (Denom / 2U)) / Denom);
+        CharFg.Blue = (UINT8)((StartB * (Denom - Step) + EndB * Step + (Denom / 2U)) / Denom);
+        CharFg.Reserved = 0x00;
+        break;
+      }
+    }
+
+    if (Cp < 0x80U) {
+      if ((RunLen > 0U) && !ColorsEqual (RunFg, CharFg)) {
+        FlushAsciiRun (BltBuffer, FontDisplayInfo, RunFg, BgPixel,
+                       RunBuf, RunLen, RunStartX, RowY);
+        RunLen = 0U;
+      }
+      if (RunLen == 0U) {
+        RunStartX = CurX;
+        RunFg = CharFg;
+      }
+      RunBuf[RunLen++] = (CHAR16)Cp;
+      CurX += HalfW;
+    } else {
+      if (RunLen > 0U) {
+        FlushAsciiRun (BltBuffer, FontDisplayInfo, RunFg, BgPixel,
+                       RunBuf, RunLen, RunStartX, RowY);
+        RunLen = 0U;
+      }
+      if (CurX < ScreenW) {
+        RenderCjkGlyph24ToCell (Cp, CurX, RowY, FullW, LineH,
+                                ScreenW, ScreenH, CharFg, BgPixel, CellBuf);
+      }
+      CurX += FullW;
+    }
+  }
+
+  if (RunLen > 0U) {
+    FlushAsciiRun (BltBuffer, FontDisplayInfo, RunFg, BgPixel,
+                   RunBuf, RunLen, RunStartX, RowY);
+  }
+
+  return EFI_SUCCESS;
+}
 
 /**
   Draw menu on the screen with optional per-character RGB color spans
@@ -499,195 +723,252 @@ DrawMenuInternal (MENU_MSG_INFO *TargetMenu,
   EFI_STATUS Status = EFI_SUCCESS;
   EFI_FONT_DISPLAY_INFO *FontDisplayInfo = NULL;
   EFI_IMAGE_OUTPUT *BltBuffer = NULL;
-  EFI_HII_ROW_INFO *RowInfoArray = NULL;
-  UINTN *ColumnInfoArray = NULL;
-  UINTN RowInfoArraySize = 0;
-  CHAR16 FontMessage[MAX_MSG_SIZE];
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL *CellBuf = NULL;
+  UINT32 *CodePoints = NULL;
+  UINTN *CpByteStart = NULL;
+  RENDER_LINE_SPAN *Lines = NULL;
+  CHAR16 *RunBuf = NULL;
   UINT32 Height = GetResolutionHeight ();
   UINT32 Width = GetResolutionWidth ();
-  UINTN MsgLen = 0;
+  UINT32 BaseW = EFI_GLYPH_WIDTH;
+  UINT32 BaseH = EFI_GLYPH_HEIGHT;
+  UINT32 ScaleFactor;
+  UINT32 HalfW;
+  UINT32 FullW;
+  UINT32 LineH;
+  UINT32 MaxCols;
+  UINTN MsgByteLen = 0U;
+  UINTN CpCount = 0U;
+  UINTN BytePos = 0U;
+  UINTN RowCount = 0U;
+  UINTN LineStart = 0U;
+  UINT32 LineCols = 0U;
+  BOOLEAN JustCommittedNewline = FALSE;
   RESOLVED_MENU_COLOR_SPAN Resolved[MAX_MENU_COLOR_SPANS];
-  UINTN ResolvedCount = 0;
-  UINTN SpanIdx;
+  UINTN ResolvedCount = 0U;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL DefaultFg;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL BgPixel;
+  UINTN i;
 
-  if (!Height || !Width) {
-    Status = EFI_OUT_OF_RESOURCES;
-    goto Exit;
+  if ((TargetMenu == NULL) || !Height || !Width) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  if ((TargetMenu->FgColor >= ARRAY_SIZE (mColors)) ||
+      (TargetMenu->BgColor >= ARRAY_SIZE (mColors))) {
+    return EFI_INVALID_PARAMETER;
   }
 
   if (TargetMenu->Location >= Height) {
     DEBUG ((EFI_D_ERROR, "Error: Check the CHAR_NUM_PERROW: Y-axis(%d)"
                          " is larger than Y-max(%d)\n",
             TargetMenu->Location, Height));
-    Status = EFI_ABORTED;
-    goto Exit;
+    return EFI_ABORTED;
+  }
+
+  Status = EnsureGraphicsOutput ();
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = EnsureHiiFont ();
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  GetBaseGlyphMetrics (&BaseW, &BaseH);
+  ScaleFactor = GetFontScaleFactor (TargetMenu->ScaleFactorType);
+  HalfW = BaseW * ScaleFactor;
+  FullW = HalfW * 2U;
+  LineH = BaseH * ScaleFactor;
+  MaxCols = (HalfW > 0U) ? (Width / HalfW) : 1U;
+  if (MaxCols == 0U) {
+    MaxCols = 1U;
   }
 
   BltBuffer = AllocateZeroPool (sizeof (EFI_IMAGE_OUTPUT));
-  if (BltBuffer == NULL) {
-    DEBUG ((EFI_D_ERROR, "Failed to allocate zero pool for BltBuffer.\n"));
+  FontDisplayInfo = AllocateZeroPool (sizeof (EFI_FONT_DISPLAY_INFO) + 100U);
+  if ((BltBuffer == NULL) || (FontDisplayInfo == NULL)) {
     Status = EFI_OUT_OF_RESOURCES;
     goto Exit;
   }
+
   SetBltBuffer (BltBuffer);
+  SetDisplayInfoWithScale (TargetMenu->FgColor, TargetMenu->BgColor,
+                           ScaleFactor, FontDisplayInfo);
+  DefaultFg = mColors[TargetMenu->FgColor];
+  BgPixel = mColors[TargetMenu->BgColor];
 
-  FontDisplayInfo = AllocateZeroPool (sizeof (EFI_FONT_DISPLAY_INFO) + 100);
-  if (FontDisplayInfo == NULL) {
-    DEBUG (
-        (EFI_D_ERROR, "Failed to allocate zero pool for FontDisplayInfo.\n"));
+  if (TargetMenu->Attribute == LINEATION) {
+    UINT32 FillH = ((TargetMenu->Location + LineH) <= Height)
+                       ? LineH
+                       : (Height - TargetMenu->Location);
+    RunBuf = AllocateZeroPool (((UINTN)MaxCols + 1U) * sizeof (CHAR16));
+    if (RunBuf == NULL) {
+      Status = EFI_OUT_OF_RESOURCES;
+      goto Exit;
+    }
+    GraphicsOutputProtocol->Blt (GraphicsOutputProtocol, &BgPixel, EfiBltVideoFill,
+                                 0, 0, 0, TargetMenu->Location, Width, FillH, 0);
+    for (i = 0U; i < MaxCols; i++) {
+      RunBuf[i] = L'_';
+    }
+    FlushAsciiRun (BltBuffer, FontDisplayInfo, DefaultFg, BgPixel,
+                   RunBuf, MaxCols, 0U, TargetMenu->Location);
+    if (pHeight != NULL) {
+      *pHeight = LineH;
+    }
+    goto Exit;
+  }
+
+  MsgByteLen = AsciiStrnLenS (TargetMenu->Msg, sizeof (TargetMenu->Msg));
+  CodePoints = AllocateZeroPool ((MsgByteLen + 1U) * sizeof (UINT32));
+  CpByteStart = AllocateZeroPool ((MsgByteLen + 1U) * sizeof (UINTN));
+  Lines = AllocateZeroPool ((MsgByteLen + 2U) * sizeof (RENDER_LINE_SPAN));
+  RunBuf = AllocateZeroPool ((MsgByteLen + 2U) * sizeof (CHAR16));
+  CellBuf = AllocateZeroPool ((UINTN)FullW * (UINTN)LineH * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  if ((CodePoints == NULL) || (CpByteStart == NULL) || (Lines == NULL) ||
+      (RunBuf == NULL) || (CellBuf == NULL)) {
     Status = EFI_OUT_OF_RESOURCES;
     goto Exit;
   }
-  SetDisplayInfo (TargetMenu, FontDisplayInfo);
 
-  ManipulateMenuMsg (TargetMenu);
-  AsciiStrToUnicodeStrS (TargetMenu->Msg, FontMessage, MAX_MSG_SIZE);
-  MsgLen = StrLen (FontMessage);
+  while (BytePos < MsgByteLen) {
+    UINTN StartB = BytePos;
+    UINT32 Cp = 0U;
+    if (!DecodeUtf8Next (TargetMenu->Msg, &BytePos, MsgByteLen, &Cp)) {
+      break;
+    }
+    CpByteStart[CpCount] = StartB;
+    CodePoints[CpCount] = Cp;
+    CpCount++;
+  }
+  CpByteStart[CpCount] = MsgByteLen;
 
-  if (Spans != NULL && SpanCount > 0) {
-    for (SpanIdx = 0;
-         SpanIdx < SpanCount && ResolvedCount < MAX_MENU_COLOR_SPANS;
+  if ((Spans != NULL) && (SpanCount > 0U)) {
+    UINTN SpanIdx;
+    for (SpanIdx = 0U;
+         (SpanIdx < SpanCount) && (ResolvedCount < MAX_MENU_COLOR_SPANS);
          SpanIdx++) {
-      if (Spans[SpanIdx].Word != NULL && Spans[SpanIdx].Word[0] != '\0') {
+      if ((Spans[SpanIdx].Word != NULL) && (Spans[SpanIdx].Word[0] != '\0')) {
         CONST CHAR8 *MatchPtr = AsciiStrStr (TargetMenu->Msg, Spans[SpanIdx].Word);
         if (MatchPtr != NULL) {
-          Resolved[ResolvedCount].Start = (UINTN)(MatchPtr - TargetMenu->Msg);
-          Resolved[ResolvedCount].Len = AsciiStrLen (Spans[SpanIdx].Word);
-          Resolved[ResolvedCount].StartRgb = Spans[SpanIdx].StartRgb;
-          Resolved[ResolvedCount].EndRgb = Spans[SpanIdx].EndRgb;
-          ResolvedCount++;
-        }
-      }
-    }
-  }
-
-  if (ResolvedCount > 0 && MsgLen > 0) {
-    ColumnInfoArray = AllocateZeroPool ((MsgLen + 1) * sizeof (UINTN));
-  }
-
-  Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
-                               (VOID **) &gHiiFont);
-  if (EFI_ERROR (Status)) {
-    goto Exit;
-  }
-
-  Status = gHiiFont->StringToImage (
-      gHiiFont,
-      /* Set to 0 for Bitmap mode */
-      EFI_HII_DIRECT_TO_SCREEN | EFI_HII_OUT_FLAG_WRAP, FontMessage,
-      FontDisplayInfo, &BltBuffer, 0, /* BltX */
-      TargetMenu->Location,           /* BltY */
-      &RowInfoArray, &RowInfoArraySize, ColumnInfoArray);
-  if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_ERROR, "Failed to render a string to the display: %r\n",
-            Status));
-    goto Exit;
-  }
-
-  if (pHeight && RowInfoArraySize && RowInfoArray) {
-    *pHeight = RowInfoArraySize * RowInfoArray[0].LineHeight;
-  }
-
-  if (ResolvedCount > 0 && ColumnInfoArray != NULL &&
-      RowInfoArray != NULL && RowInfoArraySize > 0) {
-    UINTN ColIdx = 0;
-    UINTN RowY = TargetMenu->Location;
-    UINTN RowIdx;
-
-    for (RowIdx = 0; RowIdx < RowInfoArraySize; RowIdx++) {
-      UINTN StartIdx = RowInfoArray[RowIdx].StartIndex;
-      UINTN EndIdx = RowInfoArray[RowIdx].EndIndex;
-      UINTN CharIdx;
-
-      if (RowInfoArray[RowIdx].LineWidth == 0 &&
-          StartIdx == EndIdx &&
-          StartIdx < MsgLen &&
-          FontMessage[StartIdx] != L'\n' &&
-          FontMessage[StartIdx] != L'\r') {
-        RowY += RowInfoArray[RowIdx].LineHeight;
-        continue;
-      }
-
-      for (CharIdx = StartIdx; CharIdx <= EndIdx && CharIdx < MsgLen; CharIdx++) {
-        UINTN CharX = (ColIdx < MsgLen) ? ColumnInfoArray[ColIdx] : (UINTN)~0;
-        ColIdx++;
-
-        if (CharX == (UINTN)~0 || CharX >= Width || RowY >= Height) {
-          continue;
-        }
-
-        for (SpanIdx = 0; SpanIdx < ResolvedCount; SpanIdx++) {
-          if (CharIdx >= Resolved[SpanIdx].Start &&
-              CharIdx < (Resolved[SpanIdx].Start + Resolved[SpanIdx].Len)) {
-            UINTN StartR = (Resolved[SpanIdx].StartRgb >> 16) & 0xFFU;
-            UINTN StartG = (Resolved[SpanIdx].StartRgb >> 8) & 0xFFU;
-            UINTN StartB = Resolved[SpanIdx].StartRgb & 0xFFU;
-            UINTN EndR = (Resolved[SpanIdx].EndRgb >> 16) & 0xFFU;
-            UINTN EndG = (Resolved[SpanIdx].EndRgb >> 8) & 0xFFU;
-            UINTN EndB = Resolved[SpanIdx].EndRgb & 0xFFU;
-            UINTN Denom = (Resolved[SpanIdx].Len > 1) ? (Resolved[SpanIdx].Len - 1) : 1;
-            UINTN Step = CharIdx - Resolved[SpanIdx].Start;
-            CHAR16 CharStr[2];
-            EFI_IMAGE_OUTPUT *CharBlt = BltBuffer;
-
-            FontDisplayInfo->ForegroundColor.Red =
-                (UINT8)((StartR * (Denom - Step) + EndR * Step + (Denom / 2)) / Denom);
-            FontDisplayInfo->ForegroundColor.Green =
-                (UINT8)((StartG * (Denom - Step) + EndG * Step + (Denom / 2)) / Denom);
-            FontDisplayInfo->ForegroundColor.Blue =
-                (UINT8)((StartB * (Denom - Step) + EndB * Step + (Denom / 2)) / Denom);
-            CharStr[0] = FontMessage[CharIdx];
-            CharStr[1] = L'\0';
-
-            gHiiFont->StringToImage (
-                gHiiFont,
-                EFI_HII_DIRECT_TO_SCREEN,
-                CharStr,
-                FontDisplayInfo,
-                &CharBlt,
-                CharX,
-                RowY,
-                NULL,
-                NULL,
-                NULL);
-            break;
+          UINTN StartByte = (UINTN)(MatchPtr - TargetMenu->Msg);
+          UINTN EndByte = StartByte + AsciiStrLen (Spans[SpanIdx].Word);
+          UINTN StartCp = 0U;
+          UINTN EndCp = 0U;
+          while ((StartCp < CpCount) && (CpByteStart[StartCp] < StartByte)) {
+            StartCp++;
+          }
+          EndCp = StartCp;
+          while ((EndCp < CpCount) && (CpByteStart[EndCp] < EndByte)) {
+            EndCp++;
+          }
+          if (EndCp > StartCp) {
+            Resolved[ResolvedCount].StartCp = StartCp;
+            Resolved[ResolvedCount].CpLen = EndCp - StartCp;
+            Resolved[ResolvedCount].StartRgb = Spans[SpanIdx].StartRgb;
+            Resolved[ResolvedCount].EndRgb = Spans[SpanIdx].EndRgb;
+            ResolvedCount++;
           }
         }
       }
-
-      RowY += RowInfoArray[RowIdx].LineHeight;
     }
   }
 
-  /* For Bitmap mode, use EfiBltBufferToVideo, and set DestX,DestY as needed */
-  GraphicsOutputProtocol->Blt (GraphicsOutputProtocol, BltBuffer->Image.Bitmap,
-                               EfiBltVideoToVideo, 0, /* SrcX */
-                               0,                     /* SrcY */
-                               0,                     /* DestX */
-                               0,                     /* DestY */
-                               BltBuffer->Width, BltBuffer->Height,
-                               BltBuffer->Width *
-                                   sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  for (i = 0U; i < CpCount; i++) {
+    UINT32 Cp = CodePoints[i];
+    UINT32 CharCols;
+
+    if (Cp == '\r') {
+      continue;
+    }
+    if (Cp == '\n') {
+      Lines[RowCount].StartCp = LineStart;
+      Lines[RowCount].EndCp = i;
+      Lines[RowCount].Cols = LineCols;
+      RowCount++;
+      LineStart = i + 1U;
+      LineCols = 0U;
+      JustCommittedNewline = TRUE;
+      continue;
+    }
+
+    CharCols = (Cp < 0x80U) ? 1U : 2U;
+    if ((LineCols + CharCols > MaxCols) && (LineCols > 0U)) {
+      Lines[RowCount].StartCp = LineStart;
+      Lines[RowCount].EndCp = i;
+      Lines[RowCount].Cols = LineCols;
+      RowCount++;
+      LineStart = i;
+      LineCols = 0U;
+    }
+
+    LineCols += CharCols;
+    JustCommittedNewline = FALSE;
+  }
+
+  if (!JustCommittedNewline || (RowCount == 0U)) {
+    Lines[RowCount].StartCp = LineStart;
+    Lines[RowCount].EndCp = CpCount;
+    Lines[RowCount].Cols = LineCols;
+    RowCount++;
+  }
+
+  for (i = 0U; i < RowCount; i++) {
+    UINT32 RowY = TargetMenu->Location + (UINT32)(i * LineH);
+    UINT32 StartX = 0U;
+
+    if (RowY >= Height) {
+      break;
+    }
+
+    if ((TargetMenu->Attribute == ALIGN_LEFT) ||
+        (TargetMenu->Attribute == ALIGN_RIGHT) ||
+        (TargetMenu->Attribute == OPTION_ITEM)) {
+      UINT32 FillH = ((RowY + LineH) <= Height) ? LineH : (Height - RowY);
+      GraphicsOutputProtocol->Blt (GraphicsOutputProtocol, &BgPixel, EfiBltVideoFill,
+                                   0, 0, 0, RowY, Width, FillH, 0);
+    }
+
+    if (TargetMenu->Attribute == ALIGN_RIGHT) {
+      if (MaxCols > Lines[i].Cols) {
+        StartX = (MaxCols - Lines[i].Cols) * HalfW;
+      }
+    }
+
+    RenderUtf8Line (BltBuffer, FontDisplayInfo, CodePoints,
+                    Lines[i].StartCp, Lines[i].EndCp,
+                    StartX, RowY, HalfW, FullW, LineH,
+                    Width, Height, DefaultFg, BgPixel,
+                    Resolved, ResolvedCount, RunBuf, CellBuf);
+  }
+
+  if (pHeight != NULL) {
+    *pHeight = (UINT32)(RowCount * LineH);
+  }
 
 Exit:
-  if (ColumnInfoArray) {
-    FreePool (ColumnInfoArray);
-    ColumnInfoArray = NULL;
+  if (CellBuf != NULL) {
+    FreePool (CellBuf);
   }
-
-  if (RowInfoArray) {
-    FreePool (RowInfoArray);
-    RowInfoArray = NULL;
+  if (RunBuf != NULL) {
+    FreePool (RunBuf);
   }
-
-  if (BltBuffer) {
+  if (Lines != NULL) {
+    FreePool (Lines);
+  }
+  if (CpByteStart != NULL) {
+    FreePool (CpByteStart);
+  }
+  if (CodePoints != NULL) {
+    FreePool (CodePoints);
+  }
+  if (BltBuffer != NULL) {
     FreePool (BltBuffer);
-    BltBuffer = NULL;
   }
-
-  if (FontDisplayInfo) {
+  if (FontDisplayInfo != NULL) {
     FreePool (FontDisplayInfo);
-    FontDisplayInfo = NULL;
   }
   return Status;
 }
@@ -749,7 +1030,7 @@ DrawMenuWithGradient (MENU_MSG_INFO *TargetMenu,
 }
 
 /**
-  Draw a horizontally centered single-line ASCII banner directly on screen.
+  Draw a horizontally centered single-line UTF-8 banner directly on screen.
   Does not modify LogoBlt backup buffer.
 **/
 EFI_STATUS
@@ -762,15 +1043,23 @@ DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
   EFI_STATUS Status = EFI_SUCCESS;
   EFI_FONT_DISPLAY_INFO *FontDisplayInfo = NULL;
   EFI_IMAGE_OUTPUT *BltBuffer = NULL;
-  EFI_IMAGE_OUTPUT *GlyphBlt = NULL;
-  CHAR16 FontMessage[MAX_MSG_SIZE];
-  CHAR16 *FontName = NULL;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL *CellBuf = NULL;
+  UINT32 *CodePoints = NULL;
+  CHAR16 *RunBuf = NULL;
   UINT32 Width = GetResolutionWidth ();
   UINT32 Height = GetResolutionHeight ();
-  UINTN MsgLen = 0;
-  UINTN GlyphWidth = EFI_GLYPH_WIDTH * 3U;
-  UINTN TextWidth = 0;
-  UINTN BltX = 0;
+  UINT32 BaseW = EFI_GLYPH_WIDTH;
+  UINT32 BaseH = EFI_GLYPH_HEIGHT;
+  UINT32 ScaleFactor;
+  UINT32 HalfW;
+  UINT32 FullW;
+  UINT32 LineH;
+  UINTN MsgByteLen;
+  UINTN CpCount = 0U;
+  UINTN BytePos = 0U;
+  UINTN TotalCols = 0U;
+  UINTN TextWidth = 0U;
+  UINT32 BltX = 0U;
 
   if (Msg == NULL || Msg[0] == '\0' || Width == 0 || Height == 0 || PosY >= Height) {
     return EFI_INVALID_PARAMETER;
@@ -779,69 +1068,73 @@ DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
     return EFI_INVALID_PARAMETER;
   }
 
-  Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
-                                (VOID **)&gHiiFont);
-  if (EFI_ERROR (Status) || gHiiFont == NULL) {
-    return EFI_ERROR (Status) ? Status : EFI_NOT_FOUND;
+  Status = EnsureGraphicsOutput ();
+  if (EFI_ERROR (Status)) {
+    return Status;
   }
 
+  Status = EnsureHiiFont ();
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  GetBaseGlyphMetrics (&BaseW, &BaseH);
+  if ((GetDisplayMode () == HORIZONTAL_MODE) && (Width >= 2560U) &&
+      (ScaleFactorType == COMMON_FACTOR)) {
+    ScaleFactor = 3U;
+  } else {
+    ScaleFactor = GetFontScaleFactor (ScaleFactorType);
+  }
+  HalfW = BaseW * ScaleFactor;
+  FullW = HalfW * 2U;
+  LineH = BaseH * ScaleFactor;
+
+  MsgByteLen = AsciiStrLen (Msg);
   BltBuffer = AllocateZeroPool (sizeof (EFI_IMAGE_OUTPUT));
-  FontDisplayInfo = AllocateZeroPool (sizeof (EFI_FONT_DISPLAY_INFO) + 100);
-  if (BltBuffer == NULL || FontDisplayInfo == NULL) {
+  FontDisplayInfo = AllocateZeroPool (sizeof (EFI_FONT_DISPLAY_INFO) + 100U);
+  CodePoints = AllocateZeroPool ((MsgByteLen + 1U) * sizeof (UINT32));
+  RunBuf = AllocateZeroPool ((MsgByteLen + 2U) * sizeof (CHAR16));
+  CellBuf = AllocateZeroPool ((UINTN)FullW * (UINTN)LineH * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  if ((BltBuffer == NULL) || (FontDisplayInfo == NULL) || (CodePoints == NULL) ||
+      (RunBuf == NULL) || (CellBuf == NULL)) {
     Status = EFI_OUT_OF_RESOURCES;
     goto Exit;
   }
 
   SetBltBuffer (BltBuffer);
+  SetDisplayInfoWithScale (FgColor, BgColor, ScaleFactor, FontDisplayInfo);
 
-  FontDisplayInfo->ForegroundColor.Blue = mColors[FgColor].Blue;
-  FontDisplayInfo->ForegroundColor.Green = mColors[FgColor].Green;
-  FontDisplayInfo->ForegroundColor.Red = mColors[FgColor].Red;
-  FontDisplayInfo->BackgroundColor.Blue = mColors[BgColor].Blue;
-  FontDisplayInfo->BackgroundColor.Green = mColors[BgColor].Green;
-  FontDisplayInfo->BackgroundColor.Red = mColors[BgColor].Red;
-  FontDisplayInfo->FontInfoMask =
-      EFI_FONT_INFO_ANY_SIZE | EFI_FONT_INFO_ANY_STYLE;
-
-  if ((GetDisplayMode () == HORIZONTAL_MODE) && (Width >= 2560U) &&
-      (ScaleFactorType == COMMON_FACTOR)) {
-    FontName = (CHAR16 *)SYSFONT_3x;
-  } else {
-    FontName = GetFontFactorName (ScaleFactorType);
-  }
-  gBS->CopyMem (&FontDisplayInfo->FontInfo.FontName, FontName, StrSize (FontName));
-
-  AsciiStrToUnicodeStrS (Msg, FontMessage, MAX_MSG_SIZE);
-  MsgLen = StrLen (FontMessage);
-
-  Status = gHiiFont->GetGlyph (gHiiFont, L'A', FontDisplayInfo, &GlyphBlt, NULL);
-  if (!EFI_ERROR (Status) && GlyphBlt != NULL) {
-    if (GlyphBlt->Width > 0) {
-      GlyphWidth = GlyphBlt->Width;
+  while (BytePos < MsgByteLen) {
+    UINT32 Cp = 0U;
+    if (!DecodeUtf8Next (Msg, &BytePos, MsgByteLen, &Cp)) {
+      break;
     }
-    if (GlyphBlt->Image.Bitmap != NULL) {
-      FreePool (GlyphBlt->Image.Bitmap);
+    if ((Cp == '\r') || (Cp == '\n')) {
+      continue;
     }
-    FreePool (GlyphBlt);
-    GlyphBlt = NULL;
+    CodePoints[CpCount++] = Cp;
+    TotalCols += (Cp < 0x80U) ? 1U : 2U;
   }
 
-  TextWidth = MsgLen * GlyphWidth;
-  BltX = (Width > TextWidth) ? ((Width - TextWidth) / 2U) : 0U;
+  TextWidth = TotalCols * HalfW;
+  BltX = (Width > TextWidth) ? (UINT32)((Width - TextWidth) / 2U) : 0U;
 
-  Status = gHiiFont->StringToImage (
-      gHiiFont,
-      EFI_HII_DIRECT_TO_SCREEN,
-      FontMessage,
-      FontDisplayInfo,
-      &BltBuffer,
-      BltX,
-      PosY,
-      NULL,
-      NULL,
-      NULL);
+  Status = RenderUtf8Line (BltBuffer, FontDisplayInfo, CodePoints,
+                           0U, CpCount, BltX, PosY,
+                           HalfW, FullW, LineH, Width, Height,
+                           mColors[FgColor], mColors[BgColor],
+                           NULL, 0U, RunBuf, CellBuf);
 
 Exit:
+  if (CellBuf != NULL) {
+    FreePool (CellBuf);
+  }
+  if (RunBuf != NULL) {
+    FreePool (RunBuf);
+  }
+  if (CodePoints != NULL) {
+    FreePool (CodePoints);
+  }
   if (BltBuffer != NULL) {
     FreePool (BltBuffer);
   }
@@ -893,7 +1186,8 @@ SetMenuMsgInfo (MENU_MSG_INFO *MenuMsgInfo,
                 UINT32 Location,
                 UINT32 Action)
 {
-  gBS->CopyMem (&MenuMsgInfo->Msg, Msg, AsciiStrSize (Msg));
+  AsciiStrnCpyS (MenuMsgInfo->Msg, sizeof (MenuMsgInfo->Msg),
+                 (Msg != NULL) ? Msg : "", sizeof (MenuMsgInfo->Msg) - 1U);
   MenuMsgInfo->ScaleFactorType = ScaleFactorType;
   MenuMsgInfo->FgColor = FgColor;
   MenuMsgInfo->BgColor = BgColor;

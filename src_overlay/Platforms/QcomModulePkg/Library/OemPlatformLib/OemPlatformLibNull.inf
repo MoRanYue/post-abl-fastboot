@@ -16,3 +16,4 @@
 [LibraryClasses]
   BaseLib
   PrintLib
+  PablI18nLib

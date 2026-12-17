@@ -18,3 +18,4 @@
   BaseMemoryLib
   DebugLib
   PrintLib
+  PablI18nLib

@@ -194,6 +194,22 @@ fastboot oem set-primary-boot          # 查询当前默认启动目标
 fastboot getvar primary-boot-os        # 返回 fastboot / esp / android
 ```
 
+## `fastboot oem set-ui-lang <en|zh>`（持久化切换界面语言）
+
+从命令行查询或持久化切换 `misc + 0x1000`（`POST_ABL_MISC_CFG.UiLanguage`）中的引导界面显示语言，与 Fastboot 主菜单中的 `Language: EN / 中文` / `语言: 中文 / EN` 项共享同一持久化配置（支持英文与简体中文，默认英文，锁定态与解锁态下均可用）：
+
+- 接受参数（不区分大小写）：`en`（英文）或 `zh`（简体中文）；不带参数执行返回 `OKAY ui-lang: <en|zh>`。
+- 写入成功后立即更新 `getvar ui-lang` 变量缓存，若当前正处于 Fastboot 图形菜单，将立即原地重绘菜单、设备信息与状态行并返回 `OKAY ui-lang: <en|zh> (persistent)`；Fastboot 命令行协议回包与串口/`logfs` 调试日志始终保持英文 ASCII，不受界面语言影响。
+
+用法与状态查询：
+
+```powershell
+fastboot oem set-ui-lang zh   # 切换界面为简体中文（返回 ui-lang: zh (persistent)）
+fastboot oem set-ui-lang en   # 切换界面为英文（返回 ui-lang: en (persistent)）
+fastboot oem set-ui-lang      # 查询当前界面语言（返回 ui-lang: en / zh）
+fastboot getvar ui-lang       # 返回 en / zh
+```
+
 ## `fastboot flash` / `erase` `boot` 保护、`kernel_boot`、`pabl_fb` 与 `raw_boot`
 
 用于在已安装 Post-ABL Fastboot 的 `boot_a` / `boot_b` 分区后段（偏移 `0x800000` 处）写入、擦除并持久化引导 Android / Linux `boot.img`，或仅更新前段 `[0x000000, 0x7FF000)` 的 Post-ABL Fastboot（`pabl_fb`）而完整保留尾随内核与 `0x7FF000` 元数据块。为防止用户按肌肉记忆执行 `fastboot flash boot` 或 `fastboot erase boot` 意外覆盖前段 PABL-FB，在本 Fastboot 内 `boot[_a|_b|_ab]` 的写入与擦除操作固定重定向至尾随内核区，完整物理 `boot` 写入与擦除则通过 `raw_boot[_a|_b|_ab]` 显式触发（`boot` 与全部虚拟目标均不受设备锁态限制）：

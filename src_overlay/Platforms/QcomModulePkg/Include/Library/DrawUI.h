@@ -101,7 +101,7 @@
  */
 #define MAX_ROW_FOR_HOR 25
 
-#define MAX_MSG_SIZE 256
+#define MAX_MSG_SIZE 512
 #define MAX_RSP_SIZE 64
 
 typedef enum {
@@ -158,6 +158,7 @@ typedef enum {
   BOOT_ESP,
   BOOT_ANDROID,
   TOGGLE_PRIMARY_OS,
+  TOGGLE_UI_LANGUAGE,
   REBOOT_POST_ABL_FASTBOOT,
   REBOOT_EDL,
   REBOOT_RECOVERY,

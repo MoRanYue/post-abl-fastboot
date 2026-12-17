@@ -281,6 +281,12 @@ else
     echo "      FastbootVersionInfo.h unchanged: ${PABL_FB_VERSION_STR}"
 fi
 
+echo "[0.7/6] Generating PABL i18n string tables and 24x24 1-bit CJK glyph subset..."
+python3 "${REPO_WIN}/scripts/gen_pabl_i18n.py" \
+    --input "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Resources/pabl_i18n.json" \
+    --ids-out "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Include/Library/PablI18nIds.h" \
+    --data-out "${REPO_WIN}/src_overlay/Platforms/QcomModulePkg/Library/PablI18nLib/PablI18nData.h"
+
 if [ "${NEED_CLEAN}" -eq 1 ]; then
     echo "[1/6] Clean sync: Silicon/QC/${CFG_SILICON}, ${CFG_PACKAGE}, QcomModulePkg (${CLO_ABL_TAG}), Build/${CFG_PACKAGE}, and src_overlay..."
     if [ "${CFG_SILICON_SEED_FROM}" = "git_checkout" ]; then

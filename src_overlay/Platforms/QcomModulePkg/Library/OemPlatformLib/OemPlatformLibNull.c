@@ -1,5 +1,6 @@
 #include <Library/BaseLib.h>
 #include <Library/OemPlatformLib.h>
+#include <Library/PablI18n.h>
 #include <Library/PrintLib.h>
 #include <Protocol/SimpleTextIn.h>
 
@@ -82,7 +83,7 @@ OemPlatformFormatSerialLine (
   if ((Msg == NULL) || (MsgSize == 0)) {
     return;
   }
-  AsciiSPrint (Msg, MsgSize, "Serialno - %a",
+  AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_SERIALNO_FMT),
                (SerialStr != NULL) ? SerialStr : "");
 }
 

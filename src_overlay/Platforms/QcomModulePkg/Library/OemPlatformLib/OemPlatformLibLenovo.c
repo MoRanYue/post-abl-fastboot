@@ -3,6 +3,7 @@
 #include <Library/DebugLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/OemPlatformLib.h>
+#include <Library/PablI18n.h>
 #include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -1188,7 +1189,7 @@ OemPlatformFormatBuildDisplayIdLine (
       (BuildDisplayId[0] == '\0')) {
     AsciiStrCpyS (BuildDisplayId, sizeof (BuildDisplayId), "N/A");
   }
-  AsciiSPrint (Msg, MsgSize, "Build Display ID - %a", BuildDisplayId);
+  AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_BUILD_DISPLAY_ID_FMT), BuildDisplayId);
   return TRUE;
 }
 
@@ -1204,10 +1205,10 @@ OemPlatformFormatSerialLine (
   }
 
   if (FixedPcdGetBool (PcdOemLenovoHasOemOwnInfo)) {
-    AsciiSPrint (Msg, MsgSize, "GSerialno - %a",
+    AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_GSERIALNO_FMT),
                  (SerialStr != NULL) ? SerialStr : "");
   } else {
-    AsciiSPrint (Msg, MsgSize, "Serialno - %a",
+    AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_SERIALNO_FMT),
                  (SerialStr != NULL) ? SerialStr : "");
   }
 }
@@ -1234,7 +1235,7 @@ OemPlatformFormatSecondarySerialLine (
   if (EFI_ERROR (ReadLenovoPsn (Ops, Psn, sizeof (Psn))) || (Psn[0] == '\0')) {
     AsciiStrCpyS (Psn, sizeof (Psn), "N/A");
   }
-  AsciiSPrint (Msg, MsgSize, "PSerialno - %a", Psn);
+  AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_PSERIALNO_FMT), Psn);
   return TRUE;
 }
 
@@ -1273,11 +1274,11 @@ OemPlatformFormatRegionLine (
     ZeroMem (RpmbStr, sizeof (RpmbStr));
     RpmbStatus = ReadLenovoRpmbRegion (Ops, RpmbStr, sizeof (RpmbStr), NULL);
     if (RpmbStatus == EFI_NOT_FOUND) {
-      AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unset");
+      AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), PablStr (STR_OEM_VAL_UNSET));
     } else if (RpmbStatus == EFI_COMPROMISED_DATA) {
-      AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "corrupt");
+      AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), PablStr (STR_OEM_VAL_CORRUPT));
     } else if (EFI_ERROR (RpmbStatus) || (RpmbStr[0] == '\0')) {
-      AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), "unavailable");
+      AsciiStrCpyS (RpmbStr, sizeof (RpmbStr), PablStr (STR_OEM_VAL_UNAVAIL));
     } else {
       IsRpmbPrc = (AsciiStriCmp (RpmbStr, "PRC") == 0);
       IsRpmbRow = (AsciiStriCmp (RpmbStr, "ROW") == 0);
@@ -1291,11 +1292,11 @@ OemPlatformFormatRegionLine (
       HasCountry = TRUE;
       IsCountryCnxx = (AsciiStriCmp (CountryStr, "CNXX") == 0);
     } else if (CountryStatus == EFI_NOT_FOUND) {
-      AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unset");
+      AsciiStrCpyS (CountryStr, sizeof (CountryStr), PablStr (STR_OEM_VAL_UNSET));
     } else if (CountryStatus == EFI_COMPROMISED_DATA) {
-      AsciiStrCpyS (CountryStr, sizeof (CountryStr), "corrupt");
+      AsciiStrCpyS (CountryStr, sizeof (CountryStr), PablStr (STR_OEM_VAL_CORRUPT));
     } else {
-      AsciiStrCpyS (CountryStr, sizeof (CountryStr), "unavailable");
+      AsciiStrCpyS (CountryStr, sizeof (CountryStr), PablStr (STR_OEM_VAL_UNAVAIL));
     }
   }
 
@@ -1304,14 +1305,14 @@ OemPlatformFormatRegionLine (
         (RpmbStatus == EFI_COMPROMISED_DATA) ||
         (CountryStatus == EFI_COMPROMISED_DATA)) {
       AsciiSPrint (Msg, MsgSize,
-                   "RPMB/oemowninfo Region - %a/%a (abnormal)",
+                   PablStr (STR_OEM_REGION_BOTH_ABNORMAL_FMT),
                    RpmbStr, CountryStr);
       if (OutColor != NULL) {
         *OutColor = OEM_UI_COLOR_RED;
       }
     } else if ((RpmbStatus == EFI_SUCCESS) && !IsRpmbPrc && !IsRpmbRow) {
       AsciiSPrint (Msg, MsgSize,
-                   "RPMB/oemowninfo Region - %a/%a (invalid)",
+                   PablStr (STR_OEM_REGION_BOTH_INVALID_FMT),
                    RpmbStr, CountryStr);
       if (OutColor != NULL) {
         *OutColor = OEM_UI_COLOR_RED;
@@ -1319,7 +1320,7 @@ OemPlatformFormatRegionLine (
     } else if ((IsRpmbPrc && IsCountryCnxx) ||
                (IsRpmbRow && HasCountry && !IsCountryCnxx)) {
       AsciiSPrint (Msg, MsgSize,
-                   "RPMB/oemowninfo Region - %a/%a",
+                   PablStr (STR_OEM_REGION_BOTH_FMT),
                    RpmbStr, CountryStr);
       if (OutColor != NULL) {
         *OutColor = OEM_UI_COLOR_WHITE;
@@ -1328,14 +1329,14 @@ OemPlatformFormatRegionLine (
                (IsRpmbRow && IsCountryCnxx) ||
                (IsRpmbRow && !HasCountry)) {
       AsciiSPrint (Msg, MsgSize,
-                   "RPMB/oemowninfo Region - %a/%a (mismatch)",
+                   PablStr (STR_OEM_REGION_BOTH_MISMATCH_FMT),
                    RpmbStr, CountryStr);
       if (OutColor != NULL) {
         *OutColor = OEM_UI_COLOR_RED;
       }
     } else {
       AsciiSPrint (Msg, MsgSize,
-                   "RPMB/oemowninfo Region - %a/%a",
+                   PablStr (STR_OEM_REGION_BOTH_FMT),
                    RpmbStr, CountryStr);
       if (OutColor != NULL) {
         *OutColor = OEM_UI_COLOR_YELLOW;
@@ -1343,28 +1344,28 @@ OemPlatformFormatRegionLine (
     }
   } else if (HasRpmb) {
     if ((RpmbStatus == EFI_NOT_FOUND) || (RpmbStatus == EFI_COMPROMISED_DATA)) {
-      AsciiSPrint (Msg, MsgSize, "RPMB Region - %a (abnormal)", RpmbStr);
+      AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_REGION_RPMB_ABNORMAL_FMT), RpmbStr);
       if (OutColor != NULL) {
         *OutColor = OEM_UI_COLOR_RED;
       }
     } else if ((RpmbStatus == EFI_SUCCESS) && !IsRpmbPrc && !IsRpmbRow) {
-      AsciiSPrint (Msg, MsgSize, "RPMB Region - %a (invalid)", RpmbStr);
+      AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_REGION_RPMB_INVALID_FMT), RpmbStr);
       if (OutColor != NULL) {
         *OutColor = OEM_UI_COLOR_RED;
       }
     } else if (RpmbStatus == EFI_SUCCESS) {
-      AsciiSPrint (Msg, MsgSize, "RPMB Region - %a", RpmbStr);
+      AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_REGION_RPMB_FMT), RpmbStr);
       if (OutColor != NULL) {
         *OutColor = OEM_UI_COLOR_WHITE;
       }
     } else {
-      AsciiSPrint (Msg, MsgSize, "RPMB Region - %a", RpmbStr);
+      AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_REGION_RPMB_FMT), RpmbStr);
       if (OutColor != NULL) {
         *OutColor = OEM_UI_COLOR_YELLOW;
       }
     }
   } else {
-    AsciiSPrint (Msg, MsgSize, "oemowninfo Region - %a", CountryStr);
+    AsciiSPrint (Msg, MsgSize, PablStr (STR_OEM_REGION_OWNINFO_FMT), CountryStr);
     if (OutColor != NULL) {
       if (CountryStatus == EFI_COMPROMISED_DATA) {
         *OutColor = OEM_UI_COLOR_RED;

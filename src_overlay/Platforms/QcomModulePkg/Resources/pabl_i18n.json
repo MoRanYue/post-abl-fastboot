@@ -1,0 +1,525 @@
+{
+  "STR_MENU_START": {
+    "en": "START",
+    "zh": "启动系统",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_SUBMENU": {
+    "en": "Reboot >",
+    "zh": "重启选项 >",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_SUBMENU": {
+    "en": "RPMB Operations >",
+    "zh": "RPMB 操作 >",
+    "max_cols": 22
+  },
+  "STR_MENU_TOGGLE_PRIMARY_OS": {
+    "en": "Toggle Primary Boot OS",
+    "zh": "切换默认启动系统",
+    "max_cols": 22
+  },
+  "STR_MENU_TOGGLE_LANG": {
+    "en": "Language: EN / 中文",
+    "zh": "语言: 中文 / EN",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_PABL_FB": {
+    "en": "Reboot > PABL-FB",
+    "zh": "重启 > PABL-FB",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_BOOTLOADER": {
+    "en": "Reboot > Bootloader",
+    "zh": "重启 > Bootloader",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_RECOVERY": {
+    "en": "Reboot > Recovery",
+    "zh": "重启 > 恢复模式",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_FASTBOOTD": {
+    "en": "Reboot > FastbootD",
+    "zh": "重启 > FastbootD",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_ANDROID": {
+    "en": "Reboot > Android",
+    "zh": "重启 > Android",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_ESP": {
+    "en": "Reboot > ESP",
+    "zh": "重启 > UEFI ESP",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_EDL": {
+    "en": "Reboot > EDL",
+    "zh": "重启 > 9008 (EDL)",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_POWEROFF": {
+    "en": "Reboot > Power Off",
+    "zh": "重启 > 关机",
+    "max_cols": 22
+  },
+  "STR_MENU_REBOOT_BACK": {
+    "en": "Reboot > Back",
+    "zh": "重启 > 返回",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_RESET_ROLLBACK": {
+    "en": "RPMB > Reset Rollback",
+    "zh": "RPMB > 清除防回滚",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_TOGGLE_REGION": {
+    "en": "RPMB > Toggle Region",
+    "zh": "RPMB > 切换区域锁",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_OEM_UNLOCK_OFF": {
+    "en": "RPMB > OEM Unlock: Off",
+    "zh": "RPMB > OEM解锁: 关",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_OEM_UNLOCK_ON": {
+    "en": "RPMB > OEM Unlock: On",
+    "zh": "RPMB > OEM解锁: 开",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_UNLOCK_BL": {
+    "en": "RPMB > Unlock BL",
+    "zh": "RPMB > 解锁 BL",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_LOCK_BL": {
+    "en": "RPMB > Lock BL",
+    "zh": "RPMB > 回锁 BL",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_UNLOCK_CRIT": {
+    "en": "RPMB > Unlock Critical",
+    "zh": "RPMB > 解锁关键分区",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_LOCK_CRIT": {
+    "en": "RPMB > Lock Critical",
+    "zh": "RPMB > 回锁关键分区",
+    "max_cols": 22
+  },
+  "STR_MENU_RPMB_BACK": {
+    "en": "RPMB > Back",
+    "zh": "RPMB > 返回",
+    "max_cols": 22
+  },
+  "STR_FB_BANNER_FMT": {
+    "en": "Post-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)",
+    "zh": "Post-ABL Fastboot (PABL-FB) 适配 %a | 作者 WASDDestroy (Gemini 4 Series & DeepSeek v4.1 Flash 协助)"
+  },
+  "STR_FB_KEY_HINT": {
+    "en": "\nVolume up/down to browse menu, Power to select\n\n",
+    "zh": "\n音量加/减键浏览菜单，电源键确认选择\n\n"
+  },
+  "STR_INFO_TITLE": {
+    "en": "Device Info",
+    "zh": "设备信息"
+  },
+  "STR_INFO_PRODUCT_FMT": {
+    "en": "Product Name - %a",
+    "zh": "产品代号 - %a"
+  },
+  "STR_INFO_VARIANT_FMT": {
+    "en": "Variant - %a %a",
+    "zh": "硬件规格 - %a %a"
+  },
+  "STR_INFO_VERSION_FMT": {
+    "en": "PABL-FB Version - %a",
+    "zh": "PABL-FB 版本 - %a"
+  },
+  "STR_INFO_VERSION_UPD_FMT": {
+    "en": "PABL-FB Version - %a [Update: %a (#%u)]",
+    "zh": "PABL-FB 版本 - %a [有更新: %a (#%u)]"
+  },
+  "STR_INFO_SECURE_BOOT_FMT": {
+    "en": "Secure Boot - %a",
+    "zh": "安全启动 - %a"
+  },
+  "STR_INFO_YES": {
+    "en": "yes",
+    "zh": "是"
+  },
+  "STR_INFO_NO": {
+    "en": "no",
+    "zh": "否"
+  },
+  "STR_INFO_DEVICE_STATE_FMT": {
+    "en": "Device State - %a",
+    "zh": "设备状态 - %a"
+  },
+  "STR_INFO_UNLOCKED": {
+    "en": "unlocked",
+    "zh": "已解锁"
+  },
+  "STR_INFO_LOCKED": {
+    "en": "locked",
+    "zh": "已锁定"
+  },
+  "STR_INFO_CURRENT_SLOT_FMT": {
+    "en": "Current Slot - %a",
+    "zh": "当前槽位 - %a"
+  },
+  "STR_INFO_NON_AB": {
+    "en": "non-AB",
+    "zh": "非 A/B"
+  },
+  "STR_INFO_PRIMARY_OS_FMT": {
+    "en": "Primary Boot OS - %a",
+    "zh": "默认启动系统 - %a"
+  },
+  "STR_TARGET_ESP": {
+    "en": "UEFI ESP",
+    "zh": "UEFI ESP"
+  },
+  "STR_TARGET_ANDROID": {
+    "en": "Android (Trailing Boot)",
+    "zh": "Android (尾随启动)"
+  },
+  "STR_TARGET_PABL": {
+    "en": "Post-ABL Fastboot",
+    "zh": "Post-ABL Fastboot"
+  },
+  "STR_TB_PRESENT_ERR_FMT": {
+    "en": "Trailing Boot - present (%a), OEM Key: error",
+    "zh": "尾随启动 - 已写入 (%a), OEM 密钥: 错误"
+  },
+  "STR_TB_PRESENT_FALLBACK_FMT": {
+    "en": "Trailing Boot - present (%a), OEM Key: fallback (%a)",
+    "zh": "尾随启动 - 已写入 (%a), OEM 密钥: 回退 (%a)"
+  },
+  "STR_TB_PRESENT_MATCH_FMT": {
+    "en": "Trailing Boot - present (%a), OEM Key: match (%a)",
+    "zh": "尾随启动 - 已写入 (%a), OEM 密钥: 匹配 (%a)"
+  },
+  "STR_TB_PRESENT_MISMATCH_FMT": {
+    "en": "Trailing Boot - present (%a), OEM Key: mismatch (%a)",
+    "zh": "尾随启动 - 已写入 (%a), OEM 密钥: 不匹配 (%a)"
+  },
+  "STR_TB_PRESENT_NOAVB_FMT": {
+    "en": "Trailing Boot - present (%a), OEM Key: no-avb (%a)",
+    "zh": "尾随启动 - 已写入 (%a), OEM 密钥: 无 AVB (%a)"
+  },
+  "STR_TB_ABSENT_ERR": {
+    "en": "Trailing Boot - absent, OEM Key: error",
+    "zh": "尾随启动 - 未写入, OEM 密钥: 错误"
+  },
+  "STR_TB_ABSENT_FALLBACK_FMT": {
+    "en": "Trailing Boot - absent, OEM Key: fallback (%a)",
+    "zh": "尾随启动 - 未写入, OEM 密钥: 回退 (%a)"
+  },
+  "STR_TB_ABSENT_READY_FMT": {
+    "en": "Trailing Boot - absent, OEM Key: ready (%a)",
+    "zh": "尾随启动 - 未写入, OEM 密钥: 就绪 (%a)"
+  },
+  "STR_TB_CORRUPT_ERR": {
+    "en": "Trailing Boot - corrupt, OEM Key: error",
+    "zh": "尾随启动 - 损坏, OEM 密钥: 错误"
+  },
+  "STR_TB_CORRUPT_FALLBACK_FMT": {
+    "en": "Trailing Boot - corrupt, OEM Key: fallback (%a)",
+    "zh": "尾随启动 - 损坏, OEM 密钥: 回退 (%a)"
+  },
+  "STR_TB_CORRUPT_READY_FMT": {
+    "en": "Trailing Boot - corrupt, OEM Key: ready (%a)",
+    "zh": "尾随启动 - 损坏, OEM 密钥: 就绪 (%a)"
+  },
+  "STR_TB_UNAVAIL_ERR": {
+    "en": "Trailing Boot - unavailable, OEM Key: error",
+    "zh": "尾随启动 - 不可用, OEM 密钥: 错误"
+  },
+  "STR_TB_UNAVAIL_FALLBACK_FMT": {
+    "en": "Trailing Boot - unavailable, OEM Key: fallback (%a)",
+    "zh": "尾随启动 - 不可用, OEM 密钥: 回退 (%a)"
+  },
+  "STR_TB_UNAVAIL_READY_FMT": {
+    "en": "Trailing Boot - unavailable, OEM Key: ready (%a)",
+    "zh": "尾随启动 - 不可用, OEM 密钥: 就绪 (%a)"
+  },
+  "STR_SUPER_UNAVAIL": {
+    "en": "Super Partition - unavailable",
+    "zh": "Super 分区 - 不可用"
+  },
+  "STR_SUPER_HEALTHY_VAB_FMT": {
+    "en": "Super Partition - healthy (%a, %u parts, vab=%a)",
+    "zh": "Super 分区 - 正常 (%a, %u 个子分区, vab=%a)"
+  },
+  "STR_SUPER_HEALTHY_FMT": {
+    "en": "Super Partition - healthy (%a, %u parts)",
+    "zh": "Super 分区 - 正常 (%a, %u 个子分区)"
+  },
+  "STR_SUPER_UNHEALTHY_FMT": {
+    "en": "Super Partition - UNHEALTHY (%a)",
+    "zh": "Super 分区 - 异常 (%a)"
+  },
+  "STR_BATT_UNAVAIL": {
+    "en": "Battery Voltage - unavailable",
+    "zh": "电池电压 - 不可用"
+  },
+  "STR_BATT_FLASH_FMT": {
+    "en": "Battery Voltage - %u mV (Critical: %u mV, %a)",
+    "zh": "电池电压 - %u mV (最低阈值: %u mV, %a)"
+  },
+  "STR_BATT_OK": {
+    "en": "OK",
+    "zh": "正常"
+  },
+  "STR_BATT_LOW_WARN": {
+    "en": "LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately",
+    "zh": "电量过低，请改用 EDL 或立即退出 Fastboot/PABL-FB 模式"
+  },
+  "STR_BATT_MV_FMT": {
+    "en": "Battery Voltage - %u mV",
+    "zh": "电池电压 - %u mV"
+  },
+  "STR_LATE_NIGHT_TIP_FMT": {
+    "en": "Late-night Tip (%02u:%02u) - Avoid flashing between 00:00 and 06:00!",
+    "zh": "深夜提示 (%02u:%02u) - 00:00 至 06:00 期间请谨慎刷机！"
+  },
+  "STR_OEM_BUILD_DISPLAY_ID_FMT": {
+    "en": "Build Display ID - %a",
+    "zh": "系统版本号 - %a"
+  },
+  "STR_OEM_GSERIALNO_FMT": {
+    "en": "GSerialno - %a",
+    "zh": "设备序列号 (GSN) - %a"
+  },
+  "STR_OEM_SERIALNO_FMT": {
+    "en": "Serialno - %a",
+    "zh": "设备序列号 - %a"
+  },
+  "STR_OEM_PSERIALNO_FMT": {
+    "en": "PSerialno - %a",
+    "zh": "主板序列号 (PSN) - %a"
+  },
+  "STR_OEM_REGION_BOTH_FMT": {
+    "en": "RPMB/oemowninfo Region - %a/%a",
+    "zh": "RPMB/oemowninfo 区域 - %a/%a"
+  },
+  "STR_OEM_REGION_BOTH_ABNORMAL_FMT": {
+    "en": "RPMB/oemowninfo Region - %a/%a (abnormal)",
+    "zh": "RPMB/oemowninfo 区域 - %a/%a (异常)"
+  },
+  "STR_OEM_REGION_BOTH_INVALID_FMT": {
+    "en": "RPMB/oemowninfo Region - %a/%a (invalid)",
+    "zh": "RPMB/oemowninfo 区域 - %a/%a (无效)"
+  },
+  "STR_OEM_REGION_BOTH_MISMATCH_FMT": {
+    "en": "RPMB/oemowninfo Region - %a/%a (mismatch)",
+    "zh": "RPMB/oemowninfo 区域 - %a/%a (不匹配)"
+  },
+  "STR_OEM_REGION_RPMB_FMT": {
+    "en": "RPMB Region - %a",
+    "zh": "RPMB 区域 - %a"
+  },
+  "STR_OEM_REGION_RPMB_ABNORMAL_FMT": {
+    "en": "RPMB Region - %a (abnormal)",
+    "zh": "RPMB 区域 - %a (异常)"
+  },
+  "STR_OEM_REGION_RPMB_INVALID_FMT": {
+    "en": "RPMB Region - %a (invalid)",
+    "zh": "RPMB 区域 - %a (无效)"
+  },
+  "STR_OEM_REGION_OWNINFO_FMT": {
+    "en": "oemowninfo Region - %a",
+    "zh": "oemowninfo 区域 - %a"
+  },
+  "STR_OEM_VAL_UNSET": {
+    "en": "unset",
+    "zh": "未设置"
+  },
+  "STR_OEM_VAL_CORRUPT": {
+    "en": "corrupt",
+    "zh": "损坏"
+  },
+  "STR_OEM_VAL_UNAVAIL": {
+    "en": "unavailable",
+    "zh": "不可用"
+  },
+  "STR_BOOT_UPD_BANNER_FMT": {
+    "en": "PABL-FB update available: %a (#%u)",
+    "zh": "发现 PABL-FB 新版本: %a (#%u)"
+  },
+  "STR_BOOT_UPD_BANNER_DBG_FMT": {
+    "en": "PABL-FB update available: %a (#%u) [Y=%u%%]",
+    "zh": "发现 PABL-FB 新版本: %a (#%u) [Y=%u%%]"
+  },
+  "STR_UNLOCK_P1": {
+    "en": "\n\nBy unlocking the bootloader, you will be able to install custom operating system on this phone. A custom OS is not subject to the same level of testing as the original OS, and can cause your phone and installed applications to stop working properly.\n",
+    "zh": "\n\n解锁 Bootloader 后，您将可以在此设备上安装第三方操作系统。第三方系统未经过与原厂系统同等标准的测试，可能导致设备及已安装应用无法正常工作。\n"
+  },
+  "STR_UNLOCK_P2": {
+    "en": "\nSoftware integrity cannot be guaranteed with a custom OS, so any data stored on the phone while the bootloader is unlocked may be at risk. ",
+    "zh": "\n第三方系统无法保证软件完整性，Bootloader 解锁期间设备上存储的任何数据都可能面临安全风险。"
+  },
+  "STR_UNLOCK_P3": {
+    "en": "To prevent unauthorized access to your personal data, unlocking the bootloader will also delete all personal data on your phone.\n",
+    "zh": "为防止他人未经授权访问您的个人数据，解锁 Bootloader 将会清除设备上的所有个人数据。\n"
+  },
+  "STR_UNLOCK_P4": {
+    "en": "\nPress the Volume keys to select whether to unlock the bootloader, then the Power Button to continue.\n\n",
+    "zh": "\n请按音量键选择是否解锁 Bootloader，然后按电源键确认继续。\n\n"
+  },
+  "STR_UNLOCK_OPT_NO": {
+    "en": "DO NOT UNLOCK THE BOOTLOADER",
+    "zh": "不解锁 Bootloader"
+  },
+  "STR_UNLOCK_OPT_YES": {
+    "en": "UNLOCK THE BOOTLOADER",
+    "zh": "确认解锁 Bootloader"
+  },
+  "STR_LOCK_P1": {
+    "en": "\n\nIf you lock the bootloader, you will not be able to install custom operating system on this phone.\n",
+    "zh": "\n\n回锁 Bootloader 后，您将无法继续在此设备上安装或启动第三方操作系统。\n"
+  },
+  "STR_LOCK_P2": {
+    "en": "\nTo prevent unauthorized access to your personal data, locking the bootloader will also delete all personal data on your phone.\n",
+    "zh": "\n为防止他人未经授权访问您的个人数据，回锁 Bootloader 将会清除设备上的所有个人数据。\n"
+  },
+  "STR_LOCK_P3": {
+    "en": "\nPress the Volume keys to select whether to lock the bootloader, then the power button to continue.\n\n",
+    "zh": "\n请按音量键选择是否回锁 Bootloader，然后按电源键确认继续。\n\n"
+  },
+  "STR_LOCK_OPT_NO": {
+    "en": "DO NOT LOCK THE BOOTLOADER",
+    "zh": "不回锁 Bootloader"
+  },
+  "STR_LOCK_OPT_YES": {
+    "en": "LOCK THE BOOTLOADER",
+    "zh": "确认回锁 Bootloader"
+  },
+  "STR_UNLOCK_WEAR_P1": {
+    "en": "\nBy unlocking the bootloader, you will be able to install custom operating system on this phone. ",
+    "zh": "\n解锁 Bootloader 后，您将可以在此设备上安装第三方操作系统。"
+  },
+  "STR_UNLOCK_WEAR_P2": {
+    "en": "To prevent unauthorized access to your personal data, unlocking the bootloader will also delete all personal data on your phone.",
+    "zh": "为防止他人未经授权访问您的个人数据，解锁 Bootloader 将会清除设备上的所有个人数据。"
+  },
+  "STR_UNLOCK_WEAR_P3": {
+    "en": "\nPress the Volume keys to select whether to unlock the bootloader, then the Power Button to continue.",
+    "zh": "\n请按音量键选择是否解锁 Bootloader，然后按电源键确认继续。"
+  },
+  "STR_LOCK_WEAR_P1": {
+    "en": "If you lock the bootloader, you will not be able to install custom operating system on this phone.\n",
+    "zh": "回锁 Bootloader 后，您将无法继续在此设备上安装第三方操作系统。\n"
+  },
+  "STR_LOCK_WEAR_P2": {
+    "en": "To prevent unauthorized access to your personal data,locking the bootloader will also delete all personal data on your phone.",
+    "zh": "为防止他人未经授权访问您的个人数据，回锁 Bootloader 将会清除设备上的所有个人数据。"
+  },
+  "STR_LOCK_WEAR_P3": {
+    "en": "\nPress the Volume keys to select whether to lock the bootloader, then the power button to continue.",
+    "zh": "\n请按音量键选择是否回锁 Bootloader，然后按电源键确认继续。"
+  },
+  "STR_RPMB_RESET_P1": {
+    "en": "\n\nResetting AVB rollback indices will zero all 32 rollback index slots (0..31) stored in RPMB DeviceInfo.\n",
+    "zh": "\n\n清除 AVB 防回滚索引会将 RPMB DeviceInfo 中存储的全部 32 个防回滚槽位 (0..31) 归零。\n"
+  },
+  "STR_RPMB_RESET_P2": {
+    "en": "\nThis weakens anti-rollback protection until new rollback indices are written. The device will return to the Fastboot menu without rebooting.\n",
+    "zh": "\n在写入新的防回滚索引前，设备的防回滚保护将会减弱。确认后设备将直接返回 Fastboot 菜单，不会自动重启。\n"
+  },
+  "STR_RPMB_RESET_P3": {
+    "en": "\nPress the Volume keys to select whether to reset rollback indices, then the Power Button to continue.\n\n",
+    "zh": "\n请按音量键选择是否清除防回滚索引，然后按电源键确认继续。\n\n"
+  },
+  "STR_RPMB_RESET_NO": {
+    "en": "DO NOT RESET ROLLBACK INDEX",
+    "zh": "不清除防回滚索引"
+  },
+  "STR_RPMB_RESET_YES": {
+    "en": "RESET ROLLBACK INDEX",
+    "zh": "确认清除防回滚索引"
+  },
+  "STR_RPMB_REGION_P1_FMT": {
+    "en": "\n\nToggling the RPMB region lock will change the device region in RPMB DeviceInfo from %a to %a.\n",
+    "zh": "\n\n切换 RPMB 区域锁会将 RPMB DeviceInfo 中的设备区域从 %a 更改为 %a。\n"
+  },
+  "STR_RPMB_REGION_P2": {
+    "en": "\nChanging the RPMB region takes effect immediately and affects regional firmware checks. The device will return to the Fastboot menu without rebooting.\n",
+    "zh": "\n更改 RPMB 区域会立即生效，并影响分区域固件校验。确认后设备将直接返回 Fastboot 菜单，不会自动重启。\n"
+  },
+  "STR_RPMB_REGION_P3": {
+    "en": "\nPress the Volume keys to select whether to toggle the RPMB region, then the Power Button to continue.\n\n",
+    "zh": "\n请按音量键选择是否切换 RPMB 区域，然后按电源键确认继续。\n\n"
+  },
+  "STR_RPMB_REGION_NO": {
+    "en": "DO NOT TOGGLE RPMB REGION",
+    "zh": "不切换 RPMB 区域"
+  },
+  "STR_RPMB_REGION_YES_FMT": {
+    "en": "TOGGLE REGION TO %a",
+    "zh": "确认切换区域至 %a"
+  },
+  "STR_VB_YELLOW_MSG": {
+    "en": "\n\nYour device has loaded a different operating system\n\nVisit this link on another device:\n",
+    "zh": "\n\n您的设备已加载不同的操作系统\n\n请在其他设备上访问此链接：\n"
+  },
+  "STR_VB_ORANGE_MSG": {
+    "en": "\n\nThe boot loader is unlocked and software integrity cannot be guaranteed. Any data stored on the device may be available to attackers. Do not store any sensitive data on the device.\n\nVisit this link on another device:\n",
+    "zh": "\n\nBootloader 已解锁，无法保证软件完整性。设备上存储的任何数据都可能被攻击者获取，请勿在设备上存储敏感数据。\n\n请在其他设备上访问此链接：\n"
+  },
+  "STR_VB_RED_MSG": {
+    "en": "\n\nYour device is corrupt. It can't be trusted and will not boot\n\nVisit this link on another device:\n",
+    "zh": "\n\n您的设备已损坏，无法被信任且将不会启动。\n\n请在其他设备上访问此链接：\n"
+  },
+  "STR_VB_EIO_MSG": {
+    "en": "\n\nYour device is corrupt. It can't be trusted and may not work properly\n\nVisit this link on another device:\n",
+    "zh": "\n\n您的设备已损坏，无法被信任且可能无法正常工作。\n\n请在其他设备上访问此链接：\n"
+  },
+  "STR_VB_PAUSE_BOOT": {
+    "en": "PRESS POWER KEY TO PAUSE BOOT\n\n\n\n",
+    "zh": "按电源键暂停启动\n\n\n\n"
+  },
+  "STR_VB_CONTINUE_BOOT": {
+    "en": "PRESS POWER KEY TO CONTINUE\n\n\n\n",
+    "zh": "按电源键继续\n\n\n\n"
+  },
+  "STR_VB_CONTINUE_BOOT_SHORT": {
+    "en": "PRESS POWER KEY TO CONTINUE",
+    "zh": "按电源键继续"
+  },
+  "STR_VB_ID_UNSUPPORTED_FMT": {
+    "en": "ID: %a\n",
+    "zh": "ID: %a\n"
+  },
+  "STR_VB_OPT_TITLE": {
+    "en": "Options menu:\n",
+    "zh": "选项菜单：\n"
+  },
+  "STR_VB_OPT_HINT": {
+    "en": "\nPress volume key to select, and press power key to select\n\n",
+    "zh": "\n请按音量键选择，按电源键确认\n\n"
+  },
+  "STR_VB_OPT_POWEROFF": {
+    "en": "Power off",
+    "zh": "关机"
+  },
+  "STR_VB_OPT_RESTART": {
+    "en": "Restart",
+    "zh": "重启"
+  },
+  "STR_VB_OPT_RECOVERY": {
+    "en": "Recovery",
+    "zh": "恢复模式"
+  },
+  "STR_VB_OPT_FASTBOOT": {
+    "en": "Fastboot",
+    "zh": "Fastboot"
+  },
+  "STR_VB_OPT_BACK": {
+    "en": "Back to previous page",
+    "zh": "返回上一页"
+  }
+}

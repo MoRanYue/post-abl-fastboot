@@ -642,6 +642,7 @@
 			AvbLib|QcomModulePkg/Library/avb/AvbLib.inf
 			UbsanLib|QcomModulePkg/Library/UbsanLib/UbsanLib.inf
 			OemPlatformLib|$(OEM_PLATFORM_LIB_INF)
+			PablI18nLib|QcomModulePkg/Library/PablI18nLib/PablI18nLib.inf
 	}
 
 ###################################################################################################

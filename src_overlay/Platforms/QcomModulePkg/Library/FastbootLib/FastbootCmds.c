@@ -91,6 +91,7 @@ found at
 #include <Library/DevicePathLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MenuKeysDetection.h>
+#include <Library/PablI18n.h>
 #include <Library/PartitionTableUpdate.h>
 #include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
@@ -182,6 +183,7 @@ STATIC CHAR8 MaxFetchSizeStr[MAX_RSP_SIZE];
 STATIC CHAR8 AllowRpmbOpsStr[MAX_RSP_SIZE] = "no";
 STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
 STATIC CHAR8 RecordEarlyKlogStr[8] = "no";
+STATIC CHAR8 UiLangVarStr[8] = "en";
 STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
 STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
 STATIC CHAR8 OemRotStatusStr[32] = "unknown";
@@ -3089,13 +3091,22 @@ RefreshTrailingBootVars (VOID)
 }
 
 STATIC VOID
+RefreshUiLangVar (VOID)
+{
+  AsciiStrCpyS (UiLangVarStr, sizeof (UiLangVarStr),
+                PablI18nGetLangCode (GetUiLanguage ()));
+}
+
+STATIC VOID
 RefreshPostAblMiscVars (VOID)
 {
   AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
                 IsScreenLogDisplayEnabled () ? "yes" : "no");
   AsciiStrCpyS (RecordEarlyKlogStr, sizeof (RecordEarlyKlogStr),
                 IsRecordEarlyKlogEnabled () ? "yes" : "no");
+  RefreshUiLangVar ();
   RefreshTrailingBootVars ();
+  RefreshFastbootMenuLanguage ();
 }
 
 STATIC BOOLEAN
@@ -5132,6 +5143,57 @@ CmdOemSetPrimaryBoot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   FastbootOkay (RspBuf);
 }
 
+STATIC VOID
+CmdOemSetUiLang (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8       ArgBuf[32];
+  CHAR8       RspBuf[MAX_RSP_SIZE];
+  CONST CHAR8 *Ptr;
+  UINT8       NewLang;
+  EFI_STATUS  Status;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    AsciiSPrint (RspBuf, sizeof (RspBuf), "ui-lang: %a",
+                 PablI18nGetLangCode (GetUiLanguage ()));
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if (*Ptr == '\0') {
+    AsciiSPrint (RspBuf, sizeof (RspBuf), "ui-lang: %a",
+                 PablI18nGetLangCode (GetUiLanguage ()));
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  if (AsciiStriCmp (Ptr, "en") == 0) {
+    NewLang = PABL_UI_LANG_EN;
+  } else if (AsciiStriCmp (Ptr, "zh") == 0) {
+    NewLang = PABL_UI_LANG_ZH;
+  } else {
+    FastbootFail ("Usage: fastboot oem set-ui-lang <en|zh>");
+    return;
+  }
+
+  Status = SetUiLanguage (NewLang);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to persist ui-lang to misc");
+    return;
+  }
+
+  RefreshUiLangVar ();
+  RefreshFastbootMenuLanguage ();
+  AsciiSPrint (RspBuf, sizeof (RspBuf), "ui-lang: %a (persistent)",
+               PablI18nGetLangCode (NewLang));
+  FastbootOkay (RspBuf);
+}
+
 #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
      defined(ENABLE_UPDATE_PARTITIONS_CMDS))
 STATIC UINT8
@@ -6225,6 +6287,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem toggle-log-display", CmdOemToggleLogDisplay},
       {"oem record-early-klog", CmdOemRecordEarlyKlog},
       {"oem set-primary-boot", CmdOemSetPrimaryBoot},
+      {"oem set-ui-lang", CmdOemSetUiLang},
       {"oem allow-rpmb-operations", CmdOemAllowRpmbOperations},
       {"oem rpmb-info", CmdOemRpmbInfo},
       {"oem clearindex", CmdOemClearIndex},
@@ -6263,6 +6326,8 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   AsciiStrCpyS (RecordEarlyKlogStr, sizeof (RecordEarlyKlogStr),
                 IsRecordEarlyKlogEnabled () ? "yes" : "no");
   FastbootPublishVar ("record-early-klog", RecordEarlyKlogStr);
+  RefreshUiLangVar ();
+  FastbootPublishVar ("ui-lang", UiLangVarStr);
   RefreshTrailingBootVars ();
   FastbootPublishVar ("trailing-boot", TrailingBootVarStr);
   FastbootPublishVar ("primary-boot-os", PrimaryBootOsVarStr);

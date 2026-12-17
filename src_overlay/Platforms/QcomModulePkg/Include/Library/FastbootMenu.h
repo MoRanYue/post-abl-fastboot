@@ -100,6 +100,7 @@ VOID RefreshFastbootDeviceInfo (VOID);
 VOID RefreshFastbootTrailingBootInfo (VOID);
 VOID RefreshFastbootRegionInfo (VOID);
 VOID RefreshFastbootSuperInfo (VOID);
+VOID RefreshFastbootMenuLanguage (VOID);
 EFI_STATUS
 UpdateFastbootOptionItem (UINT32 OptionItem, UINT32 *pLocation);
 EFI_STATUS
@@ -123,7 +124,10 @@ VOID ReloadPostAblMiscCfg (VOID);
 UINT8 GetPrimaryBootTarget (VOID);
 EFI_STATUS SetPrimaryBootTarget (IN UINT8 Target);
 CONST CHAR8 *GetPrimaryBootTargetName (IN UINT8 Target);
+CONST CHAR8 *GetPrimaryBootTargetDisplayName (IN UINT8 Target);
 BOOLEAN IsPrimaryBootEspEnabled (VOID);
+UINT8 GetUiLanguage (VOID);
+EFI_STATUS SetUiLanguage (IN UINT8 Lang);
 BOOLEAN IsScreenLogDisplayEnabled (VOID);
 EFI_STATUS SetScreenLogDisplayEnabled (IN BOOLEAN Enabled);
 BOOLEAN IsRecordEarlyKlogEnabled (VOID);

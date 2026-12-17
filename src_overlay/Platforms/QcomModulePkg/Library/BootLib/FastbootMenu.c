@@ -86,6 +86,7 @@
 #include <Library/UpdateDeviceTree.h>
 #include <Library/BootLinux.h>
 #include <Library/OemPlatformLib.h>
+#include <Library/PablI18n.h>
 #include <Protocol/EFIChargerEx.h>
 #include <Protocol/EFIPmicRtc.h>
 #include <Protocol/EFIVerifiedBoot.h>
@@ -130,254 +131,53 @@ STATIC CHAR8 mLastLateNightRawMsg[MAX_MSG_SIZE];
 STATIC BOOLEAN mLastLateNightShown;
 STATIC BOOLEAN mLateNightRefreshInitialized;
 
-#define FB_MENU_LABEL_START             "START"
-#define FB_MENU_LABEL_REBOOT_SUBMENU    "Reboot >"
-#define FB_MENU_LABEL_RPMB_SUBMENU      "RPMB Operations >"
-#define FB_MENU_LABEL_TOGGLE_PRIMARY_OS "Toggle Primary Boot OS"
+typedef struct {
+  PABL_STR_ID LabelId;
+  UINT32      FgColor;
+  UINT32      Action;
+} FASTBOOT_MENU_ITEM_SPEC;
 
-#define FB_MENU_LABEL_REBOOT_PABL_FB    "Reboot > PABL-FB"
-#define FB_MENU_LABEL_REBOOT_BOOTLOADER "Reboot > Bootloader"
-#define FB_MENU_LABEL_REBOOT_RECOVERY   "Reboot > Recovery"
-#define FB_MENU_LABEL_REBOOT_FASTBOOTD  "Reboot > FastbootD"
-#define FB_MENU_LABEL_REBOOT_ANDROID    "Reboot > Android"
-#define FB_MENU_LABEL_REBOOT_ESP        "Reboot > ESP"
-#define FB_MENU_LABEL_REBOOT_EDL        "Reboot > EDL"
-#define FB_MENU_LABEL_REBOOT_POWEROFF   "Reboot > Power Off"
-#define FB_MENU_LABEL_REBOOT_BACK       "Reboot > Back"
-
-#define FB_MENU_LABEL_RPMB_RESET_ROLLBACK "RPMB > Reset Rollback"
-#define FB_MENU_LABEL_RPMB_TOGGLE_REGION  "RPMB > Toggle Region"
-#define FB_MENU_LABEL_RPMB_OEM_UNLOCK_OFF "RPMB > OEM Unlock: Off"
-#define FB_MENU_LABEL_RPMB_OEM_UNLOCK_ON  "RPMB > OEM Unlock: On"
-#define FB_MENU_LABEL_RPMB_UNLOCK_BL      "RPMB > Unlock BL"
-#define FB_MENU_LABEL_RPMB_LOCK_BL        "RPMB > Lock BL"
-#define FB_MENU_LABEL_RPMB_UNLOCK_CRIT    "RPMB > Unlock Critical"
-#define FB_MENU_LABEL_RPMB_LOCK_CRIT      "RPMB > Lock Critical"
-#define FB_MENU_LABEL_RPMB_BACK           "RPMB > Back"
-
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_START) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Main menu START exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_SUBMENU) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Main menu Reboot > exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_SUBMENU) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Main menu RPMB Operations > exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_TOGGLE_PRIMARY_OS) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Main menu Toggle Primary Boot OS exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_PABL_FB) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Reboot submenu PABL-FB exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_BOOTLOADER) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Reboot submenu Bootloader exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_RECOVERY) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Reboot submenu Recovery exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_FASTBOOTD) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Reboot submenu FastbootD exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_ANDROID) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Reboot submenu Android exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_ESP) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Reboot submenu ESP exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_EDL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Reboot submenu EDL exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_POWEROFF) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Reboot submenu Power Off exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_REBOOT_BACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "Reboot submenu Back exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_RESET_ROLLBACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "RPMB submenu Reset Rollback exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_TOGGLE_REGION) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "RPMB submenu Toggle Region exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_OEM_UNLOCK_OFF) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "RPMB submenu OEM Unlock Off exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_OEM_UNLOCK_ON) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "RPMB submenu OEM Unlock On exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_BL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "RPMB submenu Unlock BL exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_LOCK_BL) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "RPMB submenu Lock BL exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_UNLOCK_CRIT) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "RPMB submenu Unlock Critical exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_LOCK_CRIT) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "RPMB submenu Lock Critical exceeds single line width");
-STATIC_ASSERT ((sizeof (FB_MENU_LABEL_RPMB_BACK) - 1U) <= FASTBOOT_MENU_MAX_SINGLE_LINE_CHARS,
-               "RPMB submenu Back exceeds single line width");
-
-STATIC MENU_MSG_INFO mFastbootMainOptions[] = {
-    {{FB_MENU_LABEL_START},
-     BIG_FACTOR,
-     BGR_GREEN,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     RESTART},
-    {{FB_MENU_LABEL_REBOOT_SUBMENU},
-     BIG_FACTOR,
-     BGR_CYAN,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     FASTBOOT_SUBMENU_REBOOT},
-    {{FB_MENU_LABEL_RPMB_SUBMENU},
-     BIG_FACTOR,
-     BGR_ORANGE,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     FASTBOOT_SUBMENU_RPMB},
-    {{FB_MENU_LABEL_TOGGLE_PRIMARY_OS},
-     BIG_FACTOR,
-     BGR_YELLOW,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     TOGGLE_PRIMARY_OS},
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootMainSpecs[] = {
+    {STR_MENU_START,             BGR_GREEN,     RESTART},
+    {STR_MENU_REBOOT_SUBMENU,    BGR_CYAN,      FASTBOOT_SUBMENU_REBOOT},
+    {STR_MENU_RPMB_SUBMENU,      BGR_ORANGE,    FASTBOOT_SUBMENU_RPMB},
+    {STR_MENU_TOGGLE_PRIMARY_OS, BGR_YELLOW,    TOGGLE_PRIMARY_OS},
+    {STR_MENU_TOGGLE_LANG,       BGR_LIGHTBLUE, TOGGLE_UI_LANGUAGE},
 };
 
-STATIC MENU_MSG_INFO mFastbootRebootOptions[] = {
-    {{FB_MENU_LABEL_REBOOT_PABL_FB},
-     BIG_FACTOR,
-     BGR_CYAN,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     REBOOT_POST_ABL_FASTBOOT},
-    {{FB_MENU_LABEL_REBOOT_BOOTLOADER},
-     BIG_FACTOR,
-     BGR_RED,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     FASTBOOT},
-    {{FB_MENU_LABEL_REBOOT_RECOVERY},
-     BIG_FACTOR,
-     BGR_RED,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     REBOOT_RECOVERY},
-    {{FB_MENU_LABEL_REBOOT_FASTBOOTD},
-     BIG_FACTOR,
-     BGR_RED,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     REBOOT_FASTBOOTD},
-    {{FB_MENU_LABEL_REBOOT_ANDROID},
-     BIG_FACTOR,
-     BGR_GREEN,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     REBOOT_ANDROID},
-    {{FB_MENU_LABEL_REBOOT_ESP},
-     BIG_FACTOR,
-     BGR_CYAN,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     REBOOT_ESP},
-    {{FB_MENU_LABEL_REBOOT_EDL},
-     BIG_FACTOR,
-     BGR_RED,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     REBOOT_EDL},
-    {{FB_MENU_LABEL_REBOOT_POWEROFF},
-     BIG_FACTOR,
-     BGR_WHITE,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     POWEROFF},
-    {{FB_MENU_LABEL_REBOOT_BACK},
-     BIG_FACTOR,
-     BGR_YELLOW,
-     BGR_BLACK,
-     OPTION_ITEM,
-     0,
-     FASTBOOT_SUBMENU_BACK},
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRebootSpecs[] = {
+    {STR_MENU_REBOOT_PABL_FB,    BGR_CYAN,   REBOOT_POST_ABL_FASTBOOT},
+    {STR_MENU_REBOOT_BOOTLOADER, BGR_RED,    FASTBOOT},
+    {STR_MENU_REBOOT_RECOVERY,   BGR_RED,    REBOOT_RECOVERY},
+    {STR_MENU_REBOOT_FASTBOOTD,  BGR_RED,    REBOOT_FASTBOOTD},
+    {STR_MENU_REBOOT_ANDROID,    BGR_GREEN,  REBOOT_ANDROID},
+    {STR_MENU_REBOOT_ESP,        BGR_CYAN,   REBOOT_ESP},
+    {STR_MENU_REBOOT_EDL,        BGR_RED,    REBOOT_EDL},
+    {STR_MENU_REBOOT_POWEROFF,   BGR_WHITE,  POWEROFF},
+    {STR_MENU_REBOOT_BACK,       BGR_YELLOW, FASTBOOT_SUBMENU_BACK},
 };
 
-STATIC CONST MENU_MSG_INFO mFastbootRpmbItemResetRollback = {
-    {FB_MENU_LABEL_RPMB_RESET_ROLLBACK},
-    BIG_FACTOR,
-    BGR_RED,
-    BGR_BLACK,
-    OPTION_ITEM,
-    0,
-    RPMB_RESET_ROLLBACK};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecResetRollback = {
+    STR_MENU_RPMB_RESET_ROLLBACK, BGR_RED, RPMB_RESET_ROLLBACK};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecToggleRegion = {
+    STR_MENU_RPMB_TOGGLE_REGION, BGR_RED, RPMB_TOGGLE_REGION};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecOemUnlockOff = {
+    STR_MENU_RPMB_OEM_UNLOCK_OFF, BGR_YELLOW, RPMB_TOGGLE_OEM_UNLOCK};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecOemUnlockOn = {
+    STR_MENU_RPMB_OEM_UNLOCK_ON, BGR_GREEN, RPMB_TOGGLE_OEM_UNLOCK};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecUnlockBl = {
+    STR_MENU_RPMB_UNLOCK_BL, BGR_RED, RPMB_UNLOCK_BOOTLOADER};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecLockBl = {
+    STR_MENU_RPMB_LOCK_BL, BGR_RED, RPMB_LOCK_BOOTLOADER};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecUnlockCrit = {
+    STR_MENU_RPMB_UNLOCK_CRIT, BGR_RED, RPMB_UNLOCK_CRITICAL};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecLockCrit = {
+    STR_MENU_RPMB_LOCK_CRIT, BGR_RED, RPMB_LOCK_CRITICAL};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecBack = {
+    STR_MENU_RPMB_BACK, BGR_YELLOW, FASTBOOT_SUBMENU_BACK};
 
-STATIC CONST MENU_MSG_INFO mFastbootRpmbItemToggleRegion = {
-    {FB_MENU_LABEL_RPMB_TOGGLE_REGION},
-    BIG_FACTOR,
-    BGR_RED,
-    BGR_BLACK,
-    OPTION_ITEM,
-    0,
-    RPMB_TOGGLE_REGION};
-
-STATIC CONST MENU_MSG_INFO mFastbootRpmbItemOemUnlockOff = {
-    {FB_MENU_LABEL_RPMB_OEM_UNLOCK_OFF},
-    BIG_FACTOR,
-    BGR_YELLOW,
-    BGR_BLACK,
-    OPTION_ITEM,
-    0,
-    RPMB_TOGGLE_OEM_UNLOCK};
-
-STATIC CONST MENU_MSG_INFO mFastbootRpmbItemOemUnlockOn = {
-    {FB_MENU_LABEL_RPMB_OEM_UNLOCK_ON},
-    BIG_FACTOR,
-    BGR_GREEN,
-    BGR_BLACK,
-    OPTION_ITEM,
-    0,
-    RPMB_TOGGLE_OEM_UNLOCK};
-
-STATIC CONST MENU_MSG_INFO mFastbootRpmbItemUnlockBl = {
-    {FB_MENU_LABEL_RPMB_UNLOCK_BL},
-    BIG_FACTOR,
-    BGR_RED,
-    BGR_BLACK,
-    OPTION_ITEM,
-    0,
-    RPMB_UNLOCK_BOOTLOADER};
-
-STATIC CONST MENU_MSG_INFO mFastbootRpmbItemLockBl = {
-    {FB_MENU_LABEL_RPMB_LOCK_BL},
-    BIG_FACTOR,
-    BGR_RED,
-    BGR_BLACK,
-    OPTION_ITEM,
-    0,
-    RPMB_LOCK_BOOTLOADER};
-
-STATIC CONST MENU_MSG_INFO mFastbootRpmbItemUnlockCrit = {
-    {FB_MENU_LABEL_RPMB_UNLOCK_CRIT},
-    BIG_FACTOR,
-    BGR_RED,
-    BGR_BLACK,
-    OPTION_ITEM,
-    0,
-    RPMB_UNLOCK_CRITICAL};
-
-STATIC CONST MENU_MSG_INFO mFastbootRpmbItemLockCrit = {
-    {FB_MENU_LABEL_RPMB_LOCK_CRIT},
-    BIG_FACTOR,
-    BGR_RED,
-    BGR_BLACK,
-    OPTION_ITEM,
-    0,
-    RPMB_LOCK_CRITICAL};
-
-STATIC CONST MENU_MSG_INFO mFastbootRpmbItemBack = {
-    {FB_MENU_LABEL_RPMB_BACK},
-    BIG_FACTOR,
-    BGR_YELLOW,
-    BGR_BLACK,
-    OPTION_ITEM,
-    0,
-    FASTBOOT_SUBMENU_BACK};
-
+STATIC MENU_MSG_INFO mFastbootMainOptions[ARRAY_SIZE (mFastbootMainSpecs)];
+STATIC MENU_MSG_INFO mFastbootRebootOptions[ARRAY_SIZE (mFastbootRebootSpecs)];
 STATIC MENU_MSG_INFO mFastbootRpmbOptions[6];
 
 typedef struct {
@@ -543,7 +343,7 @@ FormatFastbootBatteryInfo (OUT CHAR8 *Msg,
   EFI_CHARGER_EX_FLASH_INFO FlashInfo = {0};
   UINT32 BattVoltage = 0;
 
-  AsciiSPrint (Msg, MsgSize, "Battery Voltage - unavailable");
+  AsciiSPrint (Msg, MsgSize, "%a", PablStr (STR_BATT_UNAVAIL));
   *FgColor = BGR_YELLOW;
 
   Status = gBS->LocateProtocol (&gChargerExProtocolGuid, NULL,
@@ -560,10 +360,10 @@ FormatFastbootBatteryInfo (OUT CHAR8 *Msg,
                      (FlashInfo.BattCurrVoltage >= FlashInfo.BattRequiredVoltage);
       AsciiSPrint (
           Msg, MsgSize,
-          "Battery Voltage - %u mV (Critical: %u mV, %a)",
+          PablStr (STR_BATT_FLASH_FMT),
           FlashInfo.BattCurrVoltage,
           FlashInfo.BattRequiredVoltage,
-          IsOk ? "OK" : "LOW, use EDL or leave Stock Fastboot/PABL-FB mode immediately");
+          IsOk ? PablStr (STR_BATT_OK) : PablStr (STR_BATT_LOW_WARN));
       *FgColor = IsOk ? BGR_GREEN : BGR_RED;
       return;
     }
@@ -571,7 +371,7 @@ FormatFastbootBatteryInfo (OUT CHAR8 *Msg,
 
   Status = ChgDetectProtocol->GetBatteryVoltage (&BattVoltage);
   if (!EFI_ERROR (Status)) {
-    AsciiSPrint (Msg, MsgSize, "Battery Voltage - %u mV", BattVoltage);
+    AsciiSPrint (Msg, MsgSize, PablStr (STR_BATT_MV_FMT), BattVoltage);
     *FgColor = BGR_WHITE;
   }
 }
@@ -638,7 +438,7 @@ FormatFastbootLateNightTip (OUT CHAR8 *Msg, IN UINTN MsgSize)
 
   AsciiSPrint (
       Msg, MsgSize,
-      "Late-night Tip (%02u:%02u) - Avoid flashing between 00:00 and 06:00!",
+      PablStr (STR_LATE_NIGHT_TIP_FMT),
       LocalHour, LocalMin);
   return TRUE;
 }
@@ -708,27 +508,27 @@ FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
     if (!OemKeyOk) {
       if (EFI_ERROR (RotStatus) || !RotInfo.HasPublicKey) {
         AsciiSPrint (Msg, MsgSize,
-                     "Trailing Boot - present (%a), OEM Key: error",
+                     PablStr (STR_TB_PRESENT_ERR_FMT),
                      SizeStr);
       } else {
         AsciiSPrint (Msg, MsgSize,
-                     "Trailing Boot - present (%a), OEM Key: fallback (%a)",
+                     PablStr (STR_TB_PRESENT_FALLBACK_FMT),
                      SizeStr, OemSrc);
       }
       *FgColor = BGR_RED;
     } else if (RotInfo.TrailingBootPkMatchesOem) {
       AsciiSPrint (Msg, MsgSize,
-                   "Trailing Boot - present (%a), OEM Key: match (%a)",
+                   PablStr (STR_TB_PRESENT_MATCH_FMT),
                    SizeStr, OemSrc);
       *FgColor = BGR_GREEN;
     } else if (RotInfo.HasTrailingBootAvb && (RotInfo.TrailingBootPkLen > 0)) {
       AsciiSPrint (Msg, MsgSize,
-                   "Trailing Boot - present (%a), OEM Key: mismatch (%a)",
+                   PablStr (STR_TB_PRESENT_MISMATCH_FMT),
                    SizeStr, OemSrc);
       *FgColor = BGR_RED;
     } else {
       AsciiSPrint (Msg, MsgSize,
-                   "Trailing Boot - present (%a), OEM Key: no-avb (%a)",
+                   PablStr (STR_TB_PRESENT_NOAVB_FMT),
                    SizeStr, OemSrc);
       *FgColor = BGR_RED;
     }
@@ -736,17 +536,16 @@ FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
   case TB_STATE_ABSENT:
     if (!OemKeyOk) {
       if (EFI_ERROR (RotStatus) || !RotInfo.HasPublicKey) {
-        AsciiSPrint (Msg, MsgSize,
-                     "Trailing Boot - absent, OEM Key: error");
+        AsciiSPrint (Msg, MsgSize, "%a", PablStr (STR_TB_ABSENT_ERR));
       } else {
         AsciiSPrint (Msg, MsgSize,
-                     "Trailing Boot - absent, OEM Key: fallback (%a)",
+                     PablStr (STR_TB_ABSENT_FALLBACK_FMT),
                      OemSrc);
       }
       *FgColor = BGR_RED;
     } else {
       AsciiSPrint (Msg, MsgSize,
-                   "Trailing Boot - absent, OEM Key: ready (%a)",
+                   PablStr (STR_TB_ABSENT_READY_FMT),
                    OemSrc);
       *FgColor = BGR_YELLOW;
     }
@@ -754,16 +553,15 @@ FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
   case TB_STATE_CORRUPT:
     if (!OemKeyOk) {
       if (EFI_ERROR (RotStatus) || !RotInfo.HasPublicKey) {
-        AsciiSPrint (Msg, MsgSize,
-                     "Trailing Boot - corrupt, OEM Key: error");
+        AsciiSPrint (Msg, MsgSize, "%a", PablStr (STR_TB_CORRUPT_ERR));
       } else {
         AsciiSPrint (Msg, MsgSize,
-                     "Trailing Boot - corrupt, OEM Key: fallback (%a)",
+                     PablStr (STR_TB_CORRUPT_FALLBACK_FMT),
                      OemSrc);
       }
     } else {
       AsciiSPrint (Msg, MsgSize,
-                   "Trailing Boot - corrupt, OEM Key: ready (%a)",
+                   PablStr (STR_TB_CORRUPT_READY_FMT),
                    OemSrc);
     }
     *FgColor = BGR_RED;
@@ -772,17 +570,16 @@ FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
   default:
     if (!OemKeyOk) {
       if (EFI_ERROR (RotStatus) || !RotInfo.HasPublicKey) {
-        AsciiSPrint (Msg, MsgSize,
-                     "Trailing Boot - unavailable, OEM Key: error");
+        AsciiSPrint (Msg, MsgSize, "%a", PablStr (STR_TB_UNAVAIL_ERR));
       } else {
         AsciiSPrint (Msg, MsgSize,
-                     "Trailing Boot - unavailable, OEM Key: fallback (%a)",
+                     PablStr (STR_TB_UNAVAIL_FALLBACK_FMT),
                      OemSrc);
       }
       *FgColor = BGR_RED;
     } else {
       AsciiSPrint (Msg, MsgSize,
-                   "Trailing Boot - unavailable, OEM Key: ready (%a)",
+                   PablStr (STR_TB_UNAVAIL_READY_FMT),
                    OemSrc);
       *FgColor = BGR_YELLOW;
     }
@@ -819,7 +616,7 @@ FormatFastbootSuperInfo (OUT CHAR8 *Msg,
   CONST CHAR8                 *SlotStr;
   CHAR8                       ShortReason[48];
 
-  AsciiSPrint (Msg, MsgSize, "Super Partition - unavailable");
+  AsciiSPrint (Msg, MsgSize, "%a", PablStr (STR_SUPER_UNAVAIL));
   *FgColor = BGR_YELLOW;
 
   Status = InspectSuperPartitionState (ForceRefresh, &State);
@@ -829,18 +626,18 @@ FormatFastbootSuperInfo (OUT CHAR8 *Msg,
 
   SlotStr = (State->ActiveSlotSuffix[0] != '\0')
                 ? State->ActiveSlotSuffix
-                : "non-AB";
+                : PablStr (STR_INFO_NON_AB);
 
   if (State->Healthy) {
     if (State->VabUnmergedCount > 0U) {
       AsciiSPrint (Msg, MsgSize,
-                   "Super Partition - healthy (%a, %u parts, vab=%a)",
+                   PablStr (STR_SUPER_HEALTHY_VAB_FMT),
                    SlotStr, State->PartitionCount,
                    SuperSnapshotStatusToString (State->SnapshotMergeStatus));
       *FgColor = BGR_YELLOW;
     } else {
       AsciiSPrint (Msg, MsgSize,
-                   "Super Partition - healthy (%a, %u parts)",
+                   PablStr (STR_SUPER_HEALTHY_FMT),
                    SlotStr, State->PartitionCount);
       *FgColor = BGR_GREEN;
     }
@@ -856,7 +653,7 @@ FormatFastbootSuperInfo (OUT CHAR8 *Msg,
     AsciiStrCpyS (ShortReason + sizeof (ShortReason) - 4U, 4U, "...");
   }
 
-  AsciiSPrint (Msg, MsgSize, "Super Partition - UNHEALTHY (%a)", ShortReason);
+  AsciiSPrint (Msg, MsgSize, PablStr (STR_SUPER_UNHEALTHY_FMT), ShortReason);
   *FgColor = BGR_RED;
 }
 
@@ -927,11 +724,42 @@ Exit:
 }
 
 STATIC VOID
-AppendFastbootRpmbOption (IN OUT UINT32 *Count,
-                          IN CONST MENU_MSG_INFO *Item)
+PopulateMenuItemFromSpec (OUT MENU_MSG_INFO *Dst,
+                          IN CONST FASTBOOT_MENU_ITEM_SPEC *Spec)
 {
-  if ((*Count < ARRAY_SIZE (mFastbootRpmbOptions)) && (Item != NULL)) {
-    CopyMem (&mFastbootRpmbOptions[*Count], Item, sizeof (MENU_MSG_INFO));
+  if ((Dst == NULL) || (Spec == NULL)) {
+    return;
+  }
+  ZeroMem (Dst, sizeof (MENU_MSG_INFO));
+  AsciiStrnCpyS (Dst->Msg, sizeof (Dst->Msg),
+                 PablStr (Spec->LabelId), sizeof (Dst->Msg) - 1U);
+  Dst->ScaleFactorType = BIG_FACTOR;
+  Dst->FgColor = Spec->FgColor;
+  Dst->BgColor = BGR_BLACK;
+  Dst->Attribute = OPTION_ITEM;
+  Dst->Location = 0U;
+  Dst->Action = Spec->Action;
+}
+
+STATIC VOID
+InitFastbootStaticPages (VOID)
+{
+  UINT32 i;
+
+  for (i = 0U; i < ARRAY_SIZE (mFastbootMainSpecs); i++) {
+    PopulateMenuItemFromSpec (&mFastbootMainOptions[i], &mFastbootMainSpecs[i]);
+  }
+  for (i = 0U; i < ARRAY_SIZE (mFastbootRebootSpecs); i++) {
+    PopulateMenuItemFromSpec (&mFastbootRebootOptions[i], &mFastbootRebootSpecs[i]);
+  }
+}
+
+STATIC VOID
+AppendFastbootRpmbOption (IN OUT UINT32 *Count,
+                          IN CONST FASTBOOT_MENU_ITEM_SPEC *Spec)
+{
+  if ((*Count < ARRAY_SIZE (mFastbootRpmbOptions)) && (Spec != NULL)) {
+    PopulateMenuItemFromSpec (&mFastbootRpmbOptions[*Count], Spec);
     (*Count)++;
   }
 }
@@ -944,9 +772,9 @@ InitFastbootRpmbPage (VOID)
 
   ZeroMem (mFastbootRpmbOptions, sizeof (mFastbootRpmbOptions));
 
-  AppendFastbootRpmbOption (&Count, &mFastbootRpmbItemResetRollback);
+  AppendFastbootRpmbOption (&Count, &mFastbootRpmbSpecResetRollback);
   if (OemPlatformSupportsRpmbRegionToggle ()) {
-    AppendFastbootRpmbOption (&Count, &mFastbootRpmbItemToggleRegion);
+    AppendFastbootRpmbOption (&Count, &mFastbootRpmbSpecToggleRegion);
   }
 
   if (EFI_ERROR (ReadAllowUnlockFlag (&AllowUnlock))) {
@@ -954,18 +782,18 @@ InitFastbootRpmbPage (VOID)
   }
   AppendFastbootRpmbOption (
       &Count,
-      (AllowUnlock != 0U) ? &mFastbootRpmbItemOemUnlockOn
-                          : &mFastbootRpmbItemOemUnlockOff);
+      (AllowUnlock != 0U) ? &mFastbootRpmbSpecOemUnlockOn
+                          : &mFastbootRpmbSpecOemUnlockOff);
 
   AppendFastbootRpmbOption (
       &Count,
-      IsUnlocked () ? &mFastbootRpmbItemLockBl
-                    : &mFastbootRpmbItemUnlockBl);
+      IsUnlocked () ? &mFastbootRpmbSpecLockBl
+                    : &mFastbootRpmbSpecUnlockBl);
   AppendFastbootRpmbOption (
       &Count,
-      IsUnlockCritical () ? &mFastbootRpmbItemLockCrit
-                          : &mFastbootRpmbItemUnlockCrit);
-  AppendFastbootRpmbOption (&Count, &mFastbootRpmbItemBack);
+      IsUnlockCritical () ? &mFastbootRpmbSpecLockCrit
+                          : &mFastbootRpmbSpecUnlockCrit);
+  AppendFastbootRpmbOption (&Count, &mFastbootRpmbSpecBack);
 
   mFastbootMenuPages[FASTBOOT_MENU_PAGE_RPMB].OptionCount = Count;
 }
@@ -1068,11 +896,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
   UINT32 i = 0;
   CHAR8 StrTemp[MAX_RSP_SIZE] = "";
   CHAR8 StrTemp1[MAX_RSP_SIZE] = "";
-  CHAR8 TrailingBootMsg[MAX_MSG_SIZE] = "";
-  CHAR8 RegionMsg[MAX_MSG_SIZE] = "";
-  CHAR8 SuperMsg[MAX_MSG_SIZE] = "";
-  CHAR8 BatteryMsg[MAX_MSG_SIZE] = "";
-  CHAR8 LateNightMsg[MAX_MSG_SIZE] = "";
+  CHAR8 LineBuf[MAX_MSG_SIZE] = "";
   CHAR8 SlotSuffix[MAX_GPT_NAME_SIZE] = "";
 
   ZeroMem (&OptionMenuInfo->Info, sizeof (MENU_OPTION_ITEM_INFO));
@@ -1082,6 +906,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
   mLastLateNightShown = FALSE;
   mLateNightRefreshInitialized = FALSE;
 
+  InitFastbootStaticPages ();
   InitFastbootRpmbPage ();
   if (InitialPage >= FASTBOOT_MENU_PAGE_MAX) {
     InitialPage = FASTBOOT_MENU_PAGE_MAIN;
@@ -1103,31 +928,34 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
     case 0:
       {
         CONST CHAR8 *BannerModel = (CONST CHAR8 *)FixedPcdGetPtr (PcdSmbiosSystemModel);
-        CHAR8 FirstLine[MAX_MSG_SIZE];
         if ((BannerModel == NULL) || (BannerModel[0] == '\0')) {
           BannerModel = (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct);
         }
-        AsciiSPrint (FirstLine,
-                     sizeof (FirstLine),
-                     "Post-ABL Fastboot (PABL-FB) for %a by WASDDestroy (with Gemini 4 Series and DeepSeek v4.1 Flash)",
+        AsciiSPrint (LineBuf,
+                     sizeof (LineBuf),
+                     PablStr (STR_FB_BANNER_FMT),
                      BannerModel);
         AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
                       sizeof (mFastbootCommonMsgInfo[i].Msg),
                       "\n");
         AsciiStrCatS (mFastbootCommonMsgInfo[i].Msg,
                       sizeof (mFastbootCommonMsgInfo[i].Msg),
-                      FirstLine);
+                      LineBuf);
         AsciiStrCatS (mFastbootCommonMsgInfo[i].Msg,
                       sizeof (mFastbootCommonMsgInfo[i].Msg),
-                      "\nVolume up/down to browse menu, Power to select\n\n");
+                      PablStr (STR_FB_KEY_HINT));
       }
       break;
     case 1:
+      AsciiStrnCpyS (mFastbootCommonMsgInfo[i].Msg,
+                     sizeof (mFastbootCommonMsgInfo[i].Msg),
+                     PablStr (STR_INFO_TITLE),
+                     sizeof (mFastbootCommonMsgInfo[i].Msg) - 1U);
       break;
     case 2:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Product Name - %a",
+                   PablStr (STR_INFO_PRODUCT_FMT),
                    (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct));
       break;
     case 3:
@@ -1137,7 +965,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
       GetRootDeviceType (StrTemp1, sizeof (StrTemp1));
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Variant - %a %a", StrTemp, StrTemp1);
+                   PablStr (STR_INFO_VARIANT_FMT), StrTemp, StrTemp1);
       break;
     case 4:
       {
@@ -1146,13 +974,13 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
         if (IsPostAblUpdateAvailable (UpdVerName, sizeof (UpdVerName), &UpdVerCode)) {
           AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                        sizeof (mFastbootCommonMsgInfo[i].Msg),
-                       "PABL-FB Version - %a [Update: %a (#%u)]",
+                       PablStr (STR_INFO_VERSION_UPD_FMT),
                        PABL_FB_VERSION_STR, UpdVerName, UpdVerCode);
           mFastbootCommonMsgInfo[i].FgColor = BGR_YELLOW;
         } else {
           AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                        sizeof (mFastbootCommonMsgInfo[i].Msg),
-                       "PABL-FB Version - %a", PABL_FB_VERSION_STR);
+                       PablStr (STR_INFO_VERSION_FMT), PABL_FB_VERSION_STR);
           mFastbootCommonMsgInfo[i].FgColor = BGR_WHITE;
         }
       }
@@ -1183,40 +1011,40 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
     case 8:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Secure Boot - %a",
-                   IsSecureBootEnabled () ? "yes" : "no");
+                   PablStr (STR_INFO_SECURE_BOOT_FMT),
+                   IsSecureBootEnabled () ? PablStr (STR_INFO_YES) : PablStr (STR_INFO_NO));
       break;
     case 9:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Device State - %a",
-                   IsUnlocked () ? "unlocked" : "locked");
+                   PablStr (STR_INFO_DEVICE_STATE_FMT),
+                   IsUnlocked () ? PablStr (STR_INFO_UNLOCKED) : PablStr (STR_INFO_LOCKED));
       break;
     case FASTBOOT_CURRENT_SLOT_INDEX:
       UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
                              SlotSuffix, sizeof (SlotSuffix));
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Current Slot - %a",
-                   SlotSuffix[0] != '\0' ? SlotSuffix : "non-AB");
+                   PablStr (STR_INFO_CURRENT_SLOT_FMT),
+                   SlotSuffix[0] != '\0' ? SlotSuffix : PablStr (STR_INFO_NON_AB));
       AsciiStrCpyS (mLastCurrentSlotRawMsg, sizeof (mLastCurrentSlotRawMsg),
                     mFastbootCommonMsgInfo[i].Msg);
       break;
     case FASTBOOT_PRIMARY_BOOT_INDEX:
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
-                   "Primary Boot OS - %a",
-                   GetPrimaryBootTargetName (GetPrimaryBootTarget ()));
+                   PablStr (STR_INFO_PRIMARY_OS_FMT),
+                   GetPrimaryBootTargetDisplayName (GetPrimaryBootTarget ()));
       AsciiStrCpyS (mLastPrimaryBootRawMsg, sizeof (mLastPrimaryBootRawMsg),
                     mFastbootCommonMsgInfo[i].Msg);
       break;
     case FASTBOOT_TRAILING_BOOT_INDEX:
-      FormatFastbootTrailingBootInfo (TrailingBootMsg, sizeof (TrailingBootMsg),
+      FormatFastbootTrailingBootInfo (LineBuf, sizeof (LineBuf),
                                       &mFastbootCommonMsgInfo[i].FgColor);
       AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
-                    sizeof (mFastbootCommonMsgInfo[i].Msg), TrailingBootMsg);
+                    sizeof (mFastbootCommonMsgInfo[i].Msg), LineBuf);
       AsciiStrCpyS (mLastTrailingBootRawMsg, sizeof (mLastTrailingBootRawMsg),
-                    TrailingBootMsg);
+                    LineBuf);
       mLastTrailingBootFgColor = mFastbootCommonMsgInfo[i].FgColor;
       mTrailingBootRefreshInitialized = TRUE;
       break;
@@ -1224,8 +1052,8 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
       {
         OEM_UI_COLOR OemColor = OEM_UI_COLOR_WHITE;
         if (!OemPlatformFormatRegionLine (GetOemBootOps (),
-                                          RegionMsg,
-                                          sizeof (RegionMsg),
+                                          LineBuf,
+                                          sizeof (LineBuf),
                                           &OemColor)) {
           mFastbootCommonMsgInfo[i].Location = 0;
           mRegionRefreshInitialized = FALSE;
@@ -1233,27 +1061,27 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
         }
         mFastbootCommonMsgInfo[i].FgColor = MapOemUiColor (OemColor);
         AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
-                      sizeof (mFastbootCommonMsgInfo[i].Msg), RegionMsg);
-        AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), RegionMsg);
+                      sizeof (mFastbootCommonMsgInfo[i].Msg), LineBuf);
+        AsciiStrCpyS (mLastRegionRawMsg, sizeof (mLastRegionRawMsg), LineBuf);
         mLastRegionFgColor = mFastbootCommonMsgInfo[i].FgColor;
         mRegionRefreshInitialized = TRUE;
       }
       break;
     case FASTBOOT_SUPER_INFO_INDEX:
-      FormatFastbootSuperInfo (SuperMsg, sizeof (SuperMsg),
+      FormatFastbootSuperInfo (LineBuf, sizeof (LineBuf),
                                &mFastbootCommonMsgInfo[i].FgColor, FALSE);
       AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
-                    sizeof (mFastbootCommonMsgInfo[i].Msg), SuperMsg);
-      AsciiStrCpyS (mLastSuperRawMsg, sizeof (mLastSuperRawMsg), SuperMsg);
+                    sizeof (mFastbootCommonMsgInfo[i].Msg), LineBuf);
+      AsciiStrCpyS (mLastSuperRawMsg, sizeof (mLastSuperRawMsg), LineBuf);
       mLastSuperFgColor = mFastbootCommonMsgInfo[i].FgColor;
       mSuperRefreshInitialized = TRUE;
       break;
     case FASTBOOT_BATTERY_INFO_INDEX:
-      FormatFastbootBatteryInfo (BatteryMsg, sizeof (BatteryMsg),
+      FormatFastbootBatteryInfo (LineBuf, sizeof (LineBuf),
                                  &mFastbootCommonMsgInfo[i].FgColor);
       AsciiStrCpyS (mFastbootCommonMsgInfo[i].Msg,
-                    sizeof (mFastbootCommonMsgInfo[i].Msg), BatteryMsg);
-      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), BatteryMsg);
+                    sizeof (mFastbootCommonMsgInfo[i].Msg), LineBuf);
+      AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), LineBuf);
       mLastBatteryFgColor = mFastbootCommonMsgInfo[i].FgColor;
       mLastBatteryRefreshMs = GetTimerCountms ();
       mBatteryRefreshInitialized = TRUE;
@@ -1278,11 +1106,11 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
   mFastbootLateNightMsgInfo.FgColor = BGR_LIGHTBLUE;
   mFastbootLateNightMsgInfo.BgColor = BGR_BLACK;
   mLateNightRefreshInitialized = TRUE;
-  if (FormatFastbootLateNightTip (LateNightMsg, sizeof (LateNightMsg))) {
+  if (FormatFastbootLateNightTip (LineBuf, sizeof (LineBuf))) {
     AsciiStrCpyS (mFastbootLateNightMsgInfo.Msg,
-                  sizeof (mFastbootLateNightMsgInfo.Msg), LateNightMsg);
+                  sizeof (mFastbootLateNightMsgInfo.Msg), LineBuf);
     AsciiStrCpyS (mLastLateNightRawMsg, sizeof (mLastLateNightRawMsg),
-                  LateNightMsg);
+                  LineBuf);
     mLastLateNightShown = TRUE;
     Status = DrawMenu (&mFastbootLateNightMsgInfo, &Height);
     if (Status != EFI_SUCCESS)
@@ -1373,8 +1201,8 @@ VOID RefreshFastbootTrailingBootInfo (VOID)
   if (mFastbootCommonMsgInfo[FASTBOOT_CURRENT_SLOT_INDEX].Location != 0) {
     UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
                            SlotSuffix, sizeof (SlotSuffix));
-    AsciiSPrint (RawMsg, sizeof (RawMsg), "Current Slot - %a",
-                 SlotSuffix[0] != '\0' ? SlotSuffix : "non-AB");
+    AsciiSPrint (RawMsg, sizeof (RawMsg), PablStr (STR_INFO_CURRENT_SLOT_FMT),
+                 SlotSuffix[0] != '\0' ? SlotSuffix : PablStr (STR_INFO_NON_AB));
     if (AsciiStrCmp (RawMsg, mLastCurrentSlotRawMsg) != 0) {
       AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_CURRENT_SLOT_INDEX].Msg,
                     sizeof (mFastbootCommonMsgInfo[FASTBOOT_CURRENT_SLOT_INDEX].Msg),
@@ -1389,8 +1217,8 @@ VOID RefreshFastbootTrailingBootInfo (VOID)
   }
 
   if (mFastbootCommonMsgInfo[FASTBOOT_PRIMARY_BOOT_INDEX].Location != 0) {
-    AsciiSPrint (RawMsg, sizeof (RawMsg), "Primary Boot OS - %a",
-                 GetPrimaryBootTargetName (GetPrimaryBootTarget ()));
+    AsciiSPrint (RawMsg, sizeof (RawMsg), PablStr (STR_INFO_PRIMARY_OS_FMT),
+                 GetPrimaryBootTargetDisplayName (GetPrimaryBootTarget ()));
     if (AsciiStrCmp (RawMsg, mLastPrimaryBootRawMsg) != 0) {
       AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_PRIMARY_BOOT_INDEX].Msg,
                     sizeof (mFastbootCommonMsgInfo[FASTBOOT_PRIMARY_BOOT_INDEX].Msg),
@@ -1546,5 +1374,23 @@ VOID ResumeFastbootMenu (VOID)
     Page = mReturnFastbootPage;
     Idx = mFastbootMenuPages[Page].SavedIndex;
   }
+  DisplayFastbootMenuInternal (Page, Idx, FALSE);
+}
+
+VOID RefreshFastbootMenuLanguage (VOID)
+{
+  FASTBOOT_MENU_PAGE_ID Page = FASTBOOT_MENU_PAGE_MAIN;
+  UINT32                Idx = 0U;
+
+  if (!IsEnableDisplayMenuFlagSupported () ||
+      !mFastbootMenuVisible ||
+      (gMenuInfo.Info.MenuType != DISPLAY_MENU_FASTBOOT)) {
+    return;
+  }
+
+  if (mActiveFastbootPage < FASTBOOT_MENU_PAGE_MAX) {
+    Page = mActiveFastbootPage;
+  }
+  Idx = gMenuInfo.Info.OptionIndex;
   DisplayFastbootMenuInternal (Page, Idx, FALSE);
 }

@@ -81,6 +81,7 @@
 #include <Library/KeyPad.h>
 #include <Library/LinuxLoaderLib.h>
 #include <Library/MenuKeysDetection.h>
+#include <Library/PablI18n.h>
 #include <Library/Recovery.h>
 #include <Library/ShutdownServices.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -106,6 +107,7 @@ STATIC BOOLEAN mPostAblCfgLoaded = FALSE;
 STATIC UINT8   mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
 STATIC BOOLEAN mScreenLogDisplayCached = TRUE;
 STATIC BOOLEAN mRecordEarlyKlogCached = FALSE;
+STATIC UINT8   mUiLanguageCached = PABL_UI_LANG_EN;
 
 #define POST_ABL_MISC_OFFSET   0x1000U
 #define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
@@ -118,7 +120,8 @@ typedef struct {
   UINT8  OneShotAction;
   UINT8  DisableScreenLog;
   UINT8  RecordEarlyKlog;
-  UINT8  Reserved[18];
+  UINT8  UiLanguage;
+  UINT8  Reserved[17];
   UINT32 Crc32;
 } POST_ABL_MISC_CFG;
 
@@ -192,7 +195,8 @@ ReadPostAblMiscCfg (
   OUT UINT8   *OutPrimaryBootTarget,
   OUT UINT8   *OutOneShotAction,
   OUT BOOLEAN *OutScreenLogDisplay,
-  OUT BOOLEAN *OutRecordEarlyKlog
+  OUT BOOLEAN *OutRecordEarlyKlog,
+  OUT UINT8   *OutUiLanguage
   )
 {
   EFI_STATUS            Status;
@@ -215,6 +219,9 @@ ReadPostAblMiscCfg (
   }
   if (OutRecordEarlyKlog != NULL) {
     *OutRecordEarlyKlog = FALSE;
+  }
+  if (OutUiLanguage != NULL) {
+    *OutUiLanguage = PABL_UI_LANG_EN;
   }
 
   Status = LocateMiscPartitionBlkIo (&BlkIo);
@@ -272,6 +279,11 @@ ReadPostAblMiscCfg (
   if (OutRecordEarlyKlog != NULL) {
     *OutRecordEarlyKlog = (Cfg.RecordEarlyKlog != 0U);
   }
+  if (OutUiLanguage != NULL) {
+    *OutUiLanguage = (Cfg.UiLanguage < PABL_UI_LANG_MAX)
+                         ? Cfg.UiLanguage
+                         : PABL_UI_LANG_EN;
+  }
   return EFI_SUCCESS;
 }
 
@@ -280,7 +292,8 @@ WritePostAblMiscCfg (
   IN UINT8   PrimaryBootTarget,
   IN UINT8   OneShotAction,
   IN BOOLEAN ScreenLogDisplay,
-  IN BOOLEAN RecordEarlyKlog
+  IN BOOLEAN RecordEarlyKlog,
+  IN UINT8   UiLanguage
   )
 {
   EFI_STATUS            Status;
@@ -291,10 +304,14 @@ WritePostAblMiscCfg (
   UINT8                 *Buf = NULL;
   POST_ABL_MISC_CFG     Cfg;
   UINT8                 ClampedTarget;
+  UINT8                 ClampedLang;
 
   ClampedTarget = (PrimaryBootTarget <= POST_ABL_PRIMARY_BOOT_ANDROID)
                       ? PrimaryBootTarget
                       : POST_ABL_PRIMARY_BOOT_FASTBOOT;
+  ClampedLang = (UiLanguage < PABL_UI_LANG_MAX)
+                    ? UiLanguage
+                    : PABL_UI_LANG_EN;
 
   Status = LocateMiscPartitionBlkIo (&BlkIo);
   if (EFI_ERROR (Status)) {
@@ -327,6 +344,7 @@ WritePostAblMiscCfg (
   Cfg.OneShotAction = OneShotAction;
   Cfg.DisableScreenLog = ScreenLogDisplay ? 0U : 1U;
   Cfg.RecordEarlyKlog = RecordEarlyKlog ? 1U : 0U;
+  Cfg.UiLanguage = ClampedLang;
   Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
   if (EFI_ERROR (Status)) {
     FreePool (Buf);
@@ -348,6 +366,8 @@ WritePostAblMiscCfg (
   mPrimaryBootTargetCached = ClampedTarget;
   mScreenLogDisplayCached = ScreenLogDisplay;
   mRecordEarlyKlogCached = RecordEarlyKlog;
+  mUiLanguageCached = ClampedLang;
+  PablI18nSetLanguage (ClampedLang);
   mPostAblCfgLoaded = TRUE;
   return EFI_SUCCESS;
 }
@@ -407,12 +427,19 @@ ConsumePostAblOneShotAndInitCfg (
   UINT8      OneShotAction = POST_ABL_ONESHOT_NONE;
   BOOLEAN    ScreenLogDisplay = TRUE;
   BOOLEAN    RecordEarlyKlog = FALSE;
+  UINT8      UiLanguage = PABL_UI_LANG_EN;
 
-  Status = ReadPostAblMiscCfg (&PrimaryBootTarget, &OneShotAction, &ScreenLogDisplay, &RecordEarlyKlog);
+  Status = ReadPostAblMiscCfg (&PrimaryBootTarget,
+                               &OneShotAction,
+                               &ScreenLogDisplay,
+                               &RecordEarlyKlog,
+                               &UiLanguage);
   if (EFI_ERROR (Status)) {
     mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
     mScreenLogDisplayCached = TRUE;
     mRecordEarlyKlogCached = FALSE;
+    mUiLanguageCached = PABL_UI_LANG_EN;
+    PablI18nSetLanguage (PABL_UI_LANG_EN);
     mPostAblCfgLoaded = TRUE;
     BackUpBootLogoBltBuffer ();
     ApplyScreenLogDisplaySetting (TRUE);
@@ -425,6 +452,8 @@ ConsumePostAblOneShotAndInitCfg (
   mPrimaryBootTargetCached = PrimaryBootTarget;
   mScreenLogDisplayCached = ScreenLogDisplay;
   mRecordEarlyKlogCached = RecordEarlyKlog;
+  mUiLanguageCached = UiLanguage;
+  PablI18nSetLanguage (UiLanguage);
   mPostAblCfgLoaded = TRUE;
   if (ScreenLogDisplay) {
     BackUpBootLogoBltBuffer ();
@@ -432,7 +461,11 @@ ConsumePostAblOneShotAndInitCfg (
   ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 
   if (OneShotAction != POST_ABL_ONESHOT_NONE) {
-    Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog);
+    Status = WritePostAblMiscCfg (PrimaryBootTarget,
+                                  POST_ABL_ONESHOT_NONE,
+                                  ScreenLogDisplay,
+                                  RecordEarlyKlog,
+                                  UiLanguage);
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR,
               "Failed to clear Post-ABL one-shot flag (%u): %r\n",
@@ -453,15 +486,23 @@ EnsurePostAblMiscCfgLoaded (VOID)
     UINT8   PrimaryBootTarget = POST_ABL_PRIMARY_BOOT_FASTBOOT;
     BOOLEAN ScreenLogDisplay = TRUE;
     BOOLEAN RecordEarlyKlog = FALSE;
-    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget, NULL, &ScreenLogDisplay, &RecordEarlyKlog))) {
+    UINT8   UiLanguage = PABL_UI_LANG_EN;
+    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget,
+                                         NULL,
+                                         &ScreenLogDisplay,
+                                         &RecordEarlyKlog,
+                                         &UiLanguage))) {
       mPrimaryBootTargetCached = PrimaryBootTarget;
       mScreenLogDisplayCached = ScreenLogDisplay;
       mRecordEarlyKlogCached = RecordEarlyKlog;
+      mUiLanguageCached = UiLanguage;
     } else {
       mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
       mScreenLogDisplayCached = TRUE;
       mRecordEarlyKlogCached = FALSE;
+      mUiLanguageCached = PABL_UI_LANG_EN;
     }
+    PablI18nSetLanguage (mUiLanguageCached);
     mPostAblCfgLoaded = TRUE;
   }
 }
@@ -493,6 +534,19 @@ CONST CHAR8 *GetPrimaryBootTargetName (IN UINT8 Target)
   }
 }
 
+CONST CHAR8 *GetPrimaryBootTargetDisplayName (IN UINT8 Target)
+{
+  switch (Target) {
+  case POST_ABL_PRIMARY_BOOT_ESP:
+    return PablStr (STR_TARGET_ESP);
+  case POST_ABL_PRIMARY_BOOT_ANDROID:
+    return PablStr (STR_TARGET_ANDROID);
+  case POST_ABL_PRIMARY_BOOT_FASTBOOT:
+  default:
+    return PablStr (STR_TARGET_PABL);
+  }
+}
+
 BOOLEAN IsPrimaryBootEspEnabled (VOID)
 {
   return (GetPrimaryBootTarget () == POST_ABL_PRIMARY_BOOT_ESP);
@@ -510,6 +564,12 @@ BOOLEAN IsRecordEarlyKlogEnabled (VOID)
   return mRecordEarlyKlogCached;
 }
 
+UINT8 GetUiLanguage (VOID)
+{
+  EnsurePostAblMiscCfgLoaded ();
+  return mUiLanguageCached;
+}
+
 EFI_STATUS
 SetPrimaryBootTarget (
   IN UINT8 Target
@@ -518,12 +578,13 @@ SetPrimaryBootTarget (
   EFI_STATUS Status;
   BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
   BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
+  UINT8      UiLanguage = GetUiLanguage ();
 
   if (Target > POST_ABL_PRIMARY_BOOT_ANDROID) {
     return EFI_INVALID_PARAMETER;
   }
 
-  Status = WritePostAblMiscCfg (Target, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog);
+  Status = WritePostAblMiscCfg (Target, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, UiLanguage);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetPrimaryBootTarget: persist to misc failed: %r\n",
@@ -542,8 +603,9 @@ SetScreenLogDisplayEnabled (
   EFI_STATUS Status;
   UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
   BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
+  UINT8      UiLanguage = GetUiLanguage ();
 
-  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled, RecordEarlyKlog);
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled, RecordEarlyKlog, UiLanguage);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetScreenLogDisplayEnabled: persist to misc failed: %r\n",
@@ -563,11 +625,37 @@ SetRecordEarlyKlogEnabled (
   EFI_STATUS Status;
   UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
   BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
+  UINT8      UiLanguage = GetUiLanguage ();
 
-  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, Enabled);
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, Enabled, UiLanguage);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetRecordEarlyKlogEnabled: persist to misc failed: %r\n",
+            Status));
+    return Status;
+  }
+
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+SetUiLanguage (
+  IN UINT8 Lang
+  )
+{
+  EFI_STATUS Status;
+  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
+  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
+  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
+
+  if (Lang >= PABL_UI_LANG_MAX) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay, RecordEarlyKlog, Lang);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "SetUiLanguage: persist to misc failed: %r\n",
             Status));
     return Status;
   }
@@ -792,11 +880,11 @@ DisplayBootUpdateHintOverlay (VOID)
 
   if (IsPostAblUpdateAvailable (VerName, sizeof (VerName), &VerCode)) {
     AsciiSPrint (BannerMsg, sizeof (BannerMsg),
-                 "PABL-FB update available: %a (#%u)",
+                 PablStr (STR_BOOT_UPD_BANNER_FMT),
                  VerName, VerCode);
   } else if (PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT) {
     AsciiSPrint (BannerMsg, sizeof (BannerMsg),
-                 "PABL-FB update available: %a (#%u) [Y=%u%%]",
+                 PablStr (STR_BOOT_UPD_BANNER_DBG_FMT),
                  PABL_FB_VERSION_NAME,
                  (UINT32)PABL_FB_VERSION_CODE,
                  (UINT32)PABL_FB_UPDATE_BANNER_Y_PCT);
@@ -842,7 +930,8 @@ RequestPostAblOneShotAction (IN UINT8 OneShotAction)
   return WritePostAblMiscCfg (GetPrimaryBootTarget (),
                               OneShotAction,
                               IsScreenLogDisplayEnabled (),
-                              IsRecordEarlyKlogEnabled ());
+                              IsRecordEarlyKlogEnabled (),
+                              GetUiLanguage ());
 }
 
 EFI_STATUS
@@ -1154,6 +1243,27 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
   case FASTBOOT_SUBMENU_BACK:
     mWaitForKeyRelease = TRUE;
     ExitFastbootSubmenu (MsgInfo);
+    return;
+  case TOGGLE_UI_LANGUAGE:
+    {
+      UINT8 NewLang = (GetUiLanguage () == PABL_UI_LANG_ZH)
+                          ? PABL_UI_LANG_EN
+                          : PABL_UI_LANG_ZH;
+      Status = SetUiLanguage (NewLang);
+      if (EFI_ERROR (Status)) {
+        DEBUG ((EFI_D_ERROR,
+                "[Fastboot] SetUiLanguage persist to misc failed: %r\n",
+                Status));
+        mUiLanguageCached = NewLang;
+        PablI18nSetLanguage (NewLang);
+        mPostAblCfgLoaded = TRUE;
+      }
+      mWaitForKeyRelease = TRUE;
+      RefreshFastbootMenuLanguage ();
+      DEBUG ((EFI_D_WARN,
+              "[Fastboot] UI language set to %a\n",
+              PablI18nGetLangCode (NewLang)));
+    }
     return;
   case RPMB_RESET_ROLLBACK:
     StartRpmbResetRollbackFlow ();

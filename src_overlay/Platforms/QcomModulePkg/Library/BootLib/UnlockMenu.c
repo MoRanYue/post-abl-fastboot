@@ -72,6 +72,7 @@
 #include <Library/FastbootMenu.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MenuKeysDetection.h>
+#include <Library/PablI18n.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UnlockMenu.h>
@@ -451,6 +452,50 @@ RenderTwoOptionConfirmScreen (OPTION_MENU_INFO *OptionMenuInfo,
   return Status;
 }
 
+STATIC VOID
+SetMenuLineFromId (IN OUT MENU_MSG_INFO *Item, IN PABL_STR_ID Id)
+{
+  if (Item != NULL) {
+    AsciiStrnCpyS (Item->Msg, sizeof (Item->Msg),
+                   PablStr (Id), sizeof (Item->Msg) - 1U);
+  }
+}
+
+STATIC VOID
+PopulateUnlockLockMenuStrings (IN BOOLEAN IsUnlock)
+{
+#ifdef WEAR_OS
+  if (IsUnlock) {
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[1], STR_UNLOCK_WEAR_P1);
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[2], STR_UNLOCK_WEAR_P2);
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[3], STR_UNLOCK_WEAR_P3);
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[5], STR_UNLOCK_OPT_NO);
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[7], STR_UNLOCK_OPT_YES);
+  } else {
+    SetMenuLineFromId (&mLockMenuMsgInfo[1], STR_LOCK_WEAR_P1);
+    SetMenuLineFromId (&mLockMenuMsgInfo[2], STR_LOCK_WEAR_P2);
+    SetMenuLineFromId (&mLockMenuMsgInfo[3], STR_LOCK_WEAR_P3);
+    SetMenuLineFromId (&mLockMenuMsgInfo[5], STR_LOCK_OPT_NO);
+    SetMenuLineFromId (&mLockMenuMsgInfo[7], STR_LOCK_OPT_YES);
+  }
+#else
+  if (IsUnlock) {
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[1], STR_UNLOCK_P1);
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[2], STR_UNLOCK_P2);
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[3], STR_UNLOCK_P3);
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[4], STR_UNLOCK_P4);
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[6], STR_UNLOCK_OPT_NO);
+    SetMenuLineFromId (&mUnlockMenuMsgInfo[8], STR_UNLOCK_OPT_YES);
+  } else {
+    SetMenuLineFromId (&mLockMenuMsgInfo[1], STR_LOCK_P1);
+    SetMenuLineFromId (&mLockMenuMsgInfo[2], STR_LOCK_P2);
+    SetMenuLineFromId (&mLockMenuMsgInfo[3], STR_LOCK_P3);
+    SetMenuLineFromId (&mLockMenuMsgInfo[5], STR_LOCK_OPT_NO);
+    SetMenuLineFromId (&mLockMenuMsgInfo[7], STR_LOCK_OPT_YES);
+  }
+#endif
+}
+
 /**
   Draw the unlock menu
   @param[in] type               Unlock menu type
@@ -467,6 +512,7 @@ UnlockMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
   UINT32 MaxLine = 0;
   DISPLAY_MENU_TYPE MenuType = DISPLAY_MENU_UNLOCK;
 
+  PopulateUnlockLockMenuStrings (Value);
   if (Value) {
     MsgInfo = mUnlockMenuMsgInfo;
     MaxLine = ARRAY_SIZE (mUnlockMenuMsgInfo);
@@ -566,46 +612,27 @@ DisplayRpmbConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
   mRpmbConfirmMsgInfo[0].FgColor = BGR_RED;
 
   if (MenuType == DISPLAY_MENU_RPMB_RESET_ROLLBACK) {
-    AsciiStrCpyS (
-        mRpmbConfirmMsgInfo[1].Msg, sizeof (mRpmbConfirmMsgInfo[1].Msg),
-        "\n\nResetting AVB rollback indices will zero all 32 rollback index "
-        "slots (0..31) stored in RPMB DeviceInfo.\n");
-    AsciiStrCpyS (
-        mRpmbConfirmMsgInfo[2].Msg, sizeof (mRpmbConfirmMsgInfo[2].Msg),
-        "\nThis weakens anti-rollback protection until new rollback indices are "
-        "written. The device will return to the Fastboot menu without rebooting.\n");
-    AsciiStrCpyS (
-        mRpmbConfirmMsgInfo[3].Msg, sizeof (mRpmbConfirmMsgInfo[3].Msg),
-        "\nPress the Volume keys to select whether to reset rollback indices, "
-        "then the Power Button to continue.\n\n");
-    AsciiStrCpyS (mRpmbConfirmMsgInfo[5].Msg, sizeof (mRpmbConfirmMsgInfo[5].Msg),
-                  "DO NOT RESET ROLLBACK INDEX");
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[1], STR_RPMB_RESET_P1);
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[2], STR_RPMB_RESET_P2);
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[3], STR_RPMB_RESET_P3);
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[5], STR_RPMB_RESET_NO);
     mRpmbConfirmMsgInfo[5].Attribute = OPTION_ITEM;
     mRpmbConfirmMsgInfo[5].Action = RPMB_CONFIRM_CANCEL;
-    AsciiStrCpyS (mRpmbConfirmMsgInfo[7].Msg, sizeof (mRpmbConfirmMsgInfo[7].Msg),
-                  "RESET ROLLBACK INDEX");
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[7], STR_RPMB_RESET_YES);
     mRpmbConfirmMsgInfo[7].Attribute = OPTION_ITEM;
     mRpmbConfirmMsgInfo[7].Action = RPMB_CONFIRM_RESET_ROLLBACK;
   } else {
     AsciiSPrint (
         mRpmbConfirmMsgInfo[1].Msg, sizeof (mRpmbConfirmMsgInfo[1].Msg),
-        "\n\nToggling the RPMB region lock will change the device region in "
-        "RPMB DeviceInfo from %a to %a.\n",
+        PablStr (STR_RPMB_REGION_P1_FMT),
         CurrentRegion, TargetRegion);
-    AsciiStrCpyS (
-        mRpmbConfirmMsgInfo[2].Msg, sizeof (mRpmbConfirmMsgInfo[2].Msg),
-        "\nChanging the RPMB region takes effect immediately and affects regional "
-        "firmware checks. The device will return to the Fastboot menu without rebooting.\n");
-    AsciiStrCpyS (
-        mRpmbConfirmMsgInfo[3].Msg, sizeof (mRpmbConfirmMsgInfo[3].Msg),
-        "\nPress the Volume keys to select whether to toggle the RPMB region, "
-        "then the Power Button to continue.\n\n");
-    AsciiStrCpyS (mRpmbConfirmMsgInfo[5].Msg, sizeof (mRpmbConfirmMsgInfo[5].Msg),
-                  "DO NOT TOGGLE RPMB REGION");
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[2], STR_RPMB_REGION_P2);
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[3], STR_RPMB_REGION_P3);
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[5], STR_RPMB_REGION_NO);
     mRpmbConfirmMsgInfo[5].Attribute = OPTION_ITEM;
     mRpmbConfirmMsgInfo[5].Action = RPMB_CONFIRM_CANCEL;
     AsciiSPrint (mRpmbConfirmMsgInfo[7].Msg, sizeof (mRpmbConfirmMsgInfo[7].Msg),
-                 "TOGGLE REGION TO %a", TargetRegion);
+                 PablStr (STR_RPMB_REGION_YES_FMT), TargetRegion);
     mRpmbConfirmMsgInfo[7].Attribute = OPTION_ITEM;
     mRpmbConfirmMsgInfo[7].Action = RPMB_CONFIRM_TOGGLE_REGION;
   }
