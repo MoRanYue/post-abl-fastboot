@@ -1,1 +1,1 @@
-DEFINE OEM_PLATFORM_LIB_INF = QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.inf
+DEFINE OEM_PLATFORM_LIB_INF = QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.inf

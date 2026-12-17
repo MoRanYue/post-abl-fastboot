@@ -128,3 +128,14 @@ OemPlatformAppendBootParams (
   (VOID)Emit;
   (VOID)Ctx;
 }
+
+UINT32
+OemPlatformPatchFirstStageInit (
+  IN OUT UINT8  *InitBuf,
+  IN     UINTN   InitSize
+  )
+{
+  (VOID)InitBuf;
+  (VOID)InitSize;
+  return 0;
+}

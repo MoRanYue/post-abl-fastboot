@@ -1404,3 +1404,14 @@ OemPlatformAppendBootParams (
     }
   }
 }
+
+UINT32
+OemPlatformPatchFirstStageInit (
+  IN OUT UINT8  *InitBuf,
+  IN     UINTN   InitSize
+  )
+{
+  (VOID)InitBuf;
+  (VOID)InitSize;
+  return 0;
+}

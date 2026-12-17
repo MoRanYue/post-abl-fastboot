@@ -825,6 +825,20 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             f"{img_path.name}: LinuxLoader leaked 'NotSupport!' IMEI placeholder"
         )
 
+    has_xiaomi_miproduct_patch = bool(oem.get("has_xiaomi_miproduct_noavb_patch", False))
+    if has_xiaomi_miproduct_patch:
+        for s in [
+            b"InjectMiProductMountEntries\x00",
+            b"OemXiaomi: patched InjectMiProductMountEntries AVB flags",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing Xiaomi NO_AVB init patch symbol {s!r}"
+            )
+    else:
+        assert b"OemXiaomi: patched InjectMiProductMountEntries" not in ll_pe, (
+            f"{img_path.name}: LinuxLoader unexpectedly leaked Xiaomi NO_AVB init patch"
+        )
+
 
 def inspect_target_image(img_path: Path, cfg: dict) -> dict:
     boot = parse_bootimg(img_path)

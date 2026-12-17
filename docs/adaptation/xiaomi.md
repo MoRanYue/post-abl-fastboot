@@ -6,7 +6,7 @@
 
 ## 已建档机型
 
-- `sm8750/xiaomi-haotian`（Xiaomi 15 Pro / `haotian` / 内部代号 `O2`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS3.0.3.0.WOBCNXM`（Android 16）线刷包构建并完成镜像静态校验，待真机实测。具备 `OemPlatformLibNull` 中立厂商配置、`1440x3200` LTPO CMD 模式屏幕适配、`HWFence Shmem` 内存隔离、8 个 Post-ABL DXE 二进制补丁（含 `EXFG` 只读 I2C 外置电量计支持）与 BootImg v4 输出。
+- `sm8750/xiaomi-haotian`（Xiaomi 15 Pro / `haotian` / 内部代号 `O2`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS3.0.3.0.WOBCNXM`（Android 16）线刷包构建并完成镜像静态校验，已实机验证可启动 PABL-FB，并集成 `OemPlatformLibXiaomi` 厂商扩展以兼容 HyperOS 4 NO_AVB 内核引导。具备 `1440x3200` LTPO CMD 模式屏幕适配、`HWFence Shmem` 内存隔离、8 个 Post-ABL DXE 二进制补丁（含 `EXFG` 只读 I2C 外置电量计支持）与 BootImg v4 输出。
 
 ## 硬件与固件基线（Xiaomi 15 Pro / `haotian`）
 
@@ -14,7 +14,7 @@
 - SoC / 平台：Qualcomm SM8750（`Pakala`）
 - 显示面板：`1440x3200` LTPO Single-DSI Command-Mode OLED（`Panel_O2_42_02_0a_ltpo_dsc_cmd.xml` 与 `sprconfig_o2_42_02_0a_dsc_cmd.xml`，启用 `DSIEnableAutoRefresh` 与 DSC 1.2）
 - 引导分区布局：LUN4 上的 `boot_a`/`boot_b`（96 MiB）承载内核、`init_boot_a`/`init_boot_b`（8 MiB）承载通用 GKI ramdisk、`vendor_boot_a`/`vendor_boot_b`（96 MiB）与 `dtbo_a` 承载厂商 ramdisk 与设备树；原厂固件包包含 `logfs`（8 MiB）与 `misc`（4 MiB）分区
-- BootImg 与厂商库：Android Boot Image v4（`pagesize=4096`，`uefi_haotian_nosb_v4.img`），绑定 `OemPlatformLibNull.inf`（全部联想私有 `PcdOemLenovo*` 与 `PcdOemReportWifiOnlyNoImei` 保持 `FALSE`）
+- BootImg 与厂商库：Android Boot Image v4（`pagesize=4096`，`uefi_haotian_nosb_v4.img`），绑定 `OemPlatformLibXiaomi.inf`（全部联想私有 `PcdOemLenovo*` 与 `PcdOemReportWifiOnlyNoImei` 保持 `FALSE`，并启用 Xiaomi NO_AVB 一阶段 `init` 补丁扩展）
 - 字体驱动回退：`haotian` 原厂 `uefi.elf` 未打包 `FontDxe`（`ed15ffd5-bc96-4107-9118-95366600188e`），而 PABL-FB Fastboot 菜单在 `1440x3200` 分辨率下需要 `SYSFONT_3x` 等缩放位图字体包；因此从 `nubia-rm10` 复用高通 SM8750 通用纯 HII 字体驱动 `FontDxe`（仅依赖 `HiiString` / `HiiDatabase` / `HiiConfigRouting`，不访问任何硬件寄存器）
 
 ## 内存映射与 `HWFence Shmem` 隔离
@@ -34,6 +34,15 @@
 | `UEFI FD` | `0xFF300000`（`0x00400000`） | PABL-FB UEFI 固件加载区 |
 
 `PlatformConfigurationMapLib` 中的 `DloadCookieAddr`（`0x01FD9000`）与 `DRAM_CLK_PERIOD_ADDR`（`0x240BA050`）已与 `haotian` 原厂 `xbl_config.elf` 核对一致，同时关闭了多线程 FV 解压与零售自动刷写 `logfs` 等 Post-ABL 不兼容开关。
+
+## 小米厂商扩展（`OemPlatformLibXiaomi`）与 HyperOS 4 NO_AVB 适配
+
+HyperOS 4（如 `OS4.0.5.0.XOBCN`）一阶段 `/init`（或 KSU-LKM 下的 `/init.real`）在 `android::fs_mgr::ReadDefaultFstab()` 内联的 `InjectMiProductMountEntries` 中会对 `/mnt/vendor/mi_product` 动态注入 `ext4` 与 `erofs` 两个硬编码挂载项，并显式写入 `fs_mgr_flags |= 0x0004D401`（其中 bit 14 `0x4000` 为 `avb` 标志，且绑定 `vbmeta_partition = "vbmeta"`）。在 TrailingBoot NO_AVB 模式下，`vbmeta_a` 仅保留紧凑摘要或置空而不具备完整 AVB 描述符，`FirstStageMount::InitDevices()` 会因检测到该硬编码 `avb` 位而轮询 `vbmeta_a` 并触发 `BlockDevInitializer::InitDevices` 超时崩溃。
+
+`sm8750/xiaomi-haotian` 绑定的 `OemPlatformLibXiaomi` 在 `BootLinux` 触发 `ShouldStripFirstStageAvb()` 时，通过 `OemPlatformPatchFirstStageInit()` 对内存中的一阶段 `init` / `init.real` ELF 镜像执行按需特征扫描与热补丁：
+
+- 仅当 ELF 中存在 `"InjectMiProductMountEntries"` 符号特征串时才启用扫描（HyperOS 3 不触发，安全跳过）。
+- 匹配装载 `0x0004D401` 的 AArch64 指令对（`MOVZ Wd, #0xD401` + `MOVK Wd, #0x4, LSL #16` 及其反序形式），将低 16 位立即数改写为 `0x9401`（即 `0x0004D401 -> 0x00049401`），精准清除 bit 14 `avb` 标志位并保留其余标志（`wait`、`first_stage_mount`、`slotselect`、`logical`、`nofail`）。
 
 ## Post-ABL DXE 二进制兼容性补丁（共 8 个驱动）
 

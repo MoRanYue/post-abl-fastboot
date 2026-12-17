@@ -132,4 +132,10 @@ OemPlatformAppendBootParams (
   IN VOID                   *Ctx
   );
 
+UINT32
+OemPlatformPatchFirstStageInit (
+  IN OUT UINT8  *InitBuf,
+  IN     UINTN   InitSize
+  );
+
 #endif /* __OEM_PLATFORM_LIB_H__ */

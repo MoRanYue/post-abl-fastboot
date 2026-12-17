@@ -1197,7 +1197,7 @@
                  UINT64 Address,
 --- a/QcomModulePkg/Include/Library/OemPlatformLib.h
 +++ b/QcomModulePkg/Include/Library/OemPlatformLib.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,141 @@
 +#ifndef __OEM_PLATFORM_LIB_H__
 +#define __OEM_PLATFORM_LIB_H__
 +
@@ -1330,6 +1330,12 @@
 +  IN CONST OEM_BOOT_OPS     *Ops,
 +  IN OEM_BOOT_PARAM_EMITTER  Emit,
 +  IN VOID                   *Ctx
++  );
++
++UINT32
++OemPlatformPatchFirstStageInit (
++  IN OUT UINT8  *InitBuf,
++  IN     UINTN   InitSize
 +  );
 +
 +#endif /* __OEM_PLATFORM_LIB_H__ */
@@ -2293,10 +2299,11 @@
  #include "BootStats.h"
  #include "UpdateDeviceTree.h"
  #include "Board.h"
-@@ -87,6 +92,13 @@
+@@ -87,6 +92,14 @@
  #include "libfdt.h"
  #include "Bootconfig.h"
  #include <ufdt_overlay.h>
++#include <Library/OemPlatformLib.h>
 +#include "NoAvbPreInitBlob.h"
 +
 +extern BOOLEAN
@@ -2307,7 +2314,7 @@
  
  #ifndef DISABLE_KERNEL_PROTOCOL
  #include <Protocol/EFIKernelInterface.h>
-@@ -103,6 +115,596 @@
+@@ -103,6 +116,596 @@
  UINT32 NumUpdPartitions;
  BOOLEAN UpdRamPartitionsAvail = FALSE;
  
@@ -2904,7 +2911,7 @@
  STATIC VOID
  SetLinuxBootCpu (UINT32 BootCpu)
  {
-@@ -173,6 +775,11 @@
+@@ -173,6 +776,11 @@
    EFI_STATUS Status;
    EFI_STATUS SizeStatus;
    UINTN DataSize = 0;
@@ -2916,7 +2923,7 @@
  
    DataSize = sizeof (*KernelLoadAddr);
    Status = gRT->GetVariable ((CHAR16 *)L"KernelBaseAddr", &gQcomTokenSpaceGuid,
-@@ -182,8 +789,34 @@
+@@ -182,8 +790,34 @@
    SizeStatus = gRT->GetVariable ((CHAR16 *)L"KernelSize", &gQcomTokenSpaceGuid,
                                NULL, &DataSize, KernelSizeReserved);
  
@@ -2953,7 +2960,7 @@
  }
  
  #ifdef ENABLE_EARLY_SERVICES
-@@ -319,13 +952,22 @@
+@@ -319,13 +953,22 @@
       and DT maximum supported size. This allows best possible utilization
       of buffer for kernel relocation and take care of dynamic change in size
       of ramdisk. Add pagesize as a buffer space */
@@ -2983,7 +2990,7 @@
    BootParamlistPtr->DeviceTreeLoadAddr = (BootParamlistPtr->RamdiskLoadAddr -
                                            (DT_SIZE_2MB +
                                            BootParamlistPtr->PageSize));
-@@ -444,7 +1086,7 @@
+@@ -444,7 +1087,7 @@
      }
    }
  
@@ -2992,7 +2999,7 @@
    PartitionNameLen = AsciiStrLen (PartitionNameAscii);
    if (Info->MultiSlotBoot)
      PartitionNameLen -= (MAX_SLOT_SUFFIX_SZ - 1);
-@@ -1196,6 +1838,1111 @@
+@@ -1196,6 +1839,1111 @@
  }
  #endif
  
@@ -4104,7 +4111,7 @@
  STATIC EFI_STATUS
  LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
  {
-@@ -1285,6 +3032,174 @@
+@@ -1285,6 +3033,191 @@
  
    RamdiskLoadAddr +=BootParamlistPtr->RamdiskSize;
  
@@ -4140,6 +4147,7 @@
 +        UINTN ErofsImgLen = 0;
 +        CONST CHAR8 *InitHookMode = "fstab-only";
 +        UINT32 InitExecvHits = 0;
++        UINT32 OemInitPatchHits = 0;
 +        UINT8 *CpioBuf = NULL;
 +        UINTN CpioLen = 0;
 +
@@ -4169,6 +4177,7 @@
 +            if (PatchedInitBuf != NULL) {
 +              CopyMem (PatchedInitBuf, OrigRealInit, OrigRealInitSize);
 +              InitExecvHits = PatchFirstStageInitExecv (PatchedInitBuf, OrigRealInitSize);
++              OemInitPatchHits = OemPlatformPatchFirstStageInit (PatchedInitBuf, OrigRealInitSize);
 +              if (InitExecvHits > 0) {
 +                Entries[EntryCount].Path = "init.real";
 +                Entries[EntryCount].Data = PatchedInitBuf;
@@ -4188,6 +4197,13 @@
 +                Entries[EntryCount].Mode = 0x000081EDU;
 +                EntryCount++;
 +                InitHookMode = "ksu-lkm";
++              } else if (OemInitPatchHits > 0) {
++                Entries[EntryCount].Path = "init.real";
++                Entries[EntryCount].Data = PatchedInitBuf;
++                Entries[EntryCount].Size = OrigRealInitSize;
++                Entries[EntryCount].Mode = 0x000081EDU;
++                EntryCount++;
++                InitHookMode = "oem-init-only";
 +              } else {
 +                FreePool (PatchedInitBuf);
 +                PatchedInitBuf = NULL;
@@ -4198,6 +4214,7 @@
 +            if (PatchedInitBuf != NULL) {
 +              CopyMem (PatchedInitBuf, OrigInit, OrigInitSize);
 +              InitExecvHits = PatchFirstStageInitExecv (PatchedInitBuf, OrigInitSize);
++              OemInitPatchHits = OemPlatformPatchFirstStageInit (PatchedInitBuf, OrigInitSize);
 +              if (InitExecvHits > 0) {
 +                Entries[EntryCount].Path = "init.pabl";
 +                Entries[EntryCount].Data = PatchedInitBuf;
@@ -4211,6 +4228,13 @@
 +                Entries[EntryCount].Mode = 0x000081EDU;
 +                EntryCount++;
 +                InitHookMode = "stock-or-gki";
++              } else if (OemInitPatchHits > 0) {
++                Entries[EntryCount].Path = "init";
++                Entries[EntryCount].Data = PatchedInitBuf;
++                Entries[EntryCount].Size = OrigInitSize;
++                Entries[EntryCount].Mode = 0x000081EDU;
++                EntryCount++;
++                InitHookMode = "oem-init-only";
 +              } else {
 +                FreePool (PatchedInitBuf);
 +                PatchedInitBuf = NULL;
@@ -4247,8 +4271,8 @@
 +            RamdiskLoadAddr += CpioLen;
 +            TotalRamdiskSize += (UINT32)CpioLen;
 +            DEBUG ((EFI_D_WARN,
-+                    "BootLinux: appended no-vbmeta CPIO overlay for %a (patched=%u emmc_skipped=%u mode=%a execv=%u erofs=%uB cpio=%uB)\n",
-+                    FstabPath, PatchedLines, CommentedEmmc, InitHookMode, InitExecvHits, (UINT32)ErofsImgLen, (UINT32)CpioLen));
++                    "BootLinux: appended no-vbmeta CPIO overlay for %a (patched=%u emmc_skipped=%u mode=%a execv=%u oem_init=%u erofs=%uB cpio=%uB)\n",
++                    FstabPath, PatchedLines, CommentedEmmc, InitHookMode, InitExecvHits, OemInitPatchHits, (UINT32)ErofsImgLen, (UINT32)CpioLen));
 +          } else {
 +            DEBUG ((EFI_D_ERROR,
 +                    "BootLinux: no room for CPIO overlay (%uB)\n",
@@ -4279,7 +4303,7 @@
  #ifdef PVMFW_BCC
    PvmFwLoadAddr = BootParamlistPtr->PvmFwLoadAddr;
  
-@@ -1351,20 +3266,127 @@
+@@ -1351,20 +3284,127 @@
          VDtbSizePageAligned+
          VRamdiskTablesizePageAligned);
  
@@ -4421,7 +4445,7 @@
      }
  
      if (End == 0) {
-@@ -1374,13 +3396,25 @@
+@@ -1374,13 +3414,25 @@
        TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
      }
    }
@@ -4453,7 +4477,7 @@
    }
  
    return EFI_SUCCESS;
-@@ -1552,6 +3586,54 @@
+@@ -1552,6 +3604,54 @@
    return EFI_SUCCESS;
  }
  
@@ -4508,7 +4532,7 @@
  EFI_STATUS
  BootLinux (BootInfo *Info)
  {
-@@ -1571,14 +3653,15 @@
+@@ -1571,14 +3671,15 @@
    /*Boot Image header information variables*/
    CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
    BOOLEAN IsModeSwitch = FALSE;
@@ -4526,7 +4550,7 @@
    VOID *StackBase = NULL;
    VOID **StackCurrent = NULL;
  #endif
-@@ -1782,6 +3865,14 @@
+@@ -1782,6 +3883,14 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
@@ -4541,7 +4565,7 @@
    SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
    Status = GZipPkgCheck (&BootParamlistPtr);
    if (Status != EFI_SUCCESS) {
-@@ -1835,6 +3926,15 @@
+@@ -1835,6 +3944,15 @@
        (EFI_D_VERBOSE, "Device Tree Load Address: 0x%x\n",
                               BootParamlistPtr.DeviceTreeLoadAddr));
  
@@ -4557,7 +4581,7 @@
    if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
      BootDevImage = TRUE;
    }
-@@ -1882,12 +3982,99 @@
+@@ -1882,12 +4000,99 @@
      return Status;
    }
  
@@ -4657,7 +4681,7 @@
  #ifdef VERFIEID_BOOT_LE
    FreeVerifiedBootResource (Info);
  #endif
-@@ -1908,24 +4095,35 @@
+@@ -1908,24 +4113,35 @@
  
    if ((Status != EFI_SUCCESS) ||
        (KernIntf == NULL)) {
@@ -4707,7 +4731,7 @@
    }
  #endif
  
-@@ -1933,58 +4131,135 @@
+@@ -1933,58 +4149,135 @@
      SetLinuxBootCpu (BootCpuId);
    }
  
@@ -6829,12 +6853,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     103U
-+#define PABL_FB_VERSION_CODE_STR "103"
++#define PABL_FB_VERSION_CODE     104U
++#define PABL_FB_VERSION_CODE_STR "104"
 +#define PABL_FB_VERSION_NAME     "v0.3.0-dev"
-+#define PABL_FB_GIT_SHA1         "c6cf1eb"
++#define PABL_FB_GIT_SHA1         "9aafdca"
 +#define PABL_FB_BUILD_DATE       "2026-12-17"
-+#define PABL_FB_VERSION_STR      "v0.3.0-dev (#103, c6cf1eb, 2026-12-17)"
++#define PABL_FB_VERSION_STR      "v0.3.0-dev (#104, 9aafdca, 2026-12-17)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -18043,7 +18067,7 @@
    }
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.c
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.c
-@@ -0,0 +1,1406 @@
+@@ -0,0 +1,1417 @@
 +#include <Library/BaseLib.h>
 +#include <Library/BaseMemoryLib.h>
 +#include <Library/DebugLib.h>
@@ -19450,6 +19474,17 @@
 +    }
 +  }
 +}
++
++UINT32
++OemPlatformPatchFirstStageInit (
++  IN OUT UINT8  *InitBuf,
++  IN     UINTN   InitSize
++  )
++{
++  (VOID)InitBuf;
++  (VOID)InitSize;
++  return 0;
++}
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.inf
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibLenovo.inf
 @@ -0,0 +1,32 @@
@@ -19487,7 +19522,7 @@
 +  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.c
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.c
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,141 @@
 +#include <Library/BaseLib.h>
 +#include <Library/OemPlatformLib.h>
 +#include <Library/PrintLib.h>
@@ -19618,6 +19653,17 @@
 +  (VOID)Emit;
 +  (VOID)Ctx;
 +}
++
++UINT32
++OemPlatformPatchFirstStageInit (
++  IN OUT UINT8  *InitBuf,
++  IN     UINTN   InitSize
++  )
++{
++  (VOID)InitBuf;
++  (VOID)InitSize;
++  return 0;
++}
 --- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.inf
 +++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.inf
 @@ -0,0 +1,18 @@
@@ -19638,6 +19684,258 @@
 +
 +[LibraryClasses]
 +  BaseLib
++  PrintLib
+--- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.c
++++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.c
+@@ -0,0 +1,226 @@
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/DebugLib.h>
++#include <Library/OemPlatformLib.h>
++#include <Library/PrintLib.h>
++
++STATIC BOOLEAN
++ContainsAsciiMarker (
++  IN CONST UINT8  *Buf,
++  IN UINTN         BufSize,
++  IN CONST CHAR8  *Marker,
++  IN UINTN         MarkerLen
++  )
++{
++  UINTN i;
++
++  if ((Buf == NULL) || (Marker == NULL) || (MarkerLen == 0) ||
++      (BufSize < MarkerLen)) {
++    return FALSE;
++  }
++
++  for (i = 0; i <= BufSize - MarkerLen; i++) {
++    if ((Buf[i] == (UINT8)Marker[0]) &&
++        (CompareMem (Buf + i, Marker, MarkerLen) == 0)) {
++      return TRUE;
++    }
++  }
++
++  return FALSE;
++}
++
++EFI_STATUS
++OemPlatformGetSerialNum (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *SerialBuf,
++  IN  UINT32              BufLen
++  )
++{
++  (VOID)Ops;
++  if ((SerialBuf != NULL) && (BufLen > 0)) {
++    SerialBuf[0] = '\0';
++  }
++  return EFI_UNSUPPORTED;
++}
++
++BOOLEAN
++OemPlatformIsProtectedPartition (
++  IN CONST CHAR16 *PartitionName
++  )
++{
++  (VOID)PartitionName;
++  return FALSE;
++}
++
++VOID
++OemPlatformPublishFastbootVars (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  (VOID)Ops;
++}
++
++VOID
++OemPlatformRegisterFastbootCmds (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  (VOID)Ops;
++}
++
++VOID
++OemPlatformRefreshRpmbVars (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  (VOID)Ops;
++}
++
++VOID
++OemPlatformAppendRpmbInfo (
++  IN CONST OEM_FASTBOOT_OPS *Ops
++  )
++{
++  (VOID)Ops;
++}
++
++BOOLEAN
++OemPlatformFormatBuildDisplayIdLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize
++  )
++{
++  (VOID)Ops;
++  if ((Msg != NULL) && (MsgSize > 0)) {
++    Msg[0] = '\0';
++  }
++  return FALSE;
++}
++
++VOID
++OemPlatformFormatSerialLine (
++  IN  CONST CHAR8 *SerialStr,
++  OUT CHAR8       *Msg,
++  IN  UINTN        MsgSize
++  )
++{
++  if ((Msg == NULL) || (MsgSize == 0)) {
++    return;
++  }
++  AsciiSPrint (Msg, MsgSize, "Serialno - %a",
++               (SerialStr != NULL) ? SerialStr : "");
++}
++
++BOOLEAN
++OemPlatformFormatSecondarySerialLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize
++  )
++{
++  (VOID)Ops;
++  if ((Msg != NULL) && (MsgSize > 0)) {
++    Msg[0] = '\0';
++  }
++  return FALSE;
++}
++
++BOOLEAN
++OemPlatformFormatRegionLine (
++  IN  CONST OEM_BOOT_OPS *Ops,
++  OUT CHAR8              *Msg,
++  IN  UINTN               MsgSize,
++  OUT OEM_UI_COLOR       *OutColor
++  )
++{
++  (VOID)Ops;
++  if ((Msg != NULL) && (MsgSize > 0)) {
++    Msg[0] = '\0';
++  }
++  if (OutColor != NULL) {
++    *OutColor = OEM_UI_COLOR_WHITE;
++  }
++  return FALSE;
++}
++
++VOID
++OemPlatformAppendBootParams (
++  IN CONST OEM_BOOT_OPS     *Ops,
++  IN OEM_BOOT_PARAM_EMITTER  Emit,
++  IN VOID                   *Ctx
++  )
++{
++  (VOID)Ops;
++  (VOID)Emit;
++  (VOID)Ctx;
++}
++
++UINT32
++OemPlatformPatchFirstStageInit (
++  IN OUT UINT8  *InitBuf,
++  IN     UINTN   InitSize
++  )
++{
++  STATIC CONST CHAR8 MiProductMarker[] = "InjectMiProductMountEntries";
++  UINTN Offset;
++  UINT32 Hits = 0;
++
++  if ((InitBuf == NULL) || (InitSize < 64)) {
++    return 0;
++  }
++
++  /* Require AArch64 ELF binary */
++  if ((InitBuf[0] != 0x7FU) || (InitBuf[1] != 'E') ||
++      (InitBuf[2] != 'L')  || (InitBuf[3] != 'F')) {
++    return 0;
++  }
++
++  /* Only patch HyperOS init binaries containing InjectMiProductMountEntries */
++  if (!ContainsAsciiMarker (InitBuf, InitSize, MiProductMarker, sizeof (MiProductMarker) - 1)) {
++    return 0;
++  }
++
++  for (Offset = 0; Offset + 4 <= InitSize; Offset += 4) {
++    UINT32 Insn = 0;
++    UINT32 Rd;
++    UINTN Delta;
++
++    CopyMem (&Insn, InitBuf + Offset, sizeof (Insn));
++    if ((Insn & 0xFFFFFFE0U) == 0x529A8020U) {
++      /* MOVZ Wd, #0xD401 followed by MOVK Wd, #0x4, LSL #16 -> clear AVB bit 14 (0x4000) */
++      Rd = Insn & 0x1FU;
++      for (Delta = 4; (Delta <= 64) && (Offset + Delta + 4 <= InitSize); Delta += 4) {
++        UINT32 NextInsn = 0;
++        CopyMem (&NextInsn, InitBuf + Offset + Delta, sizeof (NextInsn));
++        if (NextInsn == (0x72A00080U | Rd)) {
++          UINT32 PatchedInsn = 0x52928020U | Rd;
++          CopyMem (InitBuf + Offset, &PatchedInsn, sizeof (PatchedInsn));
++          DEBUG ((EFI_D_WARN,
++                  "OemXiaomi: patched InjectMiProductMountEntries AVB flags @ 0x%lx (w%u, 0x0004D401 -> 0x00049401)\n",
++                  (UINT64)Offset, Rd));
++          Hits++;
++          break;
++        }
++      }
++    } else if ((Insn & 0xFFFFFFE0U) == 0x52A00080U) {
++      /* MOVZ Wd, #0x4, LSL #16 followed by MOVK Wd, #0xD401 -> clear AVB bit 14 (0x4000) */
++      Rd = Insn & 0x1FU;
++      for (Delta = 4; (Delta <= 64) && (Offset + Delta + 4 <= InitSize); Delta += 4) {
++        UINT32 NextInsn = 0;
++        CopyMem (&NextInsn, InitBuf + Offset + Delta, sizeof (NextInsn));
++        if (NextInsn == (0x729A8020U | Rd)) {
++          UINT32 PatchedInsn = 0x72928020U | Rd;
++          CopyMem (InitBuf + Offset + Delta, &PatchedInsn, sizeof (PatchedInsn));
++          DEBUG ((EFI_D_WARN,
++                  "OemXiaomi: patched InjectMiProductMountEntries AVB flags @ 0x%lx (w%u, 0x0004D401 -> 0x00049401)\n",
++                  (UINT64)(Offset + Delta), Rd));
++          Hits++;
++          break;
++        }
++      }
++    }
++  }
++
++  return Hits;
++}
+--- a/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.inf
++++ b/QcomModulePkg/Library/OemPlatformLib/OemPlatformLibXiaomi.inf
+@@ -0,0 +1,20 @@
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = OemPlatformLibXiaomi
++  FILE_GUID                      = 8c4e2a91-7b35-4d18-a6f2-9d0e5b1c3a47
++  MODULE_TYPE                    = BASE
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = OemPlatformLib
++
++[Sources]
++  OemPlatformLibXiaomi.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  QcomModulePkg/QcomModulePkg.dec
++
++[LibraryClasses]
++  BaseLib
++  BaseMemoryLib
++  DebugLib
 +  PrintLib
 --- a/QcomModulePkg/Library/StackCanary/StackCanary.inf
 +++ b/QcomModulePkg/Library/StackCanary/StackCanary.inf

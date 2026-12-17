@@ -92,6 +92,7 @@
 #include "libfdt.h"
 #include "Bootconfig.h"
 #include <ufdt_overlay.h>
+#include <Library/OemPlatformLib.h>
 #include "NoAvbPreInitBlob.h"
 
 extern BOOLEAN
@@ -3064,6 +3065,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
         UINTN ErofsImgLen = 0;
         CONST CHAR8 *InitHookMode = "fstab-only";
         UINT32 InitExecvHits = 0;
+        UINT32 OemInitPatchHits = 0;
         UINT8 *CpioBuf = NULL;
         UINTN CpioLen = 0;
 
@@ -3093,6 +3095,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
             if (PatchedInitBuf != NULL) {
               CopyMem (PatchedInitBuf, OrigRealInit, OrigRealInitSize);
               InitExecvHits = PatchFirstStageInitExecv (PatchedInitBuf, OrigRealInitSize);
+              OemInitPatchHits = OemPlatformPatchFirstStageInit (PatchedInitBuf, OrigRealInitSize);
               if (InitExecvHits > 0) {
                 Entries[EntryCount].Path = "init.real";
                 Entries[EntryCount].Data = PatchedInitBuf;
@@ -3112,6 +3115,13 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
                 Entries[EntryCount].Mode = 0x000081EDU;
                 EntryCount++;
                 InitHookMode = "ksu-lkm";
+              } else if (OemInitPatchHits > 0) {
+                Entries[EntryCount].Path = "init.real";
+                Entries[EntryCount].Data = PatchedInitBuf;
+                Entries[EntryCount].Size = OrigRealInitSize;
+                Entries[EntryCount].Mode = 0x000081EDU;
+                EntryCount++;
+                InitHookMode = "oem-init-only";
               } else {
                 FreePool (PatchedInitBuf);
                 PatchedInitBuf = NULL;
@@ -3122,6 +3132,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
             if (PatchedInitBuf != NULL) {
               CopyMem (PatchedInitBuf, OrigInit, OrigInitSize);
               InitExecvHits = PatchFirstStageInitExecv (PatchedInitBuf, OrigInitSize);
+              OemInitPatchHits = OemPlatformPatchFirstStageInit (PatchedInitBuf, OrigInitSize);
               if (InitExecvHits > 0) {
                 Entries[EntryCount].Path = "init.pabl";
                 Entries[EntryCount].Data = PatchedInitBuf;
@@ -3135,6 +3146,13 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
                 Entries[EntryCount].Mode = 0x000081EDU;
                 EntryCount++;
                 InitHookMode = "stock-or-gki";
+              } else if (OemInitPatchHits > 0) {
+                Entries[EntryCount].Path = "init";
+                Entries[EntryCount].Data = PatchedInitBuf;
+                Entries[EntryCount].Size = OrigInitSize;
+                Entries[EntryCount].Mode = 0x000081EDU;
+                EntryCount++;
+                InitHookMode = "oem-init-only";
               } else {
                 FreePool (PatchedInitBuf);
                 PatchedInitBuf = NULL;
@@ -3171,8 +3189,8 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
             RamdiskLoadAddr += CpioLen;
             TotalRamdiskSize += (UINT32)CpioLen;
             DEBUG ((EFI_D_WARN,
-                    "BootLinux: appended no-vbmeta CPIO overlay for %a (patched=%u emmc_skipped=%u mode=%a execv=%u erofs=%uB cpio=%uB)\n",
-                    FstabPath, PatchedLines, CommentedEmmc, InitHookMode, InitExecvHits, (UINT32)ErofsImgLen, (UINT32)CpioLen));
+                    "BootLinux: appended no-vbmeta CPIO overlay for %a (patched=%u emmc_skipped=%u mode=%a execv=%u oem_init=%u erofs=%uB cpio=%uB)\n",
+                    FstabPath, PatchedLines, CommentedEmmc, InitHookMode, InitExecvHits, OemInitPatchHits, (UINT32)ErofsImgLen, (UINT32)CpioLen));
           } else {
             DEBUG ((EFI_D_ERROR,
                     "BootLinux: no room for CPIO overlay (%uB)\n",
