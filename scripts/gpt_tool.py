@@ -406,6 +406,15 @@ def classify_layout(gpt: GptImage) -> str:
     return "other"
 
 
+def is_unexpanded_last_parti(entry: GptEntry, gpt: GptImage) -> bool:
+    return (
+        entry.name == "last_parti"
+        and entry.type_guid == b"\x00" * 16
+        and entry.first_lba == gpt.last_usable_lba + 1
+        and entry.last_lba == gpt.last_usable_lba
+    )
+
+
 def verify_gpt(
     gpt: GptImage,
     expect_layout: str = "any",
@@ -453,6 +462,13 @@ def verify_gpt(
         else:
             seen_names[e.name] = e.index
 
+        if is_unexpanded_last_parti(e, gpt):
+            warnings.append(
+                f"Entry {e.index} ('last_parti') is an unexpanded Qualcomm factory placeholder "
+                f"(LBA {e.first_lba}..{e.last_lba}); pass --disk-sectors <N> to expand it if flashing raw without patch4.xml."
+            )
+            continue
+
         if e.first_lba > e.last_lba:
             errors.append(f"Entry {e.index} ('{e.name}') has first_lba={e.first_lba} > last_lba={e.last_lba}.")
         if e.first_lba < gpt.first_usable_lba or e.last_lba > gpt.last_usable_lba:
@@ -493,6 +509,13 @@ def verify_gpt(
         warnings.append("boot_a/boot_b have zeroed A/B attribute bits; active slot inferred from TypeGUID.")
 
     layout = classify_layout(gpt)
+    vb_b = gpt.find_entry("vbmeta_b")
+    if layout == "unified-3hole" and vb_b is not None:
+        if active_slot == "a" and vb_b.type_guid != INACTIVE_TYPE_GUID:
+            errors.append("Unified-3hole layout with active slot 'a', but vbmeta_b does not have INACTIVE TypeGUID.")
+        elif active_slot == "b" and vb_b.type_guid == INACTIVE_TYPE_GUID:
+            errors.append("Unified-3hole layout with active slot 'b', but vbmeta_b has INACTIVE TypeGUID.")
+
     if expect_layout != "any" and layout != expect_layout:
         errors.append(f"Layout mismatch: got '{layout}', expected '{expect_layout}'.")
     if expect_slot != "any" and active_slot != expect_slot:
@@ -545,14 +568,14 @@ def switch_active_slot(
             if ea is not None and eb is not None:
                 ea.type_guid, eb.type_guid = eb.type_guid, ea.type_guid
 
-        # Special case: unified-3hole GPT has vbmeta_b without vbmeta_a.
-        vb_a = by_name.get("vbmeta_a")
-        vb_b = by_name.get("vbmeta_b")
-        if vb_a is None and vb_b is not None:
-            if target_slot == "b":
-                vb_b.type_guid = VBMETA_ACTIVE_TYPE_GUID
-            else:
-                vb_b.type_guid = INACTIVE_TYPE_GUID
+    # Special case: unified-3hole GPT has vbmeta_b without vbmeta_a.
+    vb_a = gpt.find_entry("vbmeta_a")
+    vb_b = gpt.find_entry("vbmeta_b")
+    if vb_a is None and vb_b is not None:
+        if target_slot == "b":
+            vb_b.type_guid = VBMETA_ACTIVE_TYPE_GUID
+        else:
+            vb_b.type_guid = INACTIVE_TYPE_GUID
 
     # Set Qualcomm A/B attribute bits while preserving non-A/B flags (bits 0, 60, etc.)
     active_boot_bits = (
@@ -821,16 +844,20 @@ def cmd_patch(args: argparse.Namespace) -> int:
         if lp is not None and (lp.first_lba > lp.last_lba or lp.last_lba == old_last_usable):
             lp.last_lba = base_gpt.last_usable_lba
 
+    if args.both and args.slot is not None and args.slot != "both":
+        raise SystemExit(f"ERROR: --both cannot be combined with --slot {args.slot}.")
+    effective_slot = "both" if args.both else (args.slot or "keep")
+
     slots_to_emit: list[str]
-    if args.slot == "keep":
+    if effective_slot == "keep":
         slots_to_emit = ["keep"]
-    elif args.slot in ("a", "b"):
-        slots_to_emit = [args.slot]
+    elif effective_slot in ("a", "b"):
+        slots_to_emit = [effective_slot]
     else:
         slots_to_emit = ["a", "b"]
 
     if len(slots_to_emit) > 1 and args.output:
-        raise SystemExit("ERROR: -o/--output cannot be used with --slot both; use --out-dir instead.")
+        raise SystemExit("ERROR: -o/--output cannot be used with --both / --slot both; use --out-dir instead.")
 
     out_dir = Path(args.out_dir) if args.out_dir else input_path.parent
     generated: list[Path] = []
@@ -892,6 +919,8 @@ def cmd_patch(args: argparse.Namespace) -> int:
             f"Wrote {out_path} (layout={ver['layout']}, active_slot={ver['active_slot']}, "
             f"removed={removed or 'none'}, sha256={sha256_bytes(out_bytes)[:16]}...)"
         )
+        for w in ver["warnings"]:
+            print(f"  WARN: {w}")
 
         if args.with_backup:
             bak_gpt = check_gpt.build_backup_image()
@@ -907,7 +936,7 @@ def cmd_patch(args: argparse.Namespace) -> int:
                 f"part_entry_lba={bak_gpt.part_entry_lba}, sha256={sha256_bytes(bak_bytes)[:16]}...)"
             )
 
-    if switched_any or args.slot in ("a", "b", "both"):
+    if switched_any or effective_slot in ("a", "b", "both"):
         print(
             "NOTE: On UFS devices, switching active slot via LUN4 GPT must match UFS Boot LUN "
             "(Slot A -> LUN 1 / xbl_a, Slot B -> LUN 2 / xbl_b) if changing boot slot in EDL."
@@ -959,8 +988,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_pat.add_argument(
         "--slot",
         choices=("keep", "a", "b", "both"),
-        default="keep",
-        help="Target active slot (default: keep existing)",
+        default=None,
+        help="Target active slot (default: keep existing; --both is shorthand for --slot both)",
+    )
+    p_pat.add_argument(
+        "--both",
+        action="store_true",
+        help="Shorthand for --slot both: emit both Slot A and Slot B patched GPT images",
     )
     p_pat.add_argument("-o", "--output", default="", help="Output file path (single-slot modes only)")
     p_pat.add_argument("--out-dir", default="", help="Output directory (default: input parent)")

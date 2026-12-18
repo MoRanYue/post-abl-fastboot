@@ -7,13 +7,16 @@ against declarative per-device profiles under config/devices/<soc>/<device>.json
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
 import hashlib
+import io
 import json
 import lzma
 import re
 import struct
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -1358,6 +1361,82 @@ def verify_gpt4_templates() -> dict:
             "part_count": ver["part_count"],
             "ok": True,
         }
+
+    base_a = part_dir / "Both_GPT_main4_A.bin"
+    if base_a.is_file():
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            factory = gpt_tool.parse_gpt_bytes(base_a.read_bytes())
+            lp = factory.find_entry("last_parti")
+            assert lp is not None, "Both_GPT_main4_A.bin missing last_parti"
+            prev_last = max(
+                e.last_lba for e in factory.entries if not e.is_empty and e.name != "last_parti"
+            )
+            factory.last_usable_lba = prev_last
+            factory.backup_lba = prev_last + 5
+            lp.first_lba = prev_last + 1
+            lp.last_lba = prev_last
+            for e in factory.entries:
+                if not e.is_empty:
+                    e.attrs &= ~gpt_tool.PART_ATT_AB_ALL_MASK
+            factory.recompute_crcs()
+
+            factory_path = tmp_dir / "factory_gpt_main4.bin"
+            factory_path.write_bytes(factory.serialize())
+
+            f_ver = gpt_tool.verify_gpt(gpt_tool.parse_gpt_bytes(factory_path.read_bytes()))
+            assert f_ver["ok"], f"Synthetic factory GPT verify failed: {f_ver['errors']}"
+            assert f_ver["active_slot"] == "a" and f_ver["active_slot_source"] == "type_guid"
+            assert any("last_parti" in w for w in f_ver["warnings"])
+
+            out_dir = tmp_dir / "both_out"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gpt_tool.main(
+                    ["patch", str(factory_path), "--both", "--with-backup", "--out-dir", str(out_dir)]
+                )
+            assert rc == 0
+            for fname, exp_slot in (
+                ("Both_GPT_main4_A.bin", "a"),
+                ("Both_GPT_backup4_A.bin", "a"),
+                ("Both_GPT_main4_B.bin", "b"),
+                ("Both_GPT_backup4_B.bin", "b"),
+            ):
+                p = out_dir / fname
+                assert p.is_file(), f"Missing {fname}"
+                v = gpt_tool.verify_gpt(
+                    gpt_tool.parse_gpt_bytes(p.read_bytes()),
+                    expect_layout="unified-3hole",
+                    expect_slot=exp_slot,
+                )
+                assert v["ok"], f"{fname} verification failed: {v['errors']}"
+
+            out_dir_exp = tmp_dir / "both_expanded"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gpt_tool.main(
+                    [
+                        "patch",
+                        str(factory_path),
+                        "--both",
+                        "--disk-sectors",
+                        "1048576",
+                        "--out-dir",
+                        str(out_dir_exp),
+                    ]
+                )
+            assert rc == 0
+            for fname, exp_slot in (
+                ("Both_GPT_main4_A.bin", "a"),
+                ("Both_GPT_main4_B.bin", "b"),
+            ):
+                g_exp = gpt_tool.parse_gpt_bytes((out_dir_exp / fname).read_bytes())
+                v_exp = gpt_tool.verify_gpt(
+                    g_exp, expect_layout="unified-3hole", expect_slot=exp_slot
+                )
+                assert v_exp["ok"] and not v_exp["warnings"], f"{fname} expanded verify: {v_exp}"
+                lp_exp = g_exp.find_entry("last_parti")
+                assert lp_exp is not None and lp_exp.first_lba <= lp_exp.last_lba == 1048570
+
+        results["gpt_tool_both_self_test"] = "passed"
     return results
 
 
