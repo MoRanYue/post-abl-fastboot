@@ -12,6 +12,7 @@
 /output/
 /android_ota/build/
 /android_ota/output/
+/tools/fastboot_ui_sim/build/
 
 # Python / build temporary artifacts
 __pycache__/

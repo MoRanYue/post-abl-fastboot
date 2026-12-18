@@ -9,18 +9,18 @@
 > [!CAUTION]
 > 本项目仍处于早期实验阶段（Alpha）。
 >
-> 电池温控安全警告：在软件层温控未介入当前机型运行环境的情况下，请勿在高温、低温、散热受阻或无人看管的情况下长时间停留在 Fastboot / UEFI 界面连接电源或充电，以免电池过热、鼓包、起火损坏设备或造成人身伤害（进入操作系统或回到原厂引导后不受此限制）。
+> 电池安全警告：不充分的温控和充电设置可能导致意外伤害或者设备掉电，请勿在无人看管时长期令设备处于 PABL-FB 或在 PABL-FB 充电！
 
 ## 支持设备与适配状态
 
-项目核心代码已与具体硅片及厂商特性解耦，支持按 SoC 与设备档案扩展多款机型：
+| 设备档案 | 机型与代号 | SoC 平台 | 状态 |
+| --- | --- | --- | --- |
+| `sm8750/lenovo-tb522` | Lenovo Legion Tab Y900 13"（TB522FU / mojito） | SM8750 | ✅ |
+| `sm8750/xiaomi-haotian` | Xiaomi 15 Pro（haotian / O2） | SM8750 | ✅ |
+| `sm8750/xiaomi-dada` | Xiaomi 15（dada / O3） | SM8750 | ✅ |
+| `sm8750/nubia-rm10` | Nubia RedMagic 10 Pro（NX789S） | SM8750 | / |
 
-| 设备档案 | 机型与代号 | SoC 平台 | 状态 | 说明 |
-| --- | --- | --- | --- | --- |
-| `sm8750/lenovo-tb522` | Lenovo Legion Tab Y900 13"（TB522FU / mojito） | SM8750 | 已实机验证 | 完整支持、BootImg v4、含联想可选扩展与三洞 OTA 桥接 |
-| `sm8750/xiaomi-haotian` | Xiaomi 15 Pro（haotian / O2） | SM8750 | 已实机验证 | BootImg v4，支持 NO_AVB 引导与 FBE 解密，支持有/无 PABL 无损自由切换 |
-| `sm8750/xiaomi-dada` | Xiaomi 15（dada / O3） | SM8750 | 编译校验通过（待实机验证） | BootImg v4，适配 1200x2670 面板、小米 NO_AVB 与三洞 OTA 桥接 |
-| `sm8750/nubia-rm10` | Nubia RedMagic 10 Pro（NX789S） | SM8750 | 编译校验档案 | 基于通用空厂商实现构建（BootImg v3，待实机进一步完善） |
+✅：完整支持；⌛️：验证中；❌：不支持；`/`：参考实现
 
 其他厂商或新增机型请参阅下方多设备适配与厂商速查入口。
 
@@ -32,21 +32,30 @@
   - Android
   > [!tip]
   > 还支持按住音量减（小米机型为同时按住音量加和音量减）强制进入 PABL-FB，或通过菜单项、命令行进入指定目标，参阅 [重启矩阵](docs/reboot-matrix.md) 了解完整信息。
-- 直观菜单状态展示：在菜单内直接展示设备信息、尾随内核状态、按需启用的厂商一致性状态，以及动态刷新的电池电压与关键电量阈值状态；支持中/英双语界面运行时切换与持久化保存
+- 直观菜单状态展示：
+  - 设备信息
+  - 引导状态
+  - 厂商扩展功能，例如板号和系统版本
+  - 电池电压
+  - 中/英双语界面
 - 增强体验的 USB Fastboot：
   - 低电压禁止刷机并提供醒目警告
   - 小米风格的 `partition_ab` 刷入目标，使用一条命令刷写两个插槽
   - 支持按 UFS LUN 刷入分区表（`fastboot flash partition:<LUN>`，默认不擦除 LUN 数据）
-  - 支持 `fastboot fetch` 导出设备物理分区用于排查与备份
-  - 支持 `fastboot boot` 与多类型刷入目标
-  - 兼容 `fastboot stage emergencyunlockplz` + `fastboot oem unlock-go`：校验暂存令牌后持久置位 FRP 允许解锁位，再进入 AOSP 标准解锁确认流程
-- NO_AVB 高级支持：在解锁并关闭校验的设备上支持通过 `fastboot boot` 或 `kernel_boot` 引导内核、查询或清零 RPMB 回滚索引（具体风险请先评估相关说明）
-- 按厂商隔离的可选设备扩展：联想专有信息（如设备序列号、区域一致性、硬件主板标识等）与通用核心完全隔离，按各设备档案声明按需启用，互不干扰
-- 防意外切槽：启动时自动维护当前 A/B 槽位健康状态，防止多次重启后被动切槽
+  - `fastboot fetch` 导出设备物理分区和逻辑分区（实验性）
+  - 支持 `fastboot boot` 从内存引导二进制
+  - `fastboot stage emergencyunlockplz` + `fastboot oem unlock-go` 可帮助在设备变砖时解锁 Bootloader 自救
+- NO_AVB 高级支持：
+  - 通过 `fastboot boot` 或尾随的  `kernel_boot` 引导内核
+  - 查询或清零 RPMB 回滚索引（具体风险请先评估相关说明）
+  - 完善的 Android 引导支持
+- 支持增量 OTA（需要辅助模块）
+- 保留用户数据：在锁定设备上保留用户数据刷入，就算 OTA 将固件抹去也可以安全留存数据
 - 自动日志留存：自动把启动与内核异常日志留存到 `logfs` 日志分区，方便事后导出排查
-- 分级安全门控：常规操作默认放行；关键底层校准分区与单端分区表写操作受 `flashing unlock_critical` 保护；RPMB 写操作通过易失开关单独门控
-- 和 Android 内核共存：在同一启动分区前段驻留 PABL-FB 并无损封装尾随 Android 内核，双方支持独立升级，并与原厂加密密钥上下文对齐实现双向保数据切换
-- OTA 兼容与多设备更新联动：提供独立 KernelSU Android 端桥接模块（免元模块全局挂载），按设备档案自适应不同分区表布局，支持多语言 WebUI（中/英文）、多设备清单校验更新、系统内就地升级 PABL-FB 及一键重启直达菜单
+- 分级安全门控：
+  - 常规操作默认放行；
+  - 关键底层校准分区与单端分区表写操作受 `flashing unlock_critical` 保护；
+  - RPMB 写操作通过易失开关单独门控
 
 ## 多设备适配与厂商速查
 
@@ -55,17 +64,15 @@
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：从原厂固件解包、内存对齐、DXE 补丁逆向、声明式建档到 OTA 空洞映射的完整移植步骤。
 - [联想（Lenovo）设备适配速查](docs/adaptation/lenovo.md)：涵盖已验证的 TB522FU 与 TB710FU 等机型的能力开关差异、联想 DXE 补丁经验与 OTA 布局说明。
 - [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）与 Xiaomi 15（`dada`）的硬件规格、内存隔离、8 个 Post-ABL DXE 补丁与试机清单。
-- [一加（OnePlus）设备适配速查](docs/adaptation/oneplus.md)：基于通用空厂商基线的移植起点、内存与面板排查步骤、试机建议及待实机确认清单。
 - [平台底层适配参考](docs/platform-adaptation.md)：高通平台通用硬件内存布局、帧缓冲日志以及多硅片抽象框架说明。
 
 ## 快速开始（刷入）
 
 以下以已实机验证的 `sm8750/lenovo-tb522` 为例说明刷入步骤。
 
-> [!NOTE]
+> [!WARNING]
 > 在同系统版本与安全补丁级别下，从原厂 Android 刷入本固件以及后续恢复完整原厂引导与分区表均已实机验证支持双向保留用户数据，即使系统更新覆盖了 PABL-FB 也不会导致数据丢失；操作前仍建议自行备份重要个人数据。
-
-> [!IMPORTANT]
+>
 > 操作前必须先备份原厂 `boot` 分区，并尽可能完成关键分区全量备份。
 >
 > 如果原厂 Bootloader 限制在常规模式下直接刷写分区，请通过 `fastbootd` 或高通 9008 下载模式写入构建镜像（默认位于 `output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img`）。
@@ -87,14 +94,14 @@ fastboot flash boot output/target/product/sm8750/lenovo-tb522/nosb_debug/images/
 fastboot flash pabl_fb <pabl_fb.img>
 ```
 
-2. 刷入尾随 Android / Linux 内核并启动：
+1. 刷入尾随 Android / Linux 内核并启动：
 
 ```powershell
 fastboot flash kernel_boot <boot.img>
 fastboot oem boot-android
 ```
 
-3. 恢复原厂引导镜像（在还原完整原厂签名镜像前切勿回锁 Bootloader）：
+1. 恢复原厂引导镜像（在还原完整原厂签名镜像前切勿回锁 Bootloader）：
 
 ```powershell
 fastboot flash raw_boot <stock_boot.img>
@@ -130,4 +137,5 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [Android 层 OTA 兼容与自动迁移方案](docs/android-ota-bridge.md)：基于无损尾随内核格式、可配置分区策略、多设备清单与瞬态注入的系统更新桥接方案。
 - [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：分区导出、按 LUN 刷入分区表、分级解锁门控、RPMB 与扩展 OEM 命令速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
+- [Fastboot UI 渲染模拟器](docs/fastboot-ui-simulator.md)：在宿主机直接编译运行真实 Fastboot 菜单与日志窗绘制代码，支持多厂商配置、自定义演示状态与键盘交互。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程、多设备发布打包与多种刷入方式详解。

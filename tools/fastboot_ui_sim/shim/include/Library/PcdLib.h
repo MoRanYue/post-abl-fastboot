@@ -1,0 +1,25 @@
+#ifndef _SIM_PCD_LIB_H_
+#define _SIM_PCD_LIB_H_
+
+#include <Uefi.h>
+
+#define SIM_PCD_PcdMipiFrameBufferWidth     4096U
+#define SIM_PCD_PcdMipiFrameBufferHeight    4096U
+#define SIM_PCD_PcdMipiFrameBufferPixelBpp  32U
+
+#define FixedPcdGet32(Token) SIM_PCD_##Token
+
+CONST VOID *SimGetPcdPtr_PcdSmbiosSystemModel (VOID);
+CONST VOID *SimGetPcdPtr_PcdABLProduct (VOID);
+
+BOOLEAN SimGetPcdBool_PcdOemLenovoHasOemOwnInfo (VOID);
+BOOLEAN SimGetPcdBool_PcdOemLenovoHasRpmbRegion (VOID);
+BOOLEAN SimGetPcdBool_PcdOemLenovoHasBoardIdDxe (VOID);
+BOOLEAN SimGetPcdBool_PcdOemLenovoHasBlUnlockSn (VOID);
+BOOLEAN SimGetPcdBool_PcdOemReportWifiOnlyNoImei (VOID);
+BOOLEAN SimGetPcdBool_PcdBootHwWdogGuard (VOID);
+
+#define FixedPcdGetPtr(Token)  SimGetPcdPtr_##Token()
+#define FixedPcdGetBool(Token) SimGetPcdBool_##Token()
+
+#endif /* _SIM_PCD_LIB_H_ */

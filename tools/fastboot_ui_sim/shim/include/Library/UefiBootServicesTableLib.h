@@ -1,0 +1,6 @@
+#ifndef _SIM_UEFI_BOOT_SERVICES_TABLE_LIB_H_
+#define _SIM_UEFI_BOOT_SERVICES_TABLE_LIB_H_
+
+#include <Uefi.h>
+
+#endif /* _SIM_UEFI_BOOT_SERVICES_TABLE_LIB_H_ */
