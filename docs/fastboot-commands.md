@@ -250,7 +250,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 - 目标槽位偏移 `0` 必须已存放负载终点不超过 `0x7FF000` 的有效镜像（防止误覆盖尚未刷入 Post-ABL Fastboot 的原厂 `boot` 分区）。
 
 > [!CAUTION]
-> 尾随内核容器中的 `AVB0` / `AVBf` 元数据仅用于向 KeyMint 传递公钥与版本哈希，且物理分区末尾已不再保持完整原厂 `boot` 校验布局。**在当前槽位使用尾随内核布局期间切勿重新锁定 Bootloader，否则可能触发校验失败导致无法启动。**
+> 尾随内核容器中的 `AVB0` / `AVBf` 元数据仅用于向 KeyMint 传递公钥与版本哈希，且物理分区末尾已不再保持完整原厂 `boot` 校验布局。**在当前槽位使用尾随内核布局且不处于 NO_AVB 期间切勿重新锁定 Bootloader，否则可能触发校验失败导致无法启动。**
 
 ## `fastboot -w` 与 `userdata` / `metadata` 清零擦除
 
@@ -270,7 +270,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | --- | --- |
 | `fastboot flash <part>_ab <img_file>` | 在 A/B 多槽设备上一次刷写 `<part>_a` 与 `<part>_b` 两个槽位；预先校验两个槽位均存在，每刷完一个槽位发送一条 `INFO` 消息 `Flash <part>_a success` / `Flash <part>_b success`（若 GPT 中实际存在同名 `*_ab` 分区则按原名直刷） |
 | `fastboot flash partition:<LUN> <gpt>` | 仅更新指定 UFS LUN 的主/备 GPT，保留该 LUN 现有分区数据 |
-| `fastboot flash partition-erase:<LUN> <gpt>` | 先擦除整个指定 UFS LUN 再写入主/备 GPT（会清空该 LUN 全部分区数据） |
+| `fastboot flash partition-erase:<LUN> <gpt>` | 先擦除整个指定 UFS LUN 再写入主/备 GPT（**警告：会清空该 LUN 全部分区数据**） |
 | `fastboot -w` / `fastboot erase userdata` | 擦除并清零 `userdata` / `metadata` 首尾超级块与尾部，触发重建用户数据加密与文件系统 |
 | `fastboot flash pabl_fb[_a\|_b\|_ab] <uefi.img>` | 仅更新对应 `boot` 槽位前段 `[0x000000, 0x7FF000)` 中的 Post-ABL Fastboot，完整保留 `0x7FF000` 元数据块与尾随 Android/Linux 内核 |
 | `fastboot flash kernel_boot[_a\|_b\|_ab] <boot.img>` | 严格校验负载与尾部填充（自动剥离零填充并保留紧凑 AVB 元数据供 KeyMint 对齐）后将内核镜像持久化写入对应 `boot` 槽位尾随区（`fastboot flash boot[_a\|_b\|_ab]` 固定重定向至此路径） |
@@ -347,7 +347,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 
 ## `fastboot oem super-partition-state [all]`（`super` 元数据与健康度诊断）
 
-只读解析 `super` 分区内的 AOSP `liblp` v10.0–v10.2 元数据，并将完整分区布局与健康诊断结论通过 `INFO` 行暴露到 USB，同时驱动 Fastboot 屏幕上的 `Super Partition - ` 状态行（正常绿色，异常红色告警）：
+只读解析 `super` 分区内的 AOSP `liblp` v10.0–v10.2 元数据，并将完整分区布局与健康诊断结论通过 `INFO` 行暴露到 USB，同时驱动 Fastboot 屏幕上的 `Super Partition -` 状态行（正常绿色，异常红色告警）：
 
 ```powershell
 fastboot oem super-partition-state      # 输出摘要（单 Extent 分区显示 super: start..end 区间）
