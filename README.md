@@ -26,18 +26,11 @@
 
 ## 主要功能
 
-- 三引导目标：可在下列引导目标切换：
-  - PABL-FB，方便排查故障或执行操作
-  - UEFI ESP
-  - Android
+- 三引导目标，可在 PABL-FB, UEFI ESP, Android 三个引导目标之间切换
   > [!tip]
   > 还支持按住音量减（小米机型为同时按住音量加和音量减）强制进入 PABL-FB，或通过菜单项、命令行进入指定目标，参阅 [重启矩阵](docs/reboot-matrix.md) 了解完整信息。
-- 直观菜单状态展示：
-  - 设备信息
-  - 引导状态
-  - 厂商扩展功能，例如板号和系统版本
-  - 电池电压
-  - 中/英双语界面
+- 直观菜单状态展示：设备信息、引导状态、厂商扩展功能，例如板号和系统版本、电池电压，还支持中/英双语界面
+  ![中文模式的 PABL-FB](docs/assets/pabl_menu_zh_cn.png)
 - 增强体验的 USB Fastboot：
   - 低电压禁止刷机并提供醒目警告
   - 小米风格的 `partition_ab` 刷入目标，使用一条命令刷写两个插槽
@@ -94,11 +87,14 @@
 
 用你的 EDL 工具重启到系统。开箱的默认设置是启动到 PABL-FB，以便你快速验证刷入是否成功、NO_AVB 是否正常工作。
 
-如果刷入成功，应当看到设备在 20s 内进入类似下面的界面：
+如果刷入成功，应当看到设备出现下面的行为：
 
-![首次启动 PABL-FB 时的界面](docs/assets/pabl_first_boot.png)
+1. 显示 Logo 时闪过加载提示语：
+  ![加载提示语](docs/assets/pabl_execution_indicator.png)
+2. 在 20s 内进入类似下面的界面：
+  ![首次启动 PABL-FB 时的界面](docs/assets/pabl_first_boot.png)
 
-如果你看到设备出现了黄色的报错，说明：
+如果你看到设备出现了黄色的报错和寄存器转储，说明：
 
 1. 可能遇到了偶发竞态条件，可强制复位（一般是按住电源和音量下）尝试再加载一次。小米设备会在遇到异常时自动重置。
 2. 如果问题依旧，可能是当前固件组合不支持 NO_AVB 启动状态，或者刷入的分区表未被正确修补。
@@ -132,38 +128,40 @@ fastboot flash kernel_boot path/to/your/kernel/image.img # PABL-FB 名称，自�
 - 使用电脑：执行命令 `fastboot set-primary-boot android`
 - 使用 PABL-FB：用音量键切换选项到 `Toggle Primary Boot OS` 选项后按电源键，直到屏幕上的 `Primary Boot OS` 显示为 `Android (Trailing Boot)`
 
+![引导操作系统为 Android 的 PABL-FB 界面](docs/assets/primary_boot_os_android.png)
+
 ### 安装附加模块
 
-为了保证全量和增量 OTA 能够正确执行，必须使用 KernelSU 或同系列管理器（例如 [SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)）获取 Root 权限，并安装配套的 OTA Bridge 模块。
+为了保证**全量和增量 OTA 都能够正确执行**，必须使用 KernelSU 或同系列管理器（例如 [SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)）获取 Root 权限，并安装配套的 OTA Bridge 模块。
 
-模块已设计为不需要元模块的形式，并附带一个 WebUI 管理面板。
+模块已设计为不需要元模块的形式，并附带一个 WebUI 管理面板。安装模块后建议执行一次全量 OTA 以便模块准备好进行增量 OTA。如果你无法安装全量 OTA，可以访问 WebUI 或使用命令行选项固定原厂版本的 `abl`、`xbl` 和 `boot`。
 
-方式二：在本 Fastboot（PABL-FB）内更新、刷入内核或恢复原厂
+> [!tip]
+> 模块默认将自动还原备份的原厂 `init_boot`，并利用 `ksud` 在 OTA 后完成对目标插槽 `init_boot` 的修补。如果你更希望手动实现这一点，可以在 WebUI 中关闭该选项。
 
-1. 就地更新 PABL-FB（保留尾随 Android 内核；支持 `_a` / `_b` / `_ab` 后缀）：
+## 更新 PABL-FB
 
-```powershell
-fastboot flash pabl_fb <pabl_fb.img>
+### 附加模块和更新提示
+
+附加模块支持从 GitHub 仓库检测模块自身和 PABL-FB 的版本更新。当 PABL-FB 固件有可用的版本更新时，将在启动界面和 PABL-FB 菜单提示您：
+
+![开机画面更新提示](docs/assets/update_notification_splash.png)
+
+![PABL-FB 菜单内的更新提示](docs/assets/update_notification_pabl_menu.png)
+
+此时可以启动到系统，前往 WebUI 下载并更新固件。
+
+### 使用电脑刷入
+
+也可以在电脑上下载最新版固件后进入 PABL-FB 刷入：
+
+```shell
+fastboot flash pabl_fb path/to/pablfb/firmware.img # 自动检测活动插槽，保留尾随内核
 ```
-
-1. 刷入尾随 Android / Linux 内核并启动：
-
-```powershell
-fastboot flash kernel_boot <boot.img>
-fastboot oem boot-android
-```
-
-1. 恢复原厂引导镜像（在还原完整原厂签名镜像前切勿回锁 Bootloader）：
-
-```powershell
-fastboot flash raw_boot <stock_boot.img>
-```
-
-更多刷入方式、Release 产物命名与安全注意事项请查阅 [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)。
 
 ## 从源码构建
 
-构建环境基于 WSL2 Ubuntu 22.04，可使用统一脚本查看并构建任意已建档设备（默认仍兼容 `scripts/build_pakala.sh`）：
+构建环境基于 WSL2 Ubuntu 22.04，可使用统一脚本查看并构建任意已建档设备：
 
 ```bash
 bash scripts/setup_wsl_env.sh
@@ -181,7 +179,7 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：新机型解包、内存映射、DXE 补丁逆向、声明式建档与 OTA 空洞配置全流程。
 - [联想设备适配速查](docs/adaptation/lenovo.md)：联想机型能力开关矩阵（含 TB522FU 与 TB710FU 差异）、DXE 适配要点与校验命令。
 - [小米设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）与 Xiaomi 15（`dada`）内存映射、外置电量计与 DXE 补丁及试机说明。
-- [一加设备适配速查](docs/adaptation/oneplus.md)：一加移植起点、配置骨架、安全试机流程与待实机验证项。
+- [一加设备适配速查](docs/adaptation/oneplus.md)：适配文档骨架。
 - [平台适配与底层补丁](docs/platform-adaptation.md)：内存映射、高分屏帧缓冲适配、Post-ABL DXE 驱动补丁与多硅片厂商解耦架构。
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot 状态与 A/B 槽位保护。
 - [重启方式矩阵](docs/reboot-matrix.md)：按默认启动目标（PABL-FB / Android / UEFI ESP）拆分的各模式间切换与重启速查表。
@@ -189,5 +187,4 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [Android 层 OTA 兼容与自动迁移方案](docs/android-ota-bridge.md)：基于无损尾随内核格式、可配置分区策略、多设备清单与瞬态注入的系统更新桥接方案。
 - [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：分区导出、按 LUN 刷入分区表、分级解锁门控、RPMB 与扩展 OEM 命令速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
-- [Fastboot UI 渲染模拟器](docs/fastboot-ui-simulator.md)：宿主机原生编译真实 UI 代码进行菜单、联想 `imagefv` 开机画面（执行提示/更新提示）预览与本地配置持久化。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程、多设备发布打包与多种刷入方式详解。
