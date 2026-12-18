@@ -9,6 +9,7 @@ into a native worker binary and serves an interactive Web UI (plus headless CLI)
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -32,9 +33,13 @@ SRC_OVERLAY = REPO_ROOT / "src_overlay"
 SHIM_DIR = SIM_DIR / "shim"
 BUILD_DIR = SIM_DIR / "build"
 WEB_DIR = SIM_DIR / "web"
+DEFAULT_LOCAL_CONFIG_PATH = SIM_DIR / "sim_config.local.json"
+SPLASH_CACHE_DIR = BUILD_DIR / "splash"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
+sys.path.insert(0, str(SIM_DIR))
 import device_config  # noqa: E402
+import imagefv_extract  # noqa: E402
 
 WORKER_BIN = BUILD_DIR / ("pabl_ui_sim_worker.exe" if os.name == "nt" else "pabl_ui_sim_worker")
 
@@ -71,6 +76,9 @@ WATCHED_HEADERS = [
     SRC_OVERLAY / "Platforms" / "QcomModulePkg" / "Library" / "OemPlatformLib" / "OemPlatformLibNull.c",
 ]
 
+VALID_SCENE_MODES = ("fastboot", "boot_executing", "boot_update", "boot_clean")
+VALID_SPLASH_SOURCES = ("auto", "custom", "none")
+
 SYNC_KEYS_BOOL = (
     "has_oemowninfo",
     "has_rpmb_region",
@@ -88,7 +96,23 @@ SYNC_KEYS_BOOL = (
     "late_night_enabled",
 )
 
+SYNC_KEYS_INT = (
+    "width",
+    "height",
+    "primary_boot_target",
+    "ui_language",
+    "update_ver_code",
+    "trailing_boot_kb",
+    "trailing_boot_hdr_ver",
+    "super_parts",
+    "battery_mv",
+    "battery_req_mv",
+    "late_night_hour",
+    "late_night_min",
+)
+
 CONFIG_KEY_ORDER = [
+    "scene_mode",
     "oem_library",
     "has_oemowninfo",
     "has_rpmb_region",
@@ -279,26 +303,108 @@ def default_config(presets: Dict[str, Dict[str, Any]], device_spec: Optional[str
         "late_night_enabled": False,
         "late_night_hour": 2,
         "late_night_min": 30,
+        "scene_mode": "fastboot",
+        "boot_splash_source": "auto",
+        "boot_splash_imagefv": "",
+        "boot_splash_asset": "main_logo1.bmp",
     }
     return cfg
 
 
+def coerce_config_value(key: str, val: Any) -> Any:
+    if key in SYNC_KEYS_BOOL:
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(val)
+    if key in SYNC_KEYS_INT:
+        if isinstance(val, str):
+            return int(val.strip(), 0)
+        return int(val)
+    sval = str(val)
+    if key == "scene_mode" and sval not in VALID_SCENE_MODES:
+        return "fastboot"
+    if key == "boot_splash_source" and sval not in VALID_SPLASH_SOURCES:
+        return "auto"
+    return sval
+
+
+def merge_saved_config(
+    presets: Dict[str, Dict[str, Any]],
+    saved: Dict[str, Any],
+    explicit_device: Optional[str] = None,
+) -> Dict[str, Any]:
+    saved_preset = saved.get("preset")
+    base_device = explicit_device if explicit_device else (
+        str(saved_preset) if isinstance(saved_preset, str) and saved_preset in presets else None
+    )
+    cfg = default_config(presets, base_device)
+    for key, val in saved.items():
+        if key in cfg or key == "preset":
+            try:
+                cfg[key] = coerce_config_value(key, val)
+            except (TypeError, ValueError):
+                continue
+    return cfg
+
+
+def load_local_config(
+    path: Path,
+    presets: Dict[str, Dict[str, Any]],
+    explicit_device: Optional[str] = None,
+) -> Tuple[Dict[str, Any], bool]:
+    if not path.is_file():
+        return default_config(presets, explicit_device), False
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("Root JSON must be an object")
+    except Exception as exc:
+        print(
+            f"[sim] Warning: failed to parse local config {path}: {exc}; using defaults",
+            file=sys.stderr,
+        )
+        return default_config(presets, explicit_device), False
+    return merge_saved_config(presets, raw, explicit_device=explicit_device), True
+
+
+def save_local_config(path: Path, cfg: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"_schema_version": 2, **cfg}
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    tmp_path.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(tmp_path, path)
+
+
 class SimulatorSession:
-    def __init__(self, initial_cfg: Dict[str, Any], presets: Dict[str, Dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        initial_cfg: Dict[str, Any],
+        presets: Dict[str, Dict[str, Any]],
+        config_path: Optional[Path] = None,
+        auto_save: bool = False,
+    ) -> None:
         self.lock = threading.Lock()
         self.presets = presets
         self.config: Dict[str, Any] = dict(initial_cfg)
+        self.config_path = config_path
+        self.auto_save = auto_save
         self.runtime: Dict[str, Any] = {}
         self.png_bytes: bytes = b""
+        self.boot_splash_info: Dict[str, Any] = {"loaded": False, "status": "init", "message": ""}
+        self._splash_img_cache: Optional[Tuple[Tuple[Any, ...], Optional[Image.Image], Dict[str, Any]]] = None
+        self._worker_logo_sig: Optional[Tuple[Any, ...]] = None
         self.worker: Optional[subprocess.Popen[str]] = None
         self.worker_width: int = 0
         self.worker_height: int = 0
         self._tmp_dir = tempfile.TemporaryDirectory(prefix="pabl_ui_sim_")
         self.fb_path = Path(self._tmp_dir.name) / "fb.bgra"
+        self.boot_logo_path = Path(self._tmp_dir.name) / "boot_logo.bgra"
 
         with self.lock:
             self._restart_worker_locked()
             self._apply_config_locked()
+            self._persist_config_locked()
 
     def close(self) -> None:
         with self.lock:
@@ -357,8 +463,193 @@ class SimulatorSession:
         )
         self.worker_width = w
         self.worker_height = h
+        self._worker_logo_sig = None
         self.runtime = self._read_json_line_locked()
         self._refresh_png_locked(w, h)
+
+    def _persist_config_locked(self) -> None:
+        if self.auto_save and self.config_path is not None:
+            save_local_config(self.config_path, self.config)
+
+    def _resolve_custom_path(self, raw_path: str) -> Path:
+        p = Path(raw_path.strip())
+        if not p.is_absolute():
+            p = (REPO_ROOT / p).resolve()
+        return p
+
+    def _resolve_boot_splash_locked(self) -> Tuple[Optional[Image.Image], Dict[str, Any]]:
+        source_mode = str(self.config.get("boot_splash_source", "auto"))
+        oem_lib = str(self.config.get("oem_library", "lenovo"))
+        raw_custom = str(self.config.get("boot_splash_imagefv", "")).strip()
+        asset_pref = str(self.config.get("boot_splash_asset", "main_logo1.bmp")).strip()
+
+        if source_mode == "none":
+            return None, {
+                "loaded": False,
+                "status": "disabled",
+                "source_mode": source_mode,
+                "message": "Boot splash disabled (black background)",
+                "available_assets": [],
+            }
+
+        src_path: Optional[Path] = None
+        if source_mode == "custom" or (raw_custom and source_mode != "auto"):
+            if not raw_custom:
+                return None, {
+                    "loaded": False,
+                    "status": "missing_path",
+                    "source_mode": source_mode,
+                    "message": "未填写自定义 imagefv 或图片路径，当前使用黑底",
+                    "available_assets": [],
+                }
+            src_path = self._resolve_custom_path(raw_custom)
+            if not src_path.is_file():
+                return None, {
+                    "loaded": False,
+                    "status": "not_found",
+                    "source_mode": source_mode,
+                    "source_path": str(src_path),
+                    "message": f"找不到文件: {src_path}",
+                    "available_assets": [],
+                }
+        else:
+            if oem_lib != "lenovo":
+                return None, {
+                    "loaded": False,
+                    "status": "no_firmware",
+                    "source_mode": source_mode,
+                    "message": f"工作区暂未内置 {oem_lib} 固件 imagefv，可切回联想或手动指定路径",
+                    "available_assets": [],
+                }
+            src_path = imagefv_extract.find_workspace_lenovo_imagefv(REPO_ROOT)
+            if src_path is None:
+                return None, {
+                    "loaded": False,
+                    "status": "not_found",
+                    "source_mode": source_mode,
+                    "message": "未在 TB522_Readback_+2/ 下找到 Lenovo imagefv 镜像",
+                    "available_assets": [],
+                }
+
+        mtime_ns = src_path.stat().st_mtime_ns
+        sig = (str(src_path), mtime_ns, asset_pref.lower(), source_mode)
+        if self._splash_img_cache is not None and self._splash_img_cache[0] == sig:
+            return self._splash_img_cache[1], self._splash_img_cache[2]
+
+        try:
+            key_hash = hashlib.sha256(f"{src_path}|{asset_pref.lower()}".encode("utf-8")).hexdigest()[:12]
+            if (
+                source_mode == "auto"
+                and oem_lib == "lenovo"
+                and (not asset_pref or asset_pref.lower() == "main_logo1.bmp")
+            ):
+                cache_png = SPLASH_CACHE_DIR / "lenovo_main_logo1.png"
+            else:
+                cache_png = SPLASH_CACHE_DIR / f"splash_{key_hash}.png"
+            meta_json = cache_png.with_suffix(".json")
+
+            meta: Optional[Dict[str, Any]] = None
+            if (
+                cache_png.is_file()
+                and meta_json.is_file()
+                and cache_png.stat().st_mtime_ns >= mtime_ns
+            ):
+                try:
+                    cached_meta = json.loads(meta_json.read_text(encoding="utf-8"))
+                    if (
+                        cached_meta.get("source_path") == str(src_path)
+                        and cached_meta.get("source_mtime_ns") == mtime_ns
+                    ):
+                        meta = cached_meta
+                except Exception:
+                    meta = None
+
+            if meta is None:
+                meta = imagefv_extract.extract_boot_splash_png(
+                    src_path, cache_png, preferred_name=asset_pref
+                )
+                meta["source_mtime_ns"] = mtime_ns
+                meta_json.write_text(
+                    json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+
+            with Image.open(cache_png) as opened:
+                im = opened.convert("RGB")
+
+            info = {
+                "loaded": True,
+                "status": "ok",
+                "source_mode": source_mode,
+                "source_path": str(src_path),
+                "asset_name": meta["asset_name"],
+                "guid": meta["guid"],
+                "native_width": meta["native_width"],
+                "native_height": meta["native_height"],
+                "cache_png": str(cache_png),
+                "available_assets": meta.get("available_assets", []),
+                "message": f"{meta['asset_name']} ({meta['native_width']}x{meta['native_height']})",
+            }
+            self._splash_img_cache = (sig, im, info)
+            return im, info
+        except Exception as exc:
+            info = {
+                "loaded": False,
+                "status": "error",
+                "source_mode": source_mode,
+                "source_path": str(src_path),
+                "message": f"解析/提取 imagefv 失败: {exc}",
+                "available_assets": [],
+            }
+            self._splash_img_cache = (sig, None, info)
+            return None, info
+
+    def _sync_boot_logo_to_worker_locked(self) -> None:
+        assert self.worker is not None and self.worker.stdin is not None
+        im, info = self._resolve_boot_splash_locked()
+        w = self.worker_width
+        h = self.worker_height
+
+        if im is None:
+            self.boot_splash_info = info
+            if self._worker_logo_sig != ("clear", w, h):
+                self.worker.stdin.write("BOOTLOGO_CLEAR\n")
+                self._worker_logo_sig = ("clear", w, h)
+            return
+
+        logo_sig = (
+            "img",
+            info.get("source_path"),
+            info.get("asset_name"),
+            info.get("native_width"),
+            info.get("native_height"),
+            info.get("cache_png"),
+            w,
+            h,
+        )
+        scaled = (im.width != w) or (im.height != h)
+        info_with_scale = dict(info)
+        info_with_scale["scaled_to_fit"] = scaled
+        if scaled:
+            info_with_scale["message"] = (
+                f"{info['asset_name']} ({info['native_width']}x{info['native_height']} -> {w}x{h} 居中适配)"
+            )
+        self.boot_splash_info = info_with_scale
+
+        if self._worker_logo_sig != logo_sig:
+            if not scaled:
+                canvas = im
+            else:
+                scale = min(w / im.width, h / im.height)
+                nw = max(1, int(round(im.width * scale)))
+                nh = max(1, int(round(im.height * scale)))
+                resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
+                canvas = Image.new("RGB", (w, h), (0, 0, 0))
+                canvas.paste(resized, ((w - nw) // 2, (h - nh) // 2))
+            self.boot_logo_path.write_bytes(canvas.tobytes("raw", "BGRX"))
+            self.worker.stdin.write(f"BOOTLOGO {self.boot_logo_path}\n")
+            self._worker_logo_sig = logo_sig
 
     def _send_cmd_locked(self, cmd: str) -> Dict[str, Any]:
         if self.worker is None or self.worker.poll() is not None:
@@ -386,6 +677,7 @@ class SimulatorSession:
 
     def _apply_config_locked(self) -> None:
         assert self.worker is not None and self.worker.stdin is not None
+        self._sync_boot_logo_to_worker_locked()
         for key in CONFIG_KEY_ORDER:
             val = self.config[key]
             if key in SYNC_KEYS_BOOL:
@@ -396,9 +688,20 @@ class SimulatorSession:
         self.worker.stdin.flush()
         self._send_cmd_locked("APPLY")
 
+    def _snapshot_locked(self) -> Dict[str, Any]:
+        return {
+            "config": dict(self.config),
+            "runtime": dict(self.runtime),
+            "boot_splash": dict(self.boot_splash_info),
+            "config_persistence": {
+                "enabled": bool(self.auto_save and self.config_path is not None),
+                "path": str(self.config_path) if self.config_path is not None else "",
+            },
+        }
+
     def get_snapshot(self) -> Dict[str, Any]:
         with self.lock:
-            return {"config": dict(self.config), "runtime": dict(self.runtime)}
+            return self._snapshot_locked()
 
     def apply_config(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         with self.lock:
@@ -424,25 +727,7 @@ class SimulatorSession:
 
             for key, val in patch.items():
                 if key in self.config or key == "preset":
-                    if key in SYNC_KEYS_BOOL:
-                        self.config[key] = bool(val)
-                    elif key in (
-                        "width",
-                        "height",
-                        "primary_boot_target",
-                        "ui_language",
-                        "update_ver_code",
-                        "trailing_boot_kb",
-                        "trailing_boot_hdr_ver",
-                        "super_parts",
-                        "battery_mv",
-                        "battery_req_mv",
-                        "late_night_hour",
-                        "late_night_min",
-                    ):
-                        self.config[key] = int(val)
-                    else:
-                        self.config[key] = str(val)
+                    self.config[key] = coerce_config_value(key, val)
 
             need_restart = (
                 int(self.config["width"]) != self.worker_width
@@ -451,7 +736,24 @@ class SimulatorSession:
             if need_restart:
                 self._restart_worker_locked()
             self._apply_config_locked()
-            return {"config": dict(self.config), "runtime": dict(self.runtime)}
+            self._persist_config_locked()
+            return self._snapshot_locked()
+
+    def reset_config(self, preset_spec: Optional[str] = None) -> Dict[str, Any]:
+        with self.lock:
+            target_preset = preset_spec or str(self.config.get("preset") or "")
+            if target_preset not in self.presets:
+                target_preset = "sm8750/lenovo-tb522" if "sm8750/lenovo-tb522" in self.presets else None
+            self.config = default_config(self.presets, target_preset)
+            need_restart = (
+                int(self.config["width"]) != self.worker_width
+                or int(self.config["height"]) != self.worker_height
+            )
+            if need_restart:
+                self._restart_worker_locked()
+            self._apply_config_locked()
+            self._persist_config_locked()
+            return self._snapshot_locked()
 
     def send_key(self, key: str) -> Dict[str, Any]:
         norm = key.strip().upper()
@@ -462,7 +764,8 @@ class SimulatorSession:
                 self._send_cmd_locked(f"KEY {norm}")
             else:
                 raise ValueError(f"Unsupported key: {key!r}")
-            return {"config": dict(self.config), "runtime": dict(self.runtime)}
+            self._persist_config_locked()
+            return self._snapshot_locked()
 
     def inject_log(self, text: str) -> Dict[str, Any]:
         clean = text.replace("\r", " ").replace("\n", " ").strip()
@@ -470,7 +773,7 @@ class SimulatorSession:
             raise ValueError("Log text must not be empty")
         with self.lock:
             self._send_cmd_locked(f"LOG {clean}")
-            return {"config": dict(self.config), "runtime": dict(self.runtime)}
+            return self._snapshot_locked()
 
     def get_png(self) -> bytes:
         with self.lock:
@@ -527,6 +830,8 @@ def make_handler(session: SimulatorSession):
                 body = self._read_json_body()
                 if path == "/api/config":
                     self._send_json(HTTPStatus.OK, session.apply_config(body))
+                elif path == "/api/config/reset":
+                    self._send_json(HTTPStatus.OK, session.reset_config(body.get("preset")))
                 elif path == "/api/key":
                     self._send_json(HTTPStatus.OK, session.send_key(str(body.get("key", ""))))
                 elif path == "/api/log":
@@ -544,24 +849,7 @@ def parse_set_override(expr: str) -> Tuple[str, Any]:
         raise ValueError(f"Expected key=value, got {expr!r}")
     k, v = expr.split("=", 1)
     k = k.strip()
-    if k in SYNC_KEYS_BOOL:
-        return k, v.strip().lower() in ("1", "true", "yes", "on")
-    if k in (
-        "width",
-        "height",
-        "primary_boot_target",
-        "ui_language",
-        "update_ver_code",
-        "trailing_boot_kb",
-        "trailing_boot_hdr_ver",
-        "super_parts",
-        "battery_mv",
-        "battery_req_mv",
-        "late_night_hour",
-        "late_night_min",
-    ):
-        return k, int(v.strip(), 0)
-    return k, v
+    return k, coerce_config_value(k, v)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -570,7 +858,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--rebuild", action="store_true", help="Force recompile native worker")
     parser.add_argument("--host", default="127.0.0.1", help="HTTP bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="HTTP port (default: 8765)")
-    parser.add_argument("--device", default="sm8750/lenovo-tb522", help="Initial device preset")
+    parser.add_argument("--device", default=None, help="Initial/override device preset")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Local config JSON path (default: sim_config.local.json in interactive mode)",
+    )
+    parser.add_argument("--no-config", action="store_true", help="Disable loading/saving local config")
+    parser.add_argument(
+        "--scene",
+        choices=VALID_SCENE_MODES,
+        default=None,
+        help="Initial UI scene (fastboot, boot_executing, boot_update, boot_clean)",
+    )
+    parser.add_argument(
+        "--imagefv",
+        default=None,
+        help="Custom imagefv*.img or BMP/PNG path for boot splash",
+    )
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
     parser.add_argument("--headless", action="store_true", help="Run headless render and exit")
     parser.add_argument("--width", type=int, default=0, help="Override width")
@@ -586,8 +892,29 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     presets = load_presets()
-    cfg = default_config(presets, args.device)
+    config_path: Optional[Path] = None
+    auto_save = False
+    if not args.no_config:
+        if args.config is not None:
+            config_path = args.config
+        elif not args.headless:
+            config_path = DEFAULT_LOCAL_CONFIG_PATH
+        auto_save = (not args.headless) and (config_path is not None)
+
+    loaded_from_disk = False
+    if config_path is not None:
+        cfg, loaded_from_disk = load_local_config(config_path, presets, explicit_device=args.device)
+    else:
+        cfg = default_config(presets, args.device)
+
     patch: Dict[str, Any] = {}
+    if args.device is not None and loaded_from_disk:
+        patch["preset"] = args.device
+    if args.scene is not None:
+        patch["scene_mode"] = args.scene
+    if args.imagefv is not None:
+        patch["boot_splash_source"] = "custom"
+        patch["boot_splash_imagefv"] = args.imagefv
     if args.width > 0:
         patch["width"] = args.width
     if args.height > 0:
@@ -596,7 +923,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         k, v = parse_set_override(expr)
         patch[k] = v
 
-    session = SimulatorSession(cfg, presets)
+    session = SimulatorSession(cfg, presets, config_path=config_path, auto_save=auto_save)
     try:
         if patch:
             session.apply_config(patch)
@@ -618,6 +945,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         actual_port = server.server_address[1]
         url = f"http://{args.host}:{actual_port}/"
         print(f"[sim] Fastboot UI Simulator running at {url}")
+        if config_path is not None:
+            status_tag = "loaded & auto-saving" if loaded_from_disk else "created & auto-saving"
+            print(f"[sim] Local config ({status_tag}): {config_path}")
+        else:
+            print("[sim] Local config persistence disabled (--no-config)")
         print("[sim] Controls: ArrowUp = Vol+, ArrowDown = Vol-, Enter = Power")
         if not args.no_browser:
             webbrowser.open(url)

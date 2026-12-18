@@ -33,11 +33,33 @@ python tools/fastboot_ui_sim/sim_server.py
 
 常用启动参数：
 
-- `--device sm8750/lenovo-tb522`：指定初始加载的设备档案（自动读取 `config/devices/<soc>/<device>.json`）
+- `--device sm8750/lenovo-tb522`：指定初始或覆盖加载的设备档案（自动读取 `config/devices/<soc>/<device>.json`）
+- `--scene fastboot|boot_executing|boot_update|boot_clean`：指定启动后渲染的场景（默认 `fastboot`）
+- `--imagefv <path>`：手动指定 `imagefv*.img` 或 BMP/PNG 开机画面源文件
+- `--config <path>`：指定本地配置 JSON 路径（交互模式默认自动读写 `tools/fastboot_ui_sim/sim_config.local.json`）
+- `--no-config`：禁用本地配置的读取与自动保存
 - `--port 8765`：指定 HTTP 端口
 - `--no-browser`：启动服务但不自动打开浏览器
 - `--build-only`：仅编译原生 C 工作进程并退出
 - `--rebuild`：强制重新编译原生 C 工作进程
+
+## 开机画面与提示叠加模拟
+
+浏览器顶部场景切换栏及无头模式均支持预览设备启动阶段的开机画面与提示叠加效果，背景图由 `tools/fastboot_ui_sim/imagefv_extract.py` 自动从固件 UEFI Firmware Volume（LZMA 压缩 FV）中提取并缓存至 `tools/fastboot_ui_sim/build/splash/`：
+
+- 纯净开机 Logo（`boot_clean`）：在关联联想 `lenovo-tb522` 配置时自动检索工作区 `TB522_Readback_+2/**/imagefv_a.img` 并提取 `main_logo1.bmp`（3840x2560）；若切换为非联想机型且工作区无对应原厂 `imagefv`，默认回退为纯黑背景，亦可在面板中手动指定自定义 `imagefv` 或任意图片路径
+- 执行提示（`boot_executing`）：先恢复开机 Logo 帧缓冲，再调用真实固件函数 `DisplayBootExecutingOverlay()` 在屏幕底部（Y = 76%）居中绘制中/英双语 PABL-FB 运行横幅，同时屏蔽底部串口日志输出以保持开机画面纯净
+- 更新提示（`boot_update`）：根据模拟版本号、模拟新版本可用开关状态及语言设置，调用真实固件函数 `DisplayBootUpdateHintOverlay()` 绘制黄色 OTA 更新横幅；当未启用更新提示或模拟版本号未高于当前构建版本时与实际实机一致保持静默不显示
+
+可独立运行 `imagefv_extract.py` 查看或导出任意 `imagefv` 中的图像资源：
+
+```powershell
+python tools/fastboot_ui_sim/imagefv_extract.py TB522_Readback_+2/GeekFlashTool_Readback_20261211211239100/imagefv_a.img --list
+```
+
+## 本地配置文件持久化
+
+交互模式（未使用 `--no-config` 与 `--headless`）启动后，模拟器会自动读取 `tools/fastboot_ui_sim/sim_config.local.json` 中上一次保存的设备预设、分辨率、串口/区域开关、演示串号、预览场景与 `imagefv` 设置，并在右侧面板修改或菜单内按键切换语言/主系统/解锁状态后自动写回该文件（该文件已列入 `.gitignore`，不会污染 Git 状态）。如需恢复，可点击右侧面板顶部的重置按钮或启动时传入 `--no-config`。
 
 ## 交互与配置说明
 
@@ -58,8 +80,10 @@ python tools/fastboot_ui_sim/sim_server.py
 
 ## 无头渲染模式（CLI / 自动化截图）
 
-不启动 Web 服务器，直接按指定配置与按键序列渲染并导出原分辨率 PNG：
+不启动 Web 服务器，直接按指定配置与按键序列渲染并导出原分辨率 PNG（无头模式默认不修改本地持久化配置；如需加载可显式传入 `--config`）：
 
 ```powershell
 python tools/fastboot_ui_sim/sim_server.py --headless --device sm8750/lenovo-tb522 --set ui_language=1 --keys DOWN,DOWN,ENTER --dump-png out_rpmb_zh.png
+python tools/fastboot_ui_sim/sim_server.py --headless --device sm8750/lenovo-tb522 --scene boot_executing --set ui_language=1 --dump-png out_boot_exec_zh.png
+python tools/fastboot_ui_sim/sim_server.py --headless --device sm8750/lenovo-tb522 --scene boot_update --set update_available=1 --set ui_language=1 --dump-png out_boot_upd_zh.png
 ```

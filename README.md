@@ -77,7 +77,7 @@
 >
 > 推荐能够自由使用 EDL 功能的用户刷入。使用 Fastboot （仅针对解锁 Bootloader 的用户）或者在 Android 世界写入可能产生意外的行为，甚至导致永久黑砖。你已经被警告过了。
 
-### 使用 EDL 首次刷入
+### 刷入镜像
 
 使用 EDL 刷入：
 
@@ -105,7 +105,7 @@
 
 ### 刷入尾随内核
 
-为了启动到 Android，必须提供一个可用的 ACK 内核作为尾随内核。
+为了启动到 Android，必须提供一个可用的 ACK 作为尾随内核，建议直接使用刚才备份的内核。
 
 > [!tip] 尾随内核（Trailing Kernel）
 > PABL-FB 使用设备的 `boot` 分区存放它本身，对于一个 96 MiB 大小的 `boot` 分区，在刷入 PABL-FB 后，其内部的结构是这样的：
@@ -114,10 +114,29 @@
 >
 > PABL-FB 能够跳转加载偏移后的内核。
 
+从上面的示意图不难看出，可以使用两种命令刷入尾随内核：
+
+```shell
+fastboot flash boot path/to/your/kernel/image.img # 兼容名称，自动检测活动插槽，也可以添加插槽后缀，例如 boot_a
+
+fastboot flash kernel_boot path/to/your/kernel/image.img # PABL-FB 名称，自动检测活动插槽，也可以添加插槽后缀，例如 kernel_boot_a
+```
+
+> [!note]
+> 如果手动指定刷入的插槽，则在目标插槽没有安装 PABL-FB 时刷入操作会失败。
+
 ### 切换启动系统
 
-- 若使用电脑：使用命令 `fastboot set-primary-boot <android|esp|pabl>` 从支持的三个启动目标中选择一个，对于大部分用户，这里选择 `android` 即可
-- 若使用设备：用音量键切换选项到 `Toggle Primary Boot`
+刷入内核后，你已经可以通过 Reboot 菜单重启到 Android 测试了。但是当前设置下，你每次重启设备时启动到的的默认操作系统还是开箱调试配置 PABL-FB。因此请从下方方法中选择一个，将首选启动系统切换为 Android。（当然，如果你需要引导 ESP，也可以测试 ESP 选项）
+
+- 使用电脑：执行命令 `fastboot set-primary-boot android`
+- 使用 PABL-FB：用音量键切换选项到 `Toggle Primary Boot OS` 选项后按电源键，直到屏幕上的 `Primary Boot OS` 显示为 `Android (Trailing Boot)`
+
+### 安装附加模块
+
+为了保证全量和增量 OTA 能够正确执行，必须使用 KernelSU 或同系列管理器（例如 [SukiSU Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)）获取 Root 权限，并安装配套的 OTA Bridge 模块。
+
+模块已设计为不需要元模块的形式，并附带一个 WebUI 管理面板。
 
 方式二：在本 Fastboot（PABL-FB）内更新、刷入内核或恢复原厂
 
@@ -170,4 +189,5 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [Android 层 OTA 兼容与自动迁移方案](docs/android-ota-bridge.md)：基于无损尾随内核格式、可配置分区策略、多设备清单与瞬态注入的系统更新桥接方案。
 - [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：分区导出、按 LUN 刷入分区表、分级解锁门控、RPMB 与扩展 OEM 命令速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
+- [Fastboot UI 渲染模拟器](docs/fastboot-ui-simulator.md)：宿主机原生编译真实 UI 代码进行菜单、联想 `imagefv` 开机画面（执行提示/更新提示）预览与本地配置持久化。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程、多设备发布打包与多种刷入方式详解。

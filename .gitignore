@@ -13,6 +13,7 @@
 /android_ota/build/
 /android_ota/output/
 /tools/fastboot_ui_sim/build/
+/tools/fastboot_ui_sim/sim_config.local.json
 
 # Python / build temporary artifacts
 __pycache__/

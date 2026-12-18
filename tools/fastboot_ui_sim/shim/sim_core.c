@@ -46,6 +46,7 @@
 #include <Protocol/SimpleTextIn.h>
 
 #include <edk2_ascii_8x19.h>
+#include <FastbootVersionInfo.h>
 #include <sim_host.h>
 
 /* FrameBufferSerialPortLib.c externals */
@@ -133,10 +134,15 @@ typedef struct {
   BOOLEAN          LateNightEnabled;
   UINT32           LateNightHour;
   UINT32           LateNightMin;
+
+  CHAR8            SceneMode[32];           /* fastboot, boot_clean, boot_executing, boot_update */
 } SIM_CONFIG;
 
 static SIM_CONFIG gCfg;
 static UINT8     *gDisplayMem = NULL;
+static UINT8     *gBootLogoMem = NULL;
+static BOOLEAN    gBootLogoLoaded = FALSE;
+static BOOLEAN    gSuppressFbSerial = FALSE;
 static UINT8      gMiscMem[SIM_MISC_BYTES];
 static UINT8      gDevInfoOemPayload[DEVINFO_OEM_PAYLOAD_SIZE];
 static BOOLEAN    gDevInfoOemPayloadReadable = TRUE;
@@ -574,7 +580,7 @@ VOID SimDebugPrint (IN UINTN ErrorLevel, IN CONST CHAR8 *Format, ...) {
   va_end (ap);
 
   PushRecentLog (buf);
-  if (gSerialReady && len > 0U) {
+  if (gSerialReady && !gSuppressFbSerial && len > 0U) {
     SerialPortWrite ((UINT8 *)buf, len);
   }
 }
@@ -1538,15 +1544,88 @@ static void SyncConfigToVirtualStorage (void) {
   }
 }
 
+static void ClearBootLogoBuffer (void) {
+  if (gBootLogoMem != NULL) {
+    UINT32 total = gCfg.Width * gCfg.Height;
+    UINT32 *dst = (UINT32 *)gBootLogoMem;
+    for (UINT32 i = 0U; i < total; i++) {
+      dst[i] = 0xFF000000U;
+    }
+  }
+  gBootLogoLoaded = FALSE;
+}
+
+static BOOLEAN LoadBootLogoFromFile (const char *Path) {
+  if (!gBootLogoMem || !Path || Path[0] == '\0') {
+    return FALSE;
+  }
+  FILE *fp = fopen (Path, "rb");
+  if (!fp) {
+    return FALSE;
+  }
+  size_t expected = (size_t)gCfg.Width * (size_t)gCfg.Height * 4U;
+  UINT8 *tmp = (UINT8 *)malloc (expected);
+  if (!tmp) {
+    fclose (fp);
+    return FALSE;
+  }
+  size_t got = fread (tmp, 1, expected, fp);
+  int extra = fgetc (fp);
+  fclose (fp);
+  if (got != expected || extra != EOF) {
+    free (tmp);
+    return FALSE;
+  }
+  memcpy (gBootLogoMem, tmp, expected);
+  free (tmp);
+  gBootLogoLoaded = TRUE;
+  return TRUE;
+}
+
+static void BlitBootLogoToFramebufferAndBackup (void) {
+  if (!gDisplayMem) {
+    return;
+  }
+  size_t totalBytes = (size_t)gCfg.Width * (size_t)gCfg.Height * 4U;
+  if (gBootLogoMem != NULL && gBootLogoLoaded) {
+    memcpy (gDisplayMem, gBootLogoMem, totalBytes);
+  } else {
+    UINT32 total = gCfg.Width * gCfg.Height;
+    UINT32 *fb = (UINT32 *)gDisplayMem;
+    for (UINT32 i = 0U; i < total; i++) {
+      fb[i] = 0xFF000000U;
+    }
+  }
+  FreeBootLogoBltBuffer ();
+  BackUpBootLogoBltBuffer ();
+}
+
 static void ResetAndRedrawMenu (void) {
   UINT8 oneShot = POST_ABL_ONESHOT_NONE;
   SyncConfigToVirtualStorage ();
-  ConsumePostAblOneShotAndInitCfg (&oneShot);
-  DisplayFastbootMenu ();
-  /* Prime key release state */
-  if (gActiveKeyCallback) {
-    gSimKeyPressed = SCAN_NULL;
-    gActiveKeyCallback (gActiveKeyEvent, gActiveKeyContext);
+  if (gActiveKeyEvent != NULL) {
+    gBS->CloseEvent (gActiveKeyEvent);
+  }
+  BlitBootLogoToFramebufferAndBackup ();
+
+  if (strcmp (gCfg.SceneMode, "fastboot") == 0) {
+    gSuppressFbSerial = FALSE;
+    ConsumePostAblOneShotAndInitCfg (&oneShot);
+    DisplayFastbootMenu ();
+    /* Prime key release state */
+    if (gActiveKeyCallback) {
+      gSimKeyPressed = SCAN_NULL;
+      gActiveKeyCallback (gActiveKeyEvent, gActiveKeyContext);
+    }
+  } else {
+    gSuppressFbSerial = TRUE;
+    ConsumePostAblOneShotAndInitCfg (&oneShot);
+    RestoreBootLogoBitBuffer ();
+    if (strcmp (gCfg.SceneMode, "boot_executing") == 0) {
+      DisplayBootExecutingOverlay ();
+    } else if (strcmp (gCfg.SceneMode, "boot_update") == 0) {
+      DisplayBootUpdateHintOverlay ();
+    }
   }
 }
 
@@ -1659,6 +1738,14 @@ static void EmitStateJson (BOOLEAN Ok, const char *ErrMsg) {
           IsUnlockCritical () ? "true" : "false",
           gCfg.AllowUnlock ? "true" : "false");
   printf (",\"screen_log_enabled\":%s", IsScreenLogDisplayEnabled () ? "true" : "false");
+  printf (",\"scene_mode\":");
+  PrintJsonEscaped (gCfg.SceneMode);
+  printf (",\"boot_logo_loaded\":%s", gBootLogoLoaded ? "true" : "false");
+  printf (",\"pabl_version_name\":");
+  PrintJsonEscaped (PABL_FB_VERSION_NAME);
+  printf (",\"pabl_version_code\":%u", (UINT32)PABL_FB_VERSION_CODE);
+  printf (",\"boot_update_visible\":%s",
+          (IsPostAblUpdateAvailable (NULL, 0, NULL) || PABL_FB_ALWAYS_SHOW_UPDATE_PROMPT) ? "true" : "false");
   printf (",\"rpmb_region\":");
   PrintJsonEscaped (gCfg.RpmbRegionMode);
   printf (",\"last_event\":");
@@ -1734,6 +1821,7 @@ static void InitDefaultConfig (UINT32 W, UINT32 H, const char *FbPath) {
   gCfg.LateNightEnabled = FALSE;
   gCfg.LateNightHour = 2U;
   gCfg.LateNightMin = 30U;
+  snprintf (gCfg.SceneMode, sizeof (gCfg.SceneMode), "fastboot");
 }
 
 static BOOLEAN ParseBoolVal (const char *v) {
@@ -1794,6 +1882,15 @@ static void SetConfigKV (const char *Key, const char *Val) {
   else if (strcmp (Key, "late_night_enabled") == 0) gCfg.LateNightEnabled = ParseBoolVal (Val);
   else if (strcmp (Key, "late_night_hour") == 0) gCfg.LateNightHour = (UINT32)strtoul (Val, NULL, 10);
   else if (strcmp (Key, "late_night_min") == 0) gCfg.LateNightMin = (UINT32)strtoul (Val, NULL, 10);
+  else if (strcmp (Key, "scene_mode") == 0) {
+    if (strcmp (Val, "boot_clean") == 0 ||
+        strcmp (Val, "boot_executing") == 0 ||
+        strcmp (Val, "boot_update") == 0) {
+      snprintf (gCfg.SceneMode, sizeof (gCfg.SceneMode), "%s", Val);
+    } else {
+      snprintf (gCfg.SceneMode, sizeof (gCfg.SceneMode), "fastboot");
+    }
+  }
 }
 
 int main (int argc, char **argv) {
@@ -1823,7 +1920,15 @@ int main (int argc, char **argv) {
     return 1;
   }
 
+  gBootLogoMem = (UINT8 *)calloc (1, (size_t)width * (size_t)height * 4U);
+  if (!gBootLogoMem) {
+    free (gDisplayMem);
+    fprintf (stderr, "Failed to allocate boot logo buffer\n");
+    return 1;
+  }
+
   InitDefaultConfig (width, height, fbPath);
+  ClearBootLogoBuffer ();
 
   gGopInfo.Version = 0U;
   gGopInfo.HorizontalResolution = width;
@@ -1866,6 +1971,13 @@ int main (int argc, char **argv) {
         SetConfigKV (line + 4, sp + 1);
       }
       /* SET does not print; caller batches SETs then sends APPLY */
+    } else if (strncmp (line, "BOOTLOGO ", 9) == 0) {
+      if (!LoadBootLogoFromFile (line + 9)) {
+        ClearBootLogoBuffer ();
+        RecordEvent ("Warning: failed to load boot logo buffer, using black background");
+      }
+    } else if (strcmp (line, "BOOTLOGO_CLEAR") == 0) {
+      ClearBootLogoBuffer ();
     } else if (strcmp (line, "APPLY") == 0 || strcmp (line, "RESET") == 0) {
       if (strcmp (line, "RESET") == 0) {
         RecordEvent ("Menu reset to initial state");
@@ -1877,6 +1989,11 @@ int main (int argc, char **argv) {
       EmitStateJson (TRUE, NULL);
     } else if (strncmp (line, "KEY ", 4) == 0) {
       const char *k = line + 4;
+      if (strcmp (gCfg.SceneMode, "fastboot") != 0) {
+        RecordEvent ("Keys are only active in Fastboot Menu scene");
+        EmitStateJson (TRUE, NULL);
+        continue;
+      }
       if (strcmp (k, "UP") == 0) {
         RecordEvent ("Key: Volume Up (ArrowUp)");
         SimSendKey (SCAN_UP);
@@ -1902,6 +2019,8 @@ int main (int argc, char **argv) {
     }
   }
 
+  FreeBootLogoBltBuffer ();
+  free (gBootLogoMem);
   free (gDisplayMem);
   return 0;
 }
