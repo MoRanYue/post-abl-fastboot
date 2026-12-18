@@ -136,30 +136,34 @@ fastboot flash raw_boot <stock_boot.img>
 
 ## 4. LUN4 GPT4 解析、修复与统一三洞生成（`gpt_tool.py`）
 
-仓库与 Release 均随附零外部依赖的 `gpt_tool.py`（位于 `scripts/gpt_tool.py`），用于校验、比对、修复损坏的 Header/Array CRC32，并基于用户从本机导出的原厂 `gpt_main4.bin` 现场生成适配自身硬件 LBA 布局的统一三洞 GPT4（移除 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`，保留 `vbmeta_b`）；同时也支持直接解析未展开 `last_parti` 的产线原厂 `gpt_main4.bin` 模板，并可通过 `--patch-xml` 传入高通 `patch4.xml` 或回读 `rawprogram4.xml`（若 XML 含具体数值则自动检测并填充 LUN4 总扇区数；若为带 `NUM_DISK_SECTORS` 符号占位符的产线 `patch4.xml`，则校验偏移与 CRC 规则兼容性，未配合 `patch4.xml` 直接整盘刷入时可另附 `--disk-sectors`）：
+仓库与 Release 均随附零外部依赖的 `gpt_tool.py`（位于 `scripts/gpt_tool.py`），用于校验、比对、修复损坏的 Header/Array CRC32，并基于用户从本机导出的原厂 `gpt_main4.bin` 现场生成适配自身硬件 LBA 布局的统一三洞 GPT4（移除 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`，保留 `vbmeta_b`）；同时也支持直接解析未展开 `last_parti` 的产线原厂 `gpt_main4.bin` 模板：
+
+- 通过 `--fastboot-both` 可直接生成小米/高通原厂 Fastboot（`fastboot flash partition:4`）原生接受的 45,056 字节紧缩版 `Fastboot_GPT_both4_<A|B>.bin`（消除中段全零空洞，避免原厂 `abl.elf` `PatchGpt` 提前截断破坏 `qupfw_a`，并由 Fastboot 在不擦除 LUN 数据的前提下自动展开 `last_parti`）。
+- 通过 `--patch-xml` 可传入高通 `patch4.xml` 或回读 `rawprogram4.xml`（若 XML 含具体数值则自动检测并填充 LUN4 总扇区数；若为带 `NUM_DISK_SECTORS` 符号占位符的产线 `patch4.xml` 且输入尚未展开，工具会自动校验偏移与 CRC 规则兼容性，并一并生成配套 `Both_GPT_backup4_*.bin`、仅含主备表写入项的 `rawprogram4_gpt_<A|B>.xml` 以及仅含 `DISK` 修补项的 `patch4_disk.xml` 供 9008 使用）。
 
 ```powershell
-# 查看分区表概览、CRC 状态、当前活动槽位与关键分区 LBA
+# 查看分区表概览、CRC 状态、当前活动槽位与关键分区 LBA（支持 main、backup 与 45056B gpt_both）
 python scripts/gpt_tool.py inspect stock_gpt_main4.bin
 
 # 校验签名、双端 CRC32、LBA 边界、无重叠以及 A/B TypeGUID 一致性
 python scripts/gpt_tool.py verify stock_gpt_main4.bin
 
-# 基于原厂 gpt_main4.bin 生成活动槽位分别为 A 与 B 的统一三洞 GPT4（--both 等价于 --slot both；含配套 gpt_backup4）
+# 推荐（Xiaomi/Qualcomm 原厂 Fastboot 免 9008 刷写）：生成 45056B 紧缩双端 gpt_both4（按当前活动槽刷入对应 A 或 B）
+python scripts/gpt_tool.py patch gpt_main4_original.bin --both --fastboot-both --out-dir patched_gpt
+fastboot flash partition:4 patched_gpt/Fastboot_GPT_both4_B.bin
+
+# 9008/EDL 刷写：传入符号版 patch4.xml 时自动生成成对 main/backup 分区表、rawprogram4_gpt_*.xml 与 patch4_disk.xml
+python scripts/gpt_tool.py patch gpt_main4_original.bin --both --patch-xml patch4.xml --out-dir patched_gpt
+
+# 若输入为真机已展开的 gpt_main4.bin（或附带 --disk-sectors / 回读 rawprogram4.xml），生成可直接单刷的 main/backup
 python scripts/gpt_tool.py patch stock_gpt_main4.bin --both --with-backup --out-dir patched_gpt
-
-# 传入 patch4.xml（校验偏移兼容性；若 XML 含已展开数值或传入回读 rawprogram4.xml 则自动检测 LUN4 扇区数）
-python scripts/gpt_tool.py patch gpt_main4_original.bin --both --with-backup --patch-xml patch4.xml --out-dir patched_gpt
-
-# 若输入为未展开 last_parti 的产线模板且不经 patch4.xml 直接刷写，可手动指定 LUN4 总扇区数展开 last_parti
-python scripts/gpt_tool.py patch gpt_main4_original.bin --both --disk-sectors <LUN4_SECTORS> --out-dir patched_gpt
 
 # 仅修复手改分区表后的 CRC32（若为未展开 last_parti 的产线模板可附加 --disk-sectors）
 python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gpt_main4.bin
 ```
 
 > [!CAUTION]
-> **刷入通过 `gpt_tool.py` 或模板生成的 `GPT_main4` 前，务必先使用 `verify` 确认无重叠或越界错误并完整备份原厂 GPT；若在 EDL 模式下手动切换 LUN4 活动槽位，必须同步确认 UFS Boot LUN（Slot A 对应 LUN 1 / `xbl_a`，Slot B 对应 LUN 2 / `xbl_b`）一致，错误刷写跨槽 GPT 或不匹配的分区表可能导致设备无法启动甚至不可逆损坏。**
+> **刷入通过 `gpt_tool.py` 或模板生成的 GPT 前，务必先使用 `verify` 确认无重叠或越界错误并完整备份原厂 GPT；严禁将未展开 `last_parti` 的产线 `gpt_main4` 脱离配套 `gpt_backup4` 与 `patch4_disk.xml` 单独强刷进 9008，也严禁在 EDL 模式下刷入与当前 UFS Boot LUN（Slot A 对应 LUN 1 / `xbl_a`，Slot B 对应 LUN 2 / `xbl_b`）不匹配的槽位分区表，否则会导致设备无法启动或需要完整 9008 线刷救援甚至造成不可逆损坏。**
 
 ## 5. GitHub Actions 自动构建与 Draft Release
 

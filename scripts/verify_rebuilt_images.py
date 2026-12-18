@@ -1447,6 +1447,7 @@ def verify_gpt4_templates() -> dict:
 <patches>
   <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="{lp_rel_off}" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="{lp_rel_sec}" value="NUM_DISK_SECTORS-6." what="Update last partition {lp.index + 1} 'last_parti' with actual size in Primary Header."/>
   <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="48" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="NUM_DISK_SECTORS-6." what="Update Primary Header with LastUseableLBA."/>
+  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="48" filename="DISK" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="NUM_DISK_SECTORS-6." what="Update Primary Header with LastUseableLBA."/>
   <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="32" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="NUM_DISK_SECTORS-1." what="Update Primary Header with BackupGPT Header Location."/>
   <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="72" filename="gpt_backup4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="4" value="NUM_DISK_SECTORS-5." what="Update Backup Header with Partition Array Location."/>
   <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="88" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="4" start_sector="1" value="CRC32(2,{arr_bytes})" what="Update Primary Header with CRC of Partition Array."/>
@@ -1588,6 +1589,102 @@ def verify_gpt4_templates() -> dict:
                 raise AssertionError("Expected ValueError for mismatched last_parti byte_offset")
             except ValueError:
                 pass
+
+            # 5. Bit-for-bit parity with hand-edited Both_GPT_main4_A.bin / Both_GPT_main4_B.bin
+            base_b = part_dir / "Both_GPT_main4_B.bin"
+            if base_b.is_file():
+                a_raw = base_a.read_bytes()
+                b_raw = base_b.read_bytes()
+                ga_keep = gpt_tool.parse_gpt_bytes(a_raw)
+                gpt_tool.switch_active_slot(ga_keep, "a")
+                ga_keep.recompute_crcs()
+                assert sha256_bytes(ga_keep.serialize()) == sha256_bytes(a_raw)
+
+                gb_from_a = gpt_tool.parse_gpt_bytes(a_raw)
+                gpt_tool.switch_active_slot(gb_from_a, "b", mark_inactive_unbootable=True)
+                gb_from_a.recompute_crcs()
+                assert sha256_bytes(gb_from_a.serialize()) == sha256_bytes(b_raw)
+
+            # 6. Symbolic --patch-xml WITHOUT --with-backup auto-emits backup + EDL GPT-only XMLs
+            out_dir_edl_auto = tmp_dir / "both_sym_auto_edl"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gpt_tool.main(
+                    [
+                        "patch",
+                        str(factory_path),
+                        "--both",
+                        "--patch-xml",
+                        str(sym_patch_xml),
+                        "--out-dir",
+                        str(out_dir_edl_auto),
+                    ]
+                )
+            assert rc == 0
+            for req_name in (
+                "Both_GPT_main4_A.bin",
+                "Both_GPT_backup4_A.bin",
+                "Both_GPT_main4_B.bin",
+                "Both_GPT_backup4_B.bin",
+                "rawprogram4_gpt_A.xml",
+                "rawprogram4_gpt_B.xml",
+                "patch4_disk.xml",
+            ):
+                assert (out_dir_edl_auto / req_name).is_file(), f"Missing auto EDL artifact: {req_name}"
+
+            # 7. --fastboot-both emits 45056-byte compacted gpt_both4 safe for Xiaomi abl.elf PatchGpt
+            out_dir_fb = tmp_dir / "fastboot_both"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gpt_tool.main(
+                    [
+                        "patch",
+                        str(factory_path),
+                        "--both",
+                        "--fastboot-both",
+                        "--out-dir",
+                        str(out_dir_fb),
+                    ]
+                )
+            assert rc == 0
+            for fname, exp_slot in (
+                ("Fastboot_GPT_both4_A.bin", "a"),
+                ("Fastboot_GPT_both4_B.bin", "b"),
+            ):
+                fb_path = out_dir_fb / fname
+                assert fb_path.is_file(), f"Missing {fname}"
+                fb_raw = fb_path.read_bytes()
+                assert len(fb_raw) == 45056, f"{fname} size {len(fb_raw)} != 45056"
+                with contextlib.redirect_stdout(io.StringIO()):
+                    vrc = gpt_tool.main(
+                        [
+                            "verify",
+                            str(fb_path),
+                            "--expect-layout",
+                            "unified-3hole",
+                            "--expect-slot",
+                            exp_slot,
+                        ]
+                    )
+                assert vrc == 0
+                pair = gpt_tool.parse_gpt_both_bytes(fb_raw)
+                assert pair is not None
+                fb_main, _fb_bak = pair
+                # Simulate Xiaomi abl.elf PatchGpt scan (stops at first entry where TypeGUID==0 and Name[0..7]==0)
+                stop_idx = None
+                for ent in fb_main.entries:
+                    if ent.type_guid == b"\x00" * 16 and ent.name_raw[:8] == b"\x00" * 8:
+                        stop_idx = ent.index
+                        break
+                assert stop_idx is not None and stop_idx > 0
+                trailing_ent = fb_main.entries[stop_idx - 1]
+                assert trailing_ent.name == "last_parti", f"Xiaomi PatchGpt would corrupt {trailing_ent.name}!"
+                # Simulate PatchGpt extending trailing_ent to NumSectors - 8 (for 1048576-sector 4K LUN4)
+                sim = fb_main.clone()
+                sim.backup_lba = 1048576 - 1
+                sim.last_usable_lba = 1048576 - 6
+                sim.entries[stop_idx - 1].last_lba = 1048576 - 6
+                sim.recompute_crcs()
+                sim_ver = gpt_tool.verify_gpt(sim, expect_layout="unified-3hole", expect_slot=exp_slot)
+                assert sim_ver["ok"] and not sim_ver["warnings"], f"Simulated PatchGpt failed: {sim_ver}"
 
         results["gpt_tool_both_self_test"] = "passed"
     return results

@@ -808,6 +808,127 @@ def verify_gpt(
     }
 
 
+def has_mid_array_zero_hole(gpt: GptImage) -> int | None:
+    first_empty_idx: int | None = None
+    for e in gpt.entries:
+        if e.is_empty:
+            if first_empty_idx is None:
+                first_empty_idx = e.index
+        elif first_empty_idx is not None:
+            return first_empty_idx
+    return None
+
+
+def compact_entries(gpt: GptImage) -> None:
+    non_empty = [e.copy() for e in gpt.entries if not e.is_empty]
+    extra_len = max(0, gpt.part_entry_size - GPT_ENTRY_MIN_SIZE)
+    compacted: list[GptEntry] = []
+    for idx, entry in enumerate(non_empty):
+        entry.index = idx
+        compacted.append(entry)
+    for idx in range(len(non_empty), gpt.num_part_entries):
+        compacted.append(
+            GptEntry(
+                index=idx,
+                type_guid=b"\x00" * 16,
+                unique_guid=b"\x00" * 16,
+                first_lba=0,
+                last_lba=0,
+                attrs=0,
+                name_raw=b"\x00" * 72,
+                extra=b"\x00" * extra_len,
+            )
+        )
+    gpt.entries = compacted
+    gpt.recompute_crcs()
+
+
+def build_fastboot_both_bytes(gpt: GptImage) -> bytes:
+    work = gpt.clone()
+    compact_entries(work)
+    arr_bytes = work.num_part_entries * work.part_entry_size
+    part_entry_arr_sz = max(
+        ((arr_bytes + work.sector_size - 1) // work.sector_size) * work.sector_size,
+        16384,
+    )
+    pad = b"\x00" * (part_entry_arr_sz - arr_bytes)
+    work.array_trailing_padding = pad
+    work.raw_size = (2 * work.sector_size) + part_entry_arr_sz
+    work.recompute_crcs()
+
+    arr_sectors = part_entry_arr_sz // work.sector_size
+    bak = work.clone()
+    bak.kind = "backup"
+    bak.pmbr_sector = b""
+    bak.current_lba = work.backup_lba
+    bak.backup_lba = work.current_lba
+    bak.part_entry_lba = work.backup_lba - arr_sectors
+    bak.array_trailing_padding = pad
+    bak.raw_size = part_entry_arr_sz + work.sector_size
+    bak.recompute_crcs()
+
+    both = work.serialize() + bak.serialize()
+    expected_sz = (3 * work.sector_size) + (2 * part_entry_arr_sz)
+    if len(both) != expected_sz:
+        raise ValueError(f"Unexpected gpt_both size {len(both)} (expected {expected_sz}).")
+    return both
+
+
+def parse_gpt_both_bytes(data: bytes) -> tuple[GptImage, GptImage] | None:
+    for sec in (4096, 512):
+        if (
+            len(data) >= sec * 5
+            and data[sec : sec + 8] == GPT_SIGNATURE
+            and data[-sec : -sec + 8] == GPT_SIGNATURE
+        ):
+            num_part_entries, part_entry_size = struct.unpack_from("<II", data, sec + 80)
+            if part_entry_size < GPT_ENTRY_MIN_SIZE or num_part_entries == 0:
+                continue
+            raw_arr = num_part_entries * part_entry_size
+            part_entry_arr_sz = max(((raw_arr + sec - 1) // sec) * sec, 16384)
+            if len(data) == (3 * sec) + (2 * part_entry_arr_sz):
+                main_len = (2 * sec) + part_entry_arr_sz
+                return parse_gpt_bytes(data[:main_len]), parse_gpt_bytes(data[main_len:])
+    return None
+
+
+def verify_gpt_both(
+    main_gpt: GptImage,
+    bak_gpt: GptImage,
+    expect_layout: str = "any",
+    expect_slot: str = "any",
+) -> dict[str, Any]:
+    ver_main = verify_gpt(main_gpt, expect_layout=expect_layout, expect_slot=expect_slot)
+    ver_bak = verify_gpt(bak_gpt, expect_layout=expect_layout, expect_slot=expect_slot)
+    errors = list(ver_main["errors"])
+    for err in ver_bak["errors"]:
+        msg = f"backup: {err}"
+        if msg not in errors:
+            errors.append(msg)
+    if main_gpt.pack_entries() != bak_gpt.pack_entries():
+        errors.append("Primary and backup partition entry arrays do not match.")
+    hole_idx = has_mid_array_zero_hole(main_gpt)
+    if hole_idx is not None:
+        errors.append(
+            f"Mid-array zero hole at entry {hole_idx} in gpt_both image; "
+            "Xiaomi/Qualcomm Fastboot PatchGpt stops at the first zero entry and corrupts the preceding entry."
+        )
+    warnings = list(dict.fromkeys(ver_main["warnings"] + ver_bak["warnings"]))
+    return {
+        "ok": len(errors) == 0,
+        "kind": "both",
+        "sector_size": main_gpt.sector_size,
+        "layout": ver_main["layout"],
+        "active_slot": ver_main["active_slot"],
+        "active_slot_source": ver_main["active_slot_source"],
+        "part_count": ver_main["part_count"],
+        "header_crc_ok": ver_main["header_crc_ok"] and ver_bak["header_crc_ok"],
+        "part_array_crc_ok": ver_main["part_array_crc_ok"] and ver_bak["part_array_crc_ok"],
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
 def switch_active_slot(
     gpt: GptImage,
     target_slot: str,
@@ -816,7 +937,7 @@ def switch_active_slot(
     if target_slot not in ("a", "b"):
         raise ValueError(f"Unsupported target_slot '{target_slot}' (expected 'a' or 'b').")
 
-    current_slot, _ = detect_active_slot(gpt)
+    current_slot, current_src = detect_active_slot(gpt)
     if current_slot not in ("a", "b"):
         raise ValueError(
             f"Cannot switch slot when current active slot is '{current_slot}'."
@@ -849,6 +970,9 @@ def switch_active_slot(
         else:
             vb_b.type_guid = INACTIVE_TYPE_GUID
 
+    if target_slot == current_slot and current_src == "attributes" and not mark_inactive_unbootable:
+        return
+
     # Set Qualcomm A/B attribute bits while preserving non-A/B flags (bits 0, 60, etc.)
     active_boot_bits = (
         (3 << PART_ATT_PRIORITY_BIT)
@@ -876,11 +1000,19 @@ def switch_active_slot(
         | (7 << PART_ATT_MAX_RETRY_CNT_BIT)
         | PART_ATT_SUCCESS_MASK
     )
-    inactive_other_bits = 0 if mark_inactive_unbootable else (
-        (2 << PART_ATT_PRIORITY_BIT)
-        | (7 << PART_ATT_MAX_RETRY_CNT_BIT)
-        | PART_ATT_SUCCESS_MASK
-    )
+    if mark_inactive_unbootable:
+        inactive_other_bits = (
+            (3 << PART_ATT_PRIORITY_BIT)
+            | (7 << PART_ATT_MAX_RETRY_CNT_BIT)
+            | PART_ATT_SUCCESS_MASK
+            | PART_ATT_UNBOOTABLE_MASK
+        )
+    else:
+        inactive_other_bits = (
+            (2 << PART_ATT_PRIORITY_BIT)
+            | (7 << PART_ATT_MAX_RETRY_CNT_BIT)
+            | PART_ATT_SUCCESS_MASK
+        )
 
     for e in gpt.entries:
         if e.is_empty:
@@ -956,8 +1088,16 @@ def inspect_dict(gpt: GptImage, raw_bytes: bytes, show_all: bool = False) -> dic
 def cmd_inspect(args: argparse.Namespace) -> int:
     path = Path(args.file)
     raw = path.read_bytes()
-    gpt = parse_gpt_bytes(raw)
-    info = inspect_dict(gpt, raw, show_all=args.all)
+    both_pair = parse_gpt_both_bytes(raw)
+    if both_pair is not None:
+        main_gpt, bak_gpt = both_pair
+        info = inspect_dict(main_gpt, raw, show_all=args.all)
+        info["kind"] = "both"
+        info["raw_size"] = len(raw)
+        info["verification"] = verify_gpt_both(main_gpt, bak_gpt)
+    else:
+        gpt = parse_gpt_bytes(raw)
+        info = inspect_dict(gpt, raw, show_all=args.all)
     if args.json:
         print(json.dumps(info, indent=2))
         return 0
@@ -1010,8 +1150,13 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 def cmd_verify(args: argparse.Namespace) -> int:
     path = Path(args.file)
     raw = path.read_bytes()
-    gpt = parse_gpt_bytes(raw)
-    ver = verify_gpt(gpt, expect_layout=args.expect_layout, expect_slot=args.expect_slot)
+    both_pair = parse_gpt_both_bytes(raw)
+    if both_pair is not None:
+        main_gpt, bak_gpt = both_pair
+        ver = verify_gpt_both(main_gpt, bak_gpt, expect_layout=args.expect_layout, expect_slot=args.expect_slot)
+    else:
+        gpt = parse_gpt_bytes(raw)
+        ver = verify_gpt(gpt, expect_layout=args.expect_layout, expect_slot=args.expect_slot)
     if args.json:
         print(json.dumps(ver, indent=2))
     else:
@@ -1091,6 +1236,68 @@ def _derive_backup_path(main_out: Path) -> Path:
     if "main" in name:
         return main_out.with_name(name.replace("main", "backup", 1))
     return main_out.with_name(f"{main_out.stem}_backup{main_out.suffix}")
+
+
+def _derive_fastboot_both_path(main_out: Path, slot_opt: str, out_dir: Path, input_path: Path) -> Path:
+    if slot_opt == "keep":
+        return out_dir / f"{input_path.stem}.fastboot_both.bin"
+    return out_dir / f"Fastboot_GPT_both4_{slot_opt.upper()}.bin"
+
+
+def _write_edl_gpt_xmls(
+    out_dir: Path,
+    slot_tag: str,
+    main_name: str,
+    bak_name: str,
+    sector_size: int,
+    phys_lun: int,
+    main_sectors: int,
+    bak_sectors: int,
+    patch_xml_path: Path | None,
+    force: bool,
+    input_path: Path,
+    emit_patch_disk: bool = True,
+) -> tuple[Path, Path | None]:
+    main_kb = (main_sectors * sector_size) / 1024.0
+    bak_bytes = bak_sectors * sector_size
+    bak_kb = bak_bytes / 1024.0
+    raw_xml = (
+        '<?xml version="1.0" ?>\n'
+        "<data>\n"
+        "  <!--NOTE: Generated by gpt_tool.py for EDL GPT-only flashing (no other partitions touched)-->\n"
+        f"  <!--NOTE: Sector size is {sector_size}bytes-->\n"
+        f'  <program SECTOR_SIZE_IN_BYTES="{sector_size}" file_sector_offset="0" filename="{main_name}" '
+        f'label="PrimaryGPT" num_partition_sectors="{main_sectors}" partofsingleimage="true" '
+        f'physical_partition_number="{phys_lun}" readbackverify="false" size_in_KB="{main_kb:.1f}" '
+        f'sparse="false" start_byte_hex="0x0" start_sector="0"/>\n'
+        f'  <program SECTOR_SIZE_IN_BYTES="{sector_size}" file_sector_offset="0" filename="{bak_name}" '
+        f'label="BackupGPT" num_partition_sectors="{bak_sectors}" partofsingleimage="true" '
+        f'physical_partition_number="{phys_lun}" readbackverify="false" size_in_KB="{bak_kb:.1f}" '
+        f'sparse="false" start_byte_hex="({sector_size}*NUM_DISK_SECTORS)-{bak_bytes}." '
+        f'start_sector="NUM_DISK_SECTORS-{bak_sectors}."/>\n'
+        "</data>\n"
+    )
+    raw_path = out_dir / f"rawprogram{phys_lun}_gpt_{slot_tag}.xml"
+    _write_checked(raw_path, raw_xml.encode("utf-8"), force=force, input_path=input_path)
+
+    patch_out: Path | None = None
+    if emit_patch_disk and patch_xml_path is not None:
+        tree = ET.parse(patch_xml_path)
+        root = tree.getroot()
+        disk_patches = [e for e in root.findall(".//patch") if e.attrib.get("filename") == "DISK"]
+        if disk_patches:
+            lines = [
+                '<?xml version="1.0" ?>',
+                "<patches>",
+                "  <!--NOTE: Generated by gpt_tool.py; contains only filename=\"DISK\" patches for EDL-->",
+            ]
+            for elem in disk_patches:
+                attrs = " ".join(f'{k}="{v}"' for k, v in elem.attrib.items())
+                lines.append(f"  <patch {attrs}/>")
+            lines.append("</patches>\n")
+            patch_out = out_dir / f"patch{phys_lun}_disk.xml"
+            _write_checked(patch_out, "\n".join(lines).encode("utf-8"), force=force, input_path=input_path)
+    return raw_path, patch_out
 
 
 def cmd_patch(args: argparse.Namespace) -> int:
@@ -1174,6 +1381,15 @@ def cmd_patch(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir) if args.out_dir else input_path.parent
     generated: list[Path] = []
     switched_any = False
+    has_unexpanded_lp = any(is_unexpanded_last_parti(e, base_gpt) for e in base_gpt.entries if not e.is_empty)
+    auto_edl_symbolic = bool(
+        has_unexpanded_lp
+        and patch_xml_info is not None
+        and patch_xml_info.xml_kind == "patch"
+        and effective_disk_sectors is None
+    )
+    emit_backup = bool(args.with_backup or auto_edl_symbolic)
+    emitted_patch_disk = False
 
     for slot_opt in slots_to_emit:
         work = base_gpt.clone()
@@ -1234,7 +1450,9 @@ def cmd_patch(args: argparse.Namespace) -> int:
         for w in ver["warnings"]:
             print(f"  WARN: {w}")
 
-        if args.with_backup:
+        bak_path: Path | None = None
+        bak_sectors = 0
+        if emit_backup:
             bak_gpt = check_gpt.build_backup_image()
             bak_bytes = bak_gpt.serialize()
             bak_ver = verify_gpt(parse_gpt_bytes(bak_bytes), expect_layout=expect_layout, expect_slot=expect_slot)
@@ -1243,11 +1461,66 @@ def cmd_patch(args: argparse.Namespace) -> int:
             bak_path = _derive_backup_path(out_path)
             _write_checked(bak_path, bak_bytes, force=args.force, input_path=input_path)
             generated.append(bak_path)
+            bak_sectors = len(bak_bytes) // bak_gpt.sector_size
             print(
                 f"Wrote {bak_path} (kind=backup, current_lba={bak_gpt.current_lba}, "
                 f"part_entry_lba={bak_gpt.part_entry_lba}, sha256={sha256_bytes(bak_bytes)[:16]}...)"
             )
 
+        if auto_edl_symbolic and bak_path is not None and patch_xml_info is not None:
+            phys_lun = patch_xml_info.physical_partition_number if patch_xml_info.physical_partition_number is not None else 4
+            main_sectors = len(out_bytes) // check_gpt.sector_size
+            slot_tag = slot_opt.upper() if slot_opt in ("a", "b") else "KEEP"
+            raw_xml_path, patch_disk_path = _write_edl_gpt_xmls(
+                out_dir=out_dir,
+                slot_tag=slot_tag,
+                main_name=out_path.name,
+                bak_name=bak_path.name,
+                sector_size=check_gpt.sector_size,
+                phys_lun=phys_lun,
+                main_sectors=main_sectors,
+                bak_sectors=bak_sectors,
+                patch_xml_path=patch_xml_info.path,
+                force=args.force,
+                input_path=input_path,
+                emit_patch_disk=not emitted_patch_disk,
+            )
+            generated.append(raw_xml_path)
+            print(f"Wrote {raw_xml_path} (EDL GPT-only rawprogram XML)")
+            if patch_disk_path is not None:
+                emitted_patch_disk = True
+                generated.append(patch_disk_path)
+                print(f"Wrote {patch_disk_path} (EDL DISK-only patch XML)")
+
+        if args.fastboot_both:
+            fb_bytes = build_fastboot_both_bytes(check_gpt)
+            fb_pair = parse_gpt_both_bytes(fb_bytes)
+            if fb_pair is None:
+                raise SystemExit("ERROR: Failed to parse generated gpt_both image.")
+            fb_ver = verify_gpt_both(
+                fb_pair[0], fb_pair[1], expect_layout=expect_layout, expect_slot=expect_slot
+            )
+            if not fb_ver["ok"]:
+                raise SystemExit(f"ERROR: Fastboot gpt_both verification failed: {fb_ver['errors']}")
+            fb_path = _derive_fastboot_both_path(out_path, slot_opt, out_dir, input_path)
+            _write_checked(fb_path, fb_bytes, force=args.force, input_path=input_path)
+            generated.append(fb_path)
+            print(
+                f"Wrote {fb_path} (kind=fastboot-both, size={len(fb_bytes)}B, compacted=True, "
+                f"layout={fb_ver['layout']}, active_slot={fb_ver['active_slot']}, sha256={sha256_bytes(fb_bytes)[:16]}...)"
+            )
+
+    if has_unexpanded_lp:
+        print(
+            "WARNING: Output gpt_main*/gpt_backup* files still have an unexpanded 'last_parti'. "
+            "NEVER flash unexpanded gpt_main* standalone in 9008 without matching gpt_backup* AND patch4_disk.xml! "
+            "For stock fastboot, use --fastboot-both (`fastboot flash partition:4 Fastboot_GPT_both4_<SLOT>.bin`)."
+        )
+    if args.fastboot_both:
+        print(
+            "NOTE: Fastboot gpt_both4 images are compacted (no mid-array zero holes) for stock Xiaomi/Qualcomm "
+            "`fastboot flash partition:4 <file>`, which auto-expands last_parti to device capacity without erasing LUN data."
+        )
     if switched_any or effective_slot in ("a", "b", "both"):
         print(
             "NOTE: On UFS devices, switching active slot via LUN4 GPT must match UFS Boot LUN "
@@ -1314,6 +1587,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--with-backup",
         action="store_true",
         help="Also emit matching gpt_backup*.bin",
+    )
+    p_pat.add_argument(
+        "--fastboot-both",
+        action="store_true",
+        help="Emit 45056-byte compacted gpt_both image(s) (Fastboot_GPT_both4_<SLOT>.bin) directly accepted by Xiaomi/Qualcomm stock fastboot flash partition:4",
     )
     p_pat.add_argument(
         "--mark-inactive-unbootable",
