@@ -799,7 +799,8 @@ int pabl_pack_lossless_trailing_boot(const uint8_t *front_buf, size_t front_len,
     return 0;
 }
 
-static int verify_pabl_uefi_kernel_magic(const uint8_t *kbuf, size_t ksz, char *err, size_t err_sz)
+static int verify_pabl_uefi_kernel_magic_ex(const uint8_t *kbuf, size_t ksz,
+                                            int full_gzip_check, char *err, size_t err_sz)
 {
     if (!kbuf || ksz < 18U) {
         snprintf(err, err_sz, "kernel payload too small (%zu B)", ksz);
@@ -832,6 +833,9 @@ static int verify_pabl_uefi_kernel_magic(const uint8_t *kbuf, size_t ksz, char *
                 memcpy(hdr + hdr_len, chunk, cp);
                 hdr_len += cp;
             }
+            if (!full_gzip_check && hdr_len >= 0xA0U) {
+                break;
+            }
             if (zrc == Z_STREAM_END) {
                 break;
             }
@@ -842,8 +846,12 @@ static int verify_pabl_uefi_kernel_magic(const uint8_t *kbuf, size_t ksz, char *
             }
         }
         inflateEnd(&zs);
-        if (zrc != Z_STREAM_END) {
+        if (full_gzip_check && zrc != Z_STREAM_END) {
             snprintf(err, err_sz, "truncated gzip UEFI payload");
+            return -1;
+        }
+        if (!full_gzip_check && zrc != Z_OK && zrc != Z_STREAM_END) {
+            snprintf(err, err_sz, "corrupt gzip UEFI payload (zlib=%d)", zrc);
             return -1;
         }
     } else {
@@ -864,6 +872,11 @@ static int verify_pabl_uefi_kernel_magic(const uint8_t *kbuf, size_t ksz, char *
         return -1;
     }
     return 0;
+}
+
+static int verify_pabl_uefi_kernel_magic(const uint8_t *kbuf, size_t ksz, char *err, size_t err_sz)
+{
+    return verify_pabl_uefi_kernel_magic_ex(kbuf, ksz, 1, err, err_sz);
 }
 
 int pabl_validate_front_pabl_buf(const uint8_t *buf, size_t size, uint64_t *out_pure_end,
@@ -941,17 +954,18 @@ int pabl_slot_hosts_pabl_fb_fd(int fd, uint64_t *out_front_end, int *out_had_tra
         return -1;
     }
 
-    uint8_t *kbuf = (uint8_t *)malloc(ksz);
+    size_t probe_len = (ksz > 65536U) ? 65536U : (size_t)ksz;
+    uint8_t *kbuf = (uint8_t *)malloc(probe_len);
     if (!kbuf) {
         snprintf(err, err_sz, "oom reading slot front kernel");
         return -1;
     }
-    if (pread_full(fd, kbuf, ksz, PABL_BOOT_PAGE_SIZE) != 0) {
+    if (pread_full(fd, kbuf, probe_len, PABL_BOOT_PAGE_SIZE) != 0) {
         free(kbuf);
         snprintf(err, err_sz, "failed reading slot front kernel");
         return -1;
     }
-    int mrc = verify_pabl_uefi_kernel_magic(kbuf, ksz, err, err_sz);
+    int mrc = verify_pabl_uefi_kernel_magic_ex(kbuf, probe_len, 0, err, err_sz);
     free(kbuf);
     if (mrc != 0) {
         return -1;

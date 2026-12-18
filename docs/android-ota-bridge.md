@@ -137,22 +137,24 @@ bash android_ota/build_module.sh
 
 - 统一多设备清单 `update.json`（`schemaVersion: 2`）：仓库根目录 `update.json` 保留 KernelSU 标准字段（`version`、`versionCode`、`zipUrl`、`changelog`）及向后兼容的顶层 `pabl_fb` 对象，同时支持 `"devices"` 映射表（按 `<soc>/<device>` 键名存放各机型 `version`、`versionCode`、`imgUrl`、`sha256`、`changelog` 与 `"aliases"` 别名列表）。模块与 PABL-FB 的整数版本号（`versionCode`）均由 `git rev-list --count HEAD` 生成，版本名读取根目录 `VERSION`（格式 `vx.y.z[-rc1|-rc2|-dev|-beta]`）；`scripts/generate_update_json.py` 支持 `--device-spec` 与可重复 `--device-entry` 生成多设备清单。
 - WebUI 功能（KernelSU 管理器内打开）：
-  - 设备识别与防跨机型误刷：从 `pabld update-hint-get --json` 获取当前 `effective_device`、`device_model` 与 `gpt_hole_count`；当远端 `update.json` 携带 `"devices"` 映射时，WebUI 按设备标识与 `aliases` 精确匹配对应机型条目，若无匹配项则主动拦截在线刷入按钮并提示不匹配。
+  - 设备识别与防跨机型误刷：启动时通过单次 `pabld webui-init --json` 合并获取状态与策略配置（减少 `ksu.exec()` 串行排队，并对 mtime 有效的 `.sha256` 侧车缓存免重算；若旧版守护进程尚未支持则自动回退至分步读取），从 `effective_device`、`device_model` 与 `gpt_hole_count` 识别机型；当远端 `update.json` 携带 `"devices"` 映射时，WebUI 按设备标识与 `aliases` 精确匹配对应机型条目，若无匹配项则主动拦截在线刷入按钮并提示不匹配。
   - 支持多语言国际化与实时语言切换：由 `webroot/i18n.js` 按需加载拆分在 `webroot/locales/` 下的独立语言包（`en.js`、`zh-CN.js`），启动时按 `?lang=`、已保存偏好与浏览器语言自动选择默认语言，并支持通过页面右上角语言选择器实时切换及 `localStorage` 持久化。
   - 读取并展示当前模块版本、正在运行的 PABL-FB 版本（来自 `ro.boot.pabl_fb.ver_code` / `ro.boot.pabl_fb.ver_name`，或 `/proc/bootconfig` / `/proc/cmdline`）、当前 `Primary Boot OS`（`misc+0x1000`）以及 `misc` 分区偏移 `0x2000` 处保存的更新提示状态。
   - 提供一键 `Reboot to PABL-FB` 按钮（当活动槽位宿主有效 PABL-FB 时可用）：向 `misc+0x1000` 写入一次性停留菜单标志（`OneShotAction = 1`），保留用户原有的 `Primary Boot OS`、屏幕日志与早期内核日志设置不变，并立即重启进入 PABL-FB 菜单。
   - 支持在界面编辑并保存 `update_manifest_url`（默认指向仓库 `main` 分支 `update.json`），通过 WebView `fetch()` 拉取远端清单比对模块与 PABL-FB 更新，并将结果写入 `misc+0x2000`（`PABL_UPDATE_HINT`）。
   - 支持在系统内直接就地刷入 PABL-FB 前段（自动探测并刷入所有包含有效 PABL-FB 魔数的 `boot_a`/`boot_b` 槽位，先写非活动槽再写活动槽，严格保留 `0x7FF000` `PABT` 元数据与尾随 Android 内核，并在完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 及 `.sha256`）：
     - 在线下载更新（`update.json`）：强制要求 `pabl_fb.sha256` 为有效 64 位 SHA-256 十六进制串，下载并校验哈希通过后分段写入暂存区刷入。
-    - 本地文件或路径刷入：支持网页文件选择器上传或直接指定设备本地路径，对输入镜像执行 BootImg v3/v4 头、`PurePayloadEnd <= 0x7FF000`、零填充尾部、BootShim `ARMd`（`+0x38`）、UEFI `_FVH`（`+0x98`）及完整 gzip 流校验后刷入。
+    - 统一本地镜像选择与快速上传：将文件选择器（Android SAF）与设备路径输入框整合为统一控件；通过 SAF 选中文件后，WebUI 仅读取 16 KiB 首/中/尾采样计算 SHA-256 并调用 `pabld resolve-local-file` 在本机存储中自动反查真实路径以实现零拷贝秒级直读，若文件来自云盘等非本地 SAF 提供方则自动回退至 `stage-b64 --begin-stdin/--append-stdin` 大块流式上传（兼容旧版 `pabld` 的 argv 分片回退）。对输入镜像执行 BootImg v3/v4 头、`PurePayloadEnd <= 0x7FF000`、零填充尾部、BootShim `ARMd`（`+0x38`）、UEFI `_FVH`（`+0x98`）及完整 gzip 流校验后刷入。
   - 支持在界面配置 OTA 策略与 Root / Recovery 选项（保存后自动通知守护进程热重载并重新接管 `update_engine` 私有命名空间，免重启生效）：
     - 分区还原 / 固定列表（`pinned_partitions`）：默认仅勾选 `abl`、`xbl`，提供 `recovery` 快捷复选框（显示设备探测状态）与附加自定义分区输入栏，展示各分区 `pinned/` 与 `stock/` 就绪状态，并支持一键从当前活动槽抓取固定分区。
     - `ksud` 还原 `init_boot`（`ksud_restore_init_boot`）：控制缺失时是否自动导出原厂 `init_boot` 到只读影子基线，并提供“立即导出原厂 `init_boot` 到影子基线”按钮（纯影子导出，不刷写物理分区、不移除 Root）。
     - 自动修补目标插槽保留 Root（`ksud_patch_ota` 与 `ksud_kmi`）：控制切槽前是否自动调用 `ksud` 修补目标槽位及可选 KMI 覆盖。
-    - 镜像导入面板：支持通过设备本地路径或浏览器分片流式上传（最大 128 MiB），直接导入纯净原厂 `init_boot`（写入 `stock/slot_<active>/init_boot.img`）、第三方 Recovery（写入 `pinned/recovery.img`，无需活动槽已刷入第三方 Recovery）以及原厂 `recovery`/`abl`/`xbl` 基线；导入过程自动附加 `--no-capture` 防止误抓现役分区覆盖 `pinned/`。
+    - 镜像导入面板：与 PABL-FB 刷入复用同一套统一文件选择控件（支持 SAF 自动匹配本地路径秒级导入、手动输入路径以及最大 128 MiB 的 stdin 流式上传回退），直接导入纯净原厂 `init_boot`（写入 `stock/slot_<active>/init_boot.img`）、第三方 Recovery（写入 `pinned/recovery.img`，无需活动槽已刷入第三方 Recovery）以及原厂 `recovery`/`abl`/`xbl` 基线；导入过程自动附加 `--no-capture` 防止误抓现役分区覆盖 `pinned/`。
   - 页面顶部提供可关闭（状态持久化至 `localStorage`）的提示横幅：提醒用户无需在 KernelSU 管理器内点击“恢复原厂镜像 / 卸载”（即使点击也不会破坏功能）。
-  - 支持手动写入测试版本号、忽略当前远端版本（`dismissed_ver_code`）或清除 `misc+0x2000` 提示，以及刷新 `pabld status`。
+  - 支持刷新 `pabld status`（原手动 `misc+0x2000` 提示控制板块已从 WebUI 移除，调试与脚本场景仍保留 `pabld update-hint-*` CLI 子命令）。
 - 新增 `pabld` 策略管理、更新联动与刷入子命令：
+  - `pabld webui-init [--json] [--config-file <path>] [--misc-file <path>]`：在单次调用中合并输出 WebUI 所需的 `state` 与 `config` JSON 对象。
+  - `pabld resolve-local-file --name <name> --size <bytes> --sample-sha256 <64hex> [--search-root <dir>]`：按文件大小与首/中/尾采样 SHA-256 在本机常见目录与受限 BFS 中反查 SAF 选中文件的真实路径。
   - `pabld config-get [--json] [--config-file <path>]`：读取当前策略配置、`pinned/` 与 `stock/` 状态、设备可用预设分区及 `init_boot` 只读影子状态。
   - `pabld config-set [--pinned-partitions <csv|none>] [--ksud-restore-init-boot <0|1>] [--ksud-patch-ota <0|1>] [--ksud-kmi <auto|kmi>] [--manifest-url <url>] [--no-reload] [--skip-part-check]`：校验并原子写入 `config.conf`，默认自动抓取新增固定分区并向守护进程发送热重载指令。
   - `pabld restore-init-boot [--force] [--no-reload]`：将当前活动槽物理 `init_boot` 复制至临时文件并调用 `ksud boot-restore` 无损导出纯净原厂镜像至 `stock/slot_<active>/init_boot.img`，随后热重载只读影子。
@@ -164,6 +166,6 @@ bash android_ota/build_module.sh
   - `pabld update-hint-clear [--misc-file <path>]`：清零 `misc+0x2000` 更新提示结构体并回读验证。
   - `pabld config-set-url <url>`：校验并原子更新 `config.conf` 中的 `update_manifest_url`。
   - `pabld init-baseline [--slot a|b] [--stock-init-boot <path>] [--stock-recovery <path>] [--pinned-recovery <path>] [--stock-part <name> <path>] [--pinned-part <name> <path>] [--no-capture] [--no-reload]`：导入纯净原厂基线或第三方 `recovery` 镜像（校验 `ANDROID!` 头并按分区大小补零对齐，导入后自动触发热重载）。
-  - `pabld stage-b64 [--target pabl|import] <--begin b64|--append b64|--commit|--abort>`：供 WebUI 将浏览器下载或选取的 PABL-FB 镜像（`pabl`，上限 `0x7FF000`）或通用导入镜像（`import`，上限 128 MiB）分片暂存至 `/data/adb/pabl_ota/work/`。
+  - `pabld stage-b64 [--target pabl|import] <--begin b64|--append b64|--begin-stdin|--append-stdin|--commit|--abort>`：供 WebUI 将浏览器下载或选取的 PABL-FB 镜像（`pabl`，上限 `0x7FF000`）或通用导入镜像（`import`，上限 128 MiB）分片暂存至 `/data/adb/pabl_ota/work/`（支持 stdin 通道传入 192 KiB 原始分片对应的 Base64，单次上限 4 MiB）。
   - `pabld flash-pabl <img_path> [--sha256 <64hex>] [--slot auto|a|b|ab]`：校验并就地更新存在 PABL-FB 的槽位前段（刷前备份旧前段、写后全量回读 SHA-256 校验、校验 `PABT` 完整性，异常自动回滚），完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 并清理过期 `src_boot.meta`。
   - `pabld sync-rtc-anchor [--force] [--misc-file <path>]`：读取当前硬件 RTC 原始计数（`/sys/class/rtc/rtc0/since_epoch` 或 `/dev/rtc0`）、系统 UTC 时间与本地时区偏移，将其写入 `misc+0x2100`（`PABL_RTC_ANCHOR`，与 `+0x2000` 更新提示互不干扰）。该操作会在 `service.sh` 检测到 `sys.boot_completed=1` 以及 `pabld` 收到关机/重启触发退出前自动执行；当未传 `--force` 且已有有效锚点的推算偏差不超过 60 秒且时区未变时自动跳过写入，以减少对 `misc` 闪存的无效擦写。

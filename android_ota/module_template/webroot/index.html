@@ -29,6 +29,9 @@
   .err { color: #b00; font-weight: bold; }
   .row { margin: 5px 0; }
   .sub { border-top: 1px dashed #ccc; padding-top: 6px; margin-top: 6px; }
+  .file-picker-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+  .file-picker-row input[type=text] { flex: 1 1 220px; min-width: 0; }
+  .file-status { font-size: 11px; margin-top: 4px; color: #555; word-break: break-all; }
   .banner-info { background: #eef6ff; border: 1px solid #4a86c8; padding: 8px 10px; margin-bottom: 10px; display: flex; align-items: flex-start; gap: 10px; }
   .banner-info .banner-body { flex: 1 1 auto; line-height: 1.45; }
   .banner-info .banner-close { flex: 0 0 auto; margin: 0; }
@@ -73,7 +76,7 @@
     <tr><th data-i18n="sec1.checkedTimestamp">Checked Timestamp</th><td id="h_time">-</td></tr>
   </table>
   <div class="row">
-    <button onclick="loadState()" data-i18n="sec1.reloadBtn">Reload Info</button>
+    <button id="btn_reload_info" onclick="reloadInfo()" data-i18n="sec1.reloadBtn">Reload Info</button>
     <button id="btn_reboot_pabl" onclick="rebootToPablFb()" disabled data-i18n="sec1.rebootPablBtn">Reboot to PABL-FB</button>
     <span id="reboot_pabl_hint"></span>
   </div>
@@ -109,15 +112,15 @@
     <span id="online_flash_hint" class="warn" data-i18n="sec3.onlineHintNeedCheck">Check updates first</span>
   </div>
   <div class="row sub">
-    <b data-i18n="sec3.localFileTitle">Local File Picker (BootImg + BootShim/UEFI magic check):</b><br>
-    <input id="local_pabl_file" type="file" accept=".img">
-    <button id="btn_flash_file" onclick="flashLocalFile()" data-i18n="sec3.flashFileBtn">Upload &amp; Flash File</button>
-  </div>
-  <div class="row sub">
-    <b data-i18n="sec3.localPathTitle">Local Device Path (BootImg + BootShim/UEFI magic check):</b><br>
-    <input id="local_pabl_path" type="text" style="width:100%;" placeholder="/sdcard/Download/pabl_fb_v4.img">
+    <b data-i18n="sec3.localUnifiedTitle">Local Image (Choose file or enter device path; BootImg + BootShim/UEFI magic check):</b>
+    <div class="file-picker-row">
+      <input id="pabl_local_file" type="file" accept=".img,application/octet-stream" style="display:none;" onchange="onUnifiedFileInputChange('pabl', this)">
+      <button id="btn_pick_pabl" type="button" onclick="triggerUnifiedFilePicker('pabl')" data-i18n="ui.chooseFileBtn">Choose File</button>
+      <input id="pabl_local_path" type="text" placeholder="/sdcard/Download/pabl_fb_v4.img" data-i18n-placeholder="sec3.localPathPlaceholder" oninput="onUnifiedPathInput('pabl', this.value)">
+    </div>
+    <div id="pabl_file_status" class="file-status"></div>
     <div class="row">
-      <button id="btn_flash_path" onclick="flashLocalPath()" data-i18n="sec3.flashPathBtn">Flash Local Path</button>
+      <button id="btn_flash_local" onclick="flashLocalUnified()" data-i18n="sec3.flashLocalBtn">Flash Local Image</button>
     </div>
   </div>
   <pre id="flash_pre">(idle)</pre>
@@ -202,37 +205,24 @@
       </select>
     </div>
     <div class="row">
-      <span data-i18n="sec4.importPathTitle">Device Local Path (instant, recommended for large recovery/stock images):</span><br>
-      <input id="imp_local_path" type="text" style="width:100%;" placeholder="/sdcard/Download/twrp_recovery.img">
-      <div class="row">
-        <button id="btn_imp_path" onclick="importImageFromPath()" data-i18n="sec4.importPathBtn">Import Local Path</button>
+      <span data-i18n="sec4.importUnifiedTitle">Local Image (Choose file or enter device path; auto-matches local path, max 128 MiB if streamed):</span>
+      <div class="file-picker-row">
+        <input id="imp_local_file" type="file" accept=".img,application/octet-stream" style="display:none;" onchange="onUnifiedFileInputChange('imp', this)">
+        <button id="btn_pick_imp" type="button" onclick="triggerUnifiedFilePicker('imp')" data-i18n="ui.chooseFileBtn">Choose File</button>
+        <input id="imp_local_path" type="text" placeholder="/sdcard/Download/twrp_recovery.img" data-i18n-placeholder="sec4.importPathPlaceholder" oninput="onUnifiedPathInput('imp', this.value)">
       </div>
-    </div>
-    <div class="row">
-      <span data-i18n="sec4.importFileTitle">Browser File Picker (chunked streaming upload, max 128 MiB):</span><br>
-      <input id="imp_local_file" type="file" accept=".img">
-      <button id="btn_imp_file" onclick="importImageFromFile()" data-i18n="sec4.importFileBtn">Upload &amp; Import File</button>
+      <div id="imp_file_status" class="file-status"></div>
+      <div class="row">
+        <button id="btn_imp_apply" onclick="importImageUnified()" data-i18n="sec4.importApplyBtn">Import Image</button>
+      </div>
     </div>
     <pre id="import_pre">(idle)</pre>
   </div>
 </div>
 
 <div class="box">
-  <h2 data-i18n="sec5.title">5. Manual misc+0x2000 Hint Controls</h2>
-  <div class="row">
-    <span data-i18n="sec5.pablVerCode">PABL VerCode:</span> <input id="m_code" type="number" min="1" style="width:90px;" value="999">
-    <span data-i18n="sec5.verName">VerName:</span> <input id="m_name" type="text" style="width:140px;" value="v0.9.9-test">
-  </div>
-  <div class="row">
-    <button onclick="writeManualHint()" data-i18n="sec5.writeHintBtn">Write Hint</button>
-    <button onclick="dismissHint()" data-i18n="sec5.dismissHintBtn">Dismiss Current Remote Version</button>
-    <button onclick="clearHint()" data-i18n="sec5.clearHintBtn">Clear Hint</button>
-  </div>
-</div>
-
-<div class="box">
-  <h2 data-i18n="sec6.title">6. OTA Bridge Status</h2>
-  <button onclick="refreshStatus()" data-i18n="sec6.refreshStatusBtn">Refresh Status</button>
+  <h2 data-i18n="sec5.title">5. OTA Bridge Status</h2>
+  <button onclick="refreshStatus()" data-i18n="sec5.refreshStatusBtn">Refresh Status</button>
   <pre id="status_pre">(click Refresh Status)</pre>
 </div>
 
@@ -249,12 +239,18 @@ var gRemoteData = null;
 var gFlashing = false;
 var gRebooting = false;
 var gPolicyBusy = false;
+var gInitPromise = null;
+var gInitLoading = false;
 var gFlashLogDirty = false;
 var gImportLogDirty = false;
 var gStatusState = "idle";
 var gStatusErrorMsg = "";
 var gEnvWarnVisible = false;
 var gLastMsg = null;
+var gPickers = {
+  pabl: { mode: "empty", file: null, resolvedPath: "", manualPath: "", resolving: false, seq: 0, fileElId: "pabl_local_file", pathElId: "pabl_local_path", statusElId: "pabl_file_status", pickBtnId: "btn_pick_pabl" },
+  imp:  { mode: "empty", file: null, resolvedPath: "", manualPath: "", resolving: false, seq: 0, fileElId: "imp_local_file",  pathElId: "imp_local_path",  statusElId: "imp_file_status",  pickBtnId: "btn_pick_imp" }
+};
 
 function t(key, params) {
   return window.PablI18n.t(key, params);
@@ -356,10 +352,18 @@ function renderTargetPolicy() {
 function setFlashBusy(busy) {
   gFlashing = busy;
   var lock = busy || gRebooting;
-  document.getElementById("btn_flash_file").disabled = lock;
-  document.getElementById("btn_flash_path").disabled = lock;
+  document.getElementById("btn_pick_pabl").disabled = lock;
+  document.getElementById("btn_flash_local").disabled = lock || gPickers.pabl.resolving;
   updateOnlineFlashButton();
   updateRebootButton();
+}
+
+function setInitLoadingUi(loading) {
+  gInitLoading = loading;
+  var btn = document.getElementById("btn_reload_info");
+  if (!btn) return;
+  btn.disabled = loading;
+  btn.textContent = loading ? t("sec1.loading") : t("sec1.reloadBtn");
 }
 
 function activeSlotHasPabl(st) {
@@ -595,6 +599,31 @@ function renderRemoteUpdates() {
   document.getElementById("r_links").innerHTML = links.join(" | ") || "-";
 }
 
+function renderPickerStatus(key) {
+  var p = gPickers[key];
+  if (!p) return;
+  var el = document.getElementById(p.statusElId);
+  if (!el) return;
+  if (p.resolving) {
+    el.className = "file-status warn";
+    el.textContent = t("ui.fileResolving");
+    return;
+  }
+  if (p.mode === "resolved") {
+    el.className = "file-status ok";
+    el.textContent = t("ui.fileMatchedFast", { path: p.resolvedPath });
+  } else if (p.mode === "stream" && p.file) {
+    el.className = "file-status";
+    el.textContent = t("ui.fileStreamFallback", { name: p.file.name, size: p.file.size });
+  } else if (p.mode === "manual") {
+    el.className = "file-status";
+    el.textContent = t("ui.fileManualPath", { path: p.manualPath });
+  } else {
+    el.className = "file-status";
+    el.textContent = t("ui.fileNone");
+  }
+}
+
 function renderDynamicUi() {
   renderKsuBanner();
   renderEnvWarn();
@@ -604,6 +633,9 @@ function renderDynamicUi() {
   renderConfigStatus();
   renderRemoteUpdates();
   updateOnlineFlashButton();
+  setInitLoadingUi(gInitLoading);
+  renderPickerStatus("pabl");
+  renderPickerStatus("imp");
 
   if (!gFlashLogDirty) {
     document.getElementById("flash_pre").textContent = t("sec3.flashIdle");
@@ -613,9 +645,9 @@ function renderDynamicUi() {
   }
   var statusPre = document.getElementById("status_pre");
   if (gStatusState === "idle") {
-    statusPre.textContent = t("sec6.statusPlaceholder");
+    statusPre.textContent = t("sec5.statusPlaceholder");
   } else if (gStatusState === "loading") {
-    statusPre.textContent = t("sec6.loading");
+    statusPre.textContent = t("sec5.loading");
   } else if (gStatusState === "error") {
     statusPre.textContent = t("log.error", { error: gStatusErrorMsg });
   }
@@ -626,8 +658,8 @@ function setPolicyBusy(busy) {
   document.getElementById("btn_save_policy").disabled = busy;
   document.getElementById("btn_capture_pinned").disabled = busy;
   document.getElementById("btn_restore_ib").disabled = busy;
-  document.getElementById("btn_imp_path").disabled = busy;
-  document.getElementById("btn_imp_file").disabled = busy;
+  document.getElementById("btn_pick_imp").disabled = busy;
+  document.getElementById("btn_imp_apply").disabled = busy || gPickers.imp.resolving;
 }
 
 function appendImportLog(line) {
@@ -877,59 +909,138 @@ function getImportFlagAndLabel(targetKey) {
   return null;
 }
 
-async function importImageFromPath() {
-  if (gPolicyBusy) return;
-  var path = document.getElementById("imp_local_path").value.trim();
-  if (!path) {
-    setMsgKey("msg.enterPathFirst", null, "err");
-    return;
+function triggerUnifiedFilePicker(key) {
+  var p = gPickers[key];
+  if (!p) return;
+  var el = document.getElementById(p.fileElId);
+  if (!el) return;
+  el.value = "";
+  el.click();
+}
+
+function onUnifiedPathInput(key, value) {
+  var p = gPickers[key];
+  if (!p) return;
+  p.seq++;
+  p.resolving = false;
+  p.file = null;
+  p.resolvedPath = "";
+  var trimmed = String(value || "").trim();
+  p.manualPath = trimmed;
+  p.mode = trimmed ? "manual" : "empty";
+  if (key === "pabl") {
+    document.getElementById("btn_flash_local").disabled = gFlashing || gRebooting;
+  } else {
+    document.getElementById("btn_imp_apply").disabled = gPolicyBusy;
   }
+  renderPickerStatus(key);
+}
+
+async function onUnifiedFileInputChange(key, inputEl) {
+  var p = gPickers[key];
+  if (!p || !inputEl || !inputEl.files || !inputEl.files[0]) return;
+  var file = inputEl.files[0];
+  var mySeq = ++p.seq;
+  p.file = file;
+  p.resolvedPath = "";
+  p.manualPath = "";
+  p.mode = "stream";
+  p.resolving = true;
+  document.getElementById(p.pathElId).value = file.name;
+  if (key === "pabl") {
+    document.getElementById("btn_flash_local").disabled = true;
+  } else {
+    document.getElementById("btn_imp_apply").disabled = true;
+  }
+  renderPickerStatus(key);
+
+  try {
+    var sampleSha = await computeFileSampleSha256(file);
+    var out = await runPabld(
+      "resolve-local-file --name " + shQuote(file.name) +
+      " --size " + shQuote(file.size) +
+      " --sample-sha256 " + shQuote(sampleSha)
+    );
+    if (p.seq !== mySeq) return;
+    var res = JSON.parse(out);
+    if (res && res.found && res.path) {
+      p.mode = "resolved";
+      p.resolvedPath = res.path;
+      document.getElementById(p.pathElId).value = res.path;
+    } else {
+      p.mode = "stream";
+      p.resolvedPath = "";
+    }
+  } catch (_) {
+    if (p.seq !== mySeq) return;
+    p.mode = "stream";
+    p.resolvedPath = "";
+  } finally {
+    if (p.seq === mySeq) {
+      p.resolving = false;
+      if (key === "pabl") {
+        document.getElementById("btn_flash_local").disabled = gFlashing || gRebooting;
+      } else {
+        document.getElementById("btn_imp_apply").disabled = gPolicyBusy;
+      }
+      renderPickerStatus(key);
+    }
+  }
+}
+
+async function importImageUnified() {
+  if (gPolicyBusy) return;
+  var p = gPickers.imp;
+  if (p.resolving) return;
   var targetKey = document.getElementById("imp_target").value;
   var info = getImportFlagAndLabel(targetKey);
   if (!info) return;
 
-  if (!confirm(t("confirm.importPath", { target: info.label, path: path }))) {
-    return;
-  }
-  gImportLogDirty = true;
-  document.getElementById("import_pre").textContent = "";
-  setPolicyBusy(true);
-  setMsgKey("msg.importingImage", { target: info.label }, "");
-  try {
-    appendImportLog(t("log.importingPath", { path: path, target: info.label }));
-    var out = await runPabld("init-baseline --no-capture " + info.flag + " " + shQuote(path));
-    appendImportLog(out.trim());
-    await loadConfig();
-    await loadState();
-    if (gStatusState === "loaded") {
-      await refreshStatus();
-    }
-    setMsgKey("msg.importImageOk", { target: info.label }, "ok");
-  } catch (e) {
-    appendImportLog(t("log.error", { error: e.message }));
-    setMsgKey("msg.importImageFailed", { error: e.message }, "err");
-  } finally {
-    setPolicyBusy(false);
-  }
-}
+  var directPath = (p.mode === "resolved") ? p.resolvedPath
+    : (p.mode === "manual") ? p.manualPath
+    : document.getElementById(p.pathElId).value.trim();
 
-async function importImageFromFile() {
-  if (gPolicyBusy) return;
-  var inp = document.getElementById("imp_local_file");
-  if (!inp.files || !inp.files[0]) {
-    setMsgKey("msg.selectFileFirst", null, "err");
+  if (p.mode === "resolved" || p.mode === "manual" || (p.mode === "empty" && directPath)) {
+    if (!directPath) {
+      setMsgKey("msg.selectFileOrPathFirst", null, "err");
+      return;
+    }
+    if (!confirm(t("confirm.importPath", { target: info.label, path: directPath }))) {
+      return;
+    }
+    gImportLogDirty = true;
+    document.getElementById("import_pre").textContent = "";
+    setPolicyBusy(true);
+    setMsgKey("msg.importingImage", { target: info.label }, "");
+    try {
+      appendImportLog(t("log.importingPath", { path: directPath, target: info.label }));
+      var out = await runPabld("init-baseline --no-capture " + info.flag + " " + shQuote(directPath));
+      appendImportLog(out.trim());
+      await loadConfig();
+      await loadState();
+      if (gStatusState === "loaded") {
+        await refreshStatus();
+      }
+      setMsgKey("msg.importImageOk", { target: info.label }, "ok");
+    } catch (e) {
+      appendImportLog(t("log.error", { error: e.message }));
+      setMsgKey("msg.importImageFailed", { error: e.message }, "err");
+    } finally {
+      setPolicyBusy(false);
+    }
     return;
   }
-  var file = inp.files[0];
+
+  if (p.mode !== "stream" || !p.file) {
+    setMsgKey("msg.selectFileOrPathFirst", null, "err");
+    return;
+  }
+  var file = p.file;
   var maxBytes = 128 * 1024 * 1024;
   if (file.size < 4096 || file.size > maxBytes) {
     setMsgKey("msg.importFileSizeRange", { total: file.size }, "err");
     return;
   }
-  var targetKey = document.getElementById("imp_target").value;
-  var info = getImportFlagAndLabel(targetKey);
-  if (!info) return;
-
   if (!confirm(t("confirm.importFile", { target: info.label, name: file.name, size: file.size }))) {
     return;
   }
@@ -939,29 +1050,10 @@ async function importImageFromFile() {
   setMsgKey("msg.importingImage", { target: info.label }, "");
   try {
     appendImportLog(t("log.readingLocalFile", { name: file.name, size: file.size }));
-    var chunkSz = 49152; /* 48 KiB -> 64 KiB base64 */
-    var total = file.size;
-    var offset = 0;
-    var first = true;
-    var chunks = 0;
-    while (offset < total) {
-      var end = Math.min(offset + chunkSz, total);
-      var ab = await file.slice(offset, end).arrayBuffer();
-      var b64 = uint8ToB64(new Uint8Array(ab));
-      await runPabld("stage-b64 --target import " + (first ? "--begin " : "--append ") + shQuote(b64));
-      first = false;
-      offset = end;
-      chunks++;
-      if (offset === total || (chunks % 32 === 0)) {
-        appendImportLog(t("log.stagedProgress", { offset: offset, total: total }));
-      }
-    }
-    var commitOut = await runPabld("stage-b64 --target import --commit");
-    appendImportLog(t("log.stageCommit", { out: commitOut.trim() }));
-
+    await stageBlobToPabld(file, "import", maxBytes, null, appendImportLog);
     appendImportLog(t("log.importingStaged", { target: info.label }));
-    var out = await runPabld("init-baseline --no-capture " + info.flag + " " + shQuote(IMPORT_STAGE_IMG));
-    appendImportLog(out.trim());
+    var out2 = await runPabld("init-baseline --no-capture " + info.flag + " " + shQuote(IMPORT_STAGE_IMG));
+    appendImportLog(out2.trim());
     await loadConfig();
     await loadState();
     if (gStatusState === "loaded") {
@@ -977,23 +1069,58 @@ async function importImageFromFile() {
   }
 }
 
+function applyLoadedState(st) {
+  gState = st;
+  renderState();
+  renderRemoteUpdates();
+  var urlEl = document.getElementById("manifest_url");
+  if (!urlEl.value) {
+    urlEl.value = st.manifest_url || st.module_update_json || "";
+  }
+}
+
 async function loadState() {
   try {
     var raw = await runPabld("update-hint-get --json");
     var st = JSON.parse(raw);
-    gState = st;
-    renderState();
-    renderRemoteUpdates();
-    var urlEl = document.getElementById("manifest_url");
-    if (!urlEl.value) {
-      urlEl.value = st.manifest_url || st.module_update_json || "";
-    }
-    if (!gConfig) {
-      await loadConfig();
-    }
+    applyLoadedState(st);
   } catch (e) {
     setMsgKey("msg.loadFailed", { error: e.message }, "err");
   }
+}
+
+function loadInitialData() {
+  if (gInitPromise) return gInitPromise;
+  setInitLoadingUi(true);
+  gInitPromise = (async function() {
+    try {
+      var raw = await runPabld("webui-init --json");
+      var combined = JSON.parse(raw);
+      if (combined && combined.state) {
+        applyLoadedState(combined.state);
+      }
+      if (combined && combined.config) {
+        gConfig = combined.config;
+        populateConfigInputs(combined.config);
+        renderConfigStatus();
+      }
+    } catch (_) {
+      try {
+        await loadState();
+        await loadConfig();
+      } catch (e2) {
+        setMsgKey("msg.loadFailed", { error: e2.message }, "err");
+      }
+    } finally {
+      gInitPromise = null;
+      setInitLoadingUi(false);
+    }
+  })();
+  return gInitPromise;
+}
+
+function reloadInfo() {
+  return loadInitialData();
 }
 
 async function saveManifestUrl() {
@@ -1085,48 +1212,165 @@ function uint8ToB64(u8) {
   return btoa(bin);
 }
 
-async function sha256HexBrowser(u8) {
-  if (!window.crypto || !crypto.subtle) return null;
-  var dig = await crypto.subtle.digest("SHA-256", u8);
-  var bytes = new Uint8Array(dig);
+function sha256HexPureJs(bytes) {
+  function rr(n, x) { return (x >>> n) | (x << (32 - n)); }
+  var K = [
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+  ];
+  var H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+  var len = bytes.length;
+  var paddedLen = ((len + 9 + 63) & ~63);
+  var buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  var bitLenHi = Math.floor((len * 8) / 0x100000000);
+  var bitLenLo = (len * 8) >>> 0;
+  var dv = new DataView(buf.buffer);
+  dv.setUint32(paddedLen - 8, bitLenHi, false);
+  dv.setUint32(paddedLen - 4, bitLenLo, false);
+  var W = new Uint32Array(64);
+  for (var off = 0; off < paddedLen; off += 64) {
+    for (var i = 0; i < 16; i++) W[i] = dv.getUint32(off + i * 4, false);
+    for (var j = 16; j < 64; j++) {
+      var s0 = rr(7, W[j - 15]) ^ rr(18, W[j - 15]) ^ (W[j - 15] >>> 3);
+      var s1 = rr(17, W[j - 2]) ^ rr(19, W[j - 2]) ^ (W[j - 2] >>> 10);
+      W[j] = (W[j - 16] + s0 + W[j - 7] + s1) >>> 0;
+    }
+    var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+    for (var k = 0; k < 64; k++) {
+      var S1 = rr(6, e) ^ rr(11, e) ^ rr(25, e);
+      var ch = (e & f) ^ (~e & g);
+      var t1 = (h + S1 + ch + K[k] + W[k]) >>> 0;
+      var S0 = rr(2, a) ^ rr(13, a) ^ rr(22, a);
+      var maj = (a & b) ^ (a & c) ^ (b & c);
+      var t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0; H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+    H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0; H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+  }
   var hex = "";
-  for (var i = 0; i < bytes.length; i++) {
-    hex += ("0" + bytes[i].toString(16)).slice(-2);
+  for (var m = 0; m < 8; m++) {
+    hex += ("00000000" + H[m].toString(16)).slice(-8);
   }
   return hex;
 }
 
-async function stageAndFlashBytes(bytes, expectedSha256) {
-  var chunkSz = 24576; /* 24 KiB -> 32 KiB base64 */
-  var total = bytes.byteLength;
-  if (total < 4096 || total > 8384512) {
-    throw new Error(t("err.imgSizeOutOfRange", { total: total }));
+async function sha256HexBrowser(u8) {
+  if (window.crypto && crypto.subtle) {
+    try {
+      var dig = await crypto.subtle.digest("SHA-256", u8);
+      var bytes = new Uint8Array(dig);
+      var hex = "";
+      for (var i = 0; i < bytes.length; i++) {
+        hex += ("0" + bytes[i].toString(16)).slice(-2);
+      }
+      return hex;
+    } catch (_) {}
   }
-  var u8 = new Uint8Array(bytes);
+  return sha256HexPureJs(u8);
+}
+
+async function computeFileSampleSha256(file) {
+  var sz = file.size;
+  if (sz <= 16384) {
+    var abAll = await file.arrayBuffer();
+    return sha256HexBrowser(new Uint8Array(abAll));
+  }
+  var midOff = Math.floor((sz - 4096) / 2);
+  var tailOff = sz - 4096;
+  var headBuf = await file.slice(0, 8192).arrayBuffer();
+  var midBuf = await file.slice(midOff, midOff + 4096).arrayBuffer();
+  var tailBuf = await file.slice(tailOff, sz).arrayBuffer();
+  var combined = new Uint8Array(16384);
+  combined.set(new Uint8Array(headBuf), 0);
+  combined.set(new Uint8Array(midBuf), 8192);
+  combined.set(new Uint8Array(tailBuf), 12288);
+  return sha256HexBrowser(combined);
+}
+
+async function stageBlobToPabld(blobOrU8, target, maxBytes, expectedSha256, logFn) {
+  var isBlob = (typeof Blob !== "undefined" && blobOrU8 instanceof Blob);
+  var total = isBlob ? blobOrU8.size : blobOrU8.byteLength;
+  if (total < 4096 || total > maxBytes) {
+    if (target === "pabl") {
+      throw new Error(t("err.imgSizeOutOfRange", { total: total }));
+    }
+    throw new Error(t("msg.importFileSizeRange", { total: total }));
+  }
+
+  var u8Full = null;
   if (expectedSha256) {
-    var bSha = await sha256HexBrowser(u8);
+    u8Full = isBlob ? new Uint8Array(await blobOrU8.arrayBuffer()) : (blobOrU8 instanceof Uint8Array ? blobOrU8 : new Uint8Array(blobOrU8));
+    var bSha = await sha256HexBrowser(u8Full);
     if (bSha && bSha.toLowerCase() !== expectedSha256.toLowerCase()) {
       throw new Error(t("err.shaMismatch", { got: bSha, exp: expectedSha256 }));
     }
-    if (bSha) appendFlashLog(t("log.shaVerified", { sha: bSha }));
+    if (bSha && logFn) logFn(t("log.shaVerified", { sha: bSha }));
   }
 
-  try {
-    var offset = 0;
-    var first = true;
-    while (offset < total) {
-      var end = Math.min(offset + chunkSz, total);
-      var b64 = uint8ToB64(u8.subarray(offset, end));
-      await runPabld("stage-b64 " + (first ? "--begin " : "--append ") + shQuote(b64));
-      first = false;
-      offset = end;
-      if (offset === total || (offset % (chunkSz * 10) === 0)) {
-        appendFlashLog(t("log.stagedProgress", { offset: offset, total: total }));
-      }
-    }
-    var commitOut = await runPabld("stage-b64 --commit");
-    appendFlashLog(t("log.stageCommit", { out: commitOut.trim() }));
+  var binExpr = "[ -x " + shQuote(PABLD_BIN) + " ] && BIN=" + shQuote(PABLD_BIN) + " || BIN=/dev/pabl_ota/pabld";
+  var useStdin = true;
+  var chunkSz = 196608; /* 192 KiB -> 256 KiB base64 via stdin heredoc */
+  var offset = 0;
+  var first = true;
+  var chunks = 0;
 
+  while (offset < total) {
+    var end = Math.min(offset + chunkSz, total);
+    var part;
+    if (u8Full) {
+      part = u8Full.subarray(offset, end);
+    } else if (isBlob) {
+      part = new Uint8Array(await blobOrU8.slice(offset, end).arrayBuffer());
+    } else {
+      var src = (blobOrU8 instanceof Uint8Array) ? blobOrU8 : new Uint8Array(blobOrU8);
+      part = src.subarray(offset, end);
+    }
+    var b64 = uint8ToB64(part);
+
+    if (useStdin) {
+      var stdinFlag = first ? "--begin-stdin" : "--append-stdin";
+      var cmd = binExpr + "; $BIN stage-b64 --target " + shQuote(target) + " " + stdinFlag + " <<'PABL_B64_EOF'\n" + b64 + "\nPABL_B64_EOF\n";
+      var res = await ksuExec(cmd);
+      if (res.errno !== 0) {
+        if (first) {
+          /* Automatic fallback for pre-reboot older pabld without --begin-stdin */
+          useStdin = false;
+          chunkSz = 49152;
+          offset = 0;
+          chunks = 0;
+          continue;
+        }
+        throw new Error((res.stderr || res.stdout || t("err.exitCode", { code: res.errno })).trim());
+      }
+    } else {
+      var argvFlag = first ? "--begin " : "--append ";
+      await runPabld("stage-b64 --target " + shQuote(target) + " " + argvFlag + shQuote(b64));
+    }
+
+    first = false;
+    offset = end;
+    chunks++;
+    if (logFn && (offset === total || (chunks % (useStdin ? 8 : 32) === 0))) {
+      logFn(t("log.stagedProgress", { offset: offset, total: total }));
+    }
+  }
+
+  var commitOut = await runPabld("stage-b64 --target " + shQuote(target) + " --commit");
+  if (logFn) logFn(t("log.stageCommit", { out: commitOut.trim() }));
+}
+
+async function stageAndFlashBytes(bytes, expectedSha256) {
+  try {
+    await stageBlobToPabld(bytes, "pabl", 8384512, expectedSha256, appendFlashLog);
     var flashCmd = "flash-pabl " + shQuote(STAGE_IMG);
     if (expectedSha256) {
       flashCmd += " --sha256 " + shQuote(expectedSha256);
@@ -1135,7 +1379,7 @@ async function stageAndFlashBytes(bytes, expectedSha256) {
     var flashOut = await runPabld(flashCmd);
     appendFlashLog(flashOut.trim());
   } finally {
-    try { await runPabld("stage-b64 --abort"); } catch (_) {}
+    try { await runPabld("stage-b64 --target pabl --abort"); } catch (_) {}
   }
 }
 
@@ -1177,13 +1421,48 @@ async function flashOnlinePabl() {
   }
 }
 
-async function flashLocalFile() {
-  var inp = document.getElementById("local_pabl_file");
-  if (!inp.files || !inp.files[0]) {
-    setMsgKey("msg.selectFileFirst", null, "err");
+async function flashLocalUnified() {
+  if (gFlashing || gRebooting) return;
+  var p = gPickers.pabl;
+  if (p.resolving) return;
+  var directPath = (p.mode === "resolved") ? p.resolvedPath
+    : (p.mode === "manual") ? p.manualPath
+    : document.getElementById(p.pathElId).value.trim();
+
+  if (p.mode === "resolved" || p.mode === "manual" || (p.mode === "empty" && directPath)) {
+    if (!directPath) {
+      setMsgKey("msg.selectFileOrPathFirst", null, "err");
+      return;
+    }
+    if (!confirm(t("confirm.flashLocalPath", {
+      path: directPath,
+      targets: targetSlotDesc(gState)
+    }))) {
+      return;
+    }
+    gFlashLogDirty = true;
+    document.getElementById("flash_pre").textContent = "";
+    setFlashBusy(true);
+    try {
+      appendFlashLog(t("log.flashingPath", { path: directPath, targets: targetSlotDesc(gState) }));
+      var out = await runPabld("flash-pabl " + shQuote(directPath));
+      appendFlashLog(out.trim());
+      await loadState();
+      setMsgKey("msg.flashPathOk", null, "ok");
+    } catch (e) {
+      appendFlashLog(t("log.error", { error: e.message }));
+      setMsgKey("msg.flashPathFailed", { error: e.message }, "err");
+    } finally {
+      setFlashBusy(false);
+    }
     return;
   }
-  var file = inp.files[0];
+
+  if (p.mode !== "stream" || !p.file) {
+    setMsgKey("msg.selectFileOrPathFirst", null, "err");
+    return;
+  }
+  var file = p.file;
   if (!confirm(t("confirm.flashLocalFile", {
     name: file.name,
     size: file.size,
@@ -1196,8 +1475,7 @@ async function flashLocalFile() {
   setFlashBusy(true);
   try {
     appendFlashLog(t("log.readingLocalFile", { name: file.name, size: file.size }));
-    var buf = await file.arrayBuffer();
-    await stageAndFlashBytes(buf, null);
+    await stageAndFlashBytes(file, null);
     await loadState();
     setMsgKey("msg.flashFileOk", null, "ok");
   } catch (e) {
@@ -1208,81 +1486,11 @@ async function flashLocalFile() {
   }
 }
 
-async function flashLocalPath() {
-  var p = document.getElementById("local_pabl_path").value.trim();
-  if (!p) {
-    setMsgKey("msg.enterPathFirst", null, "err");
-    return;
-  }
-  if (!confirm(t("confirm.flashLocalPath", {
-    path: p,
-    targets: targetSlotDesc(gState)
-  }))) {
-    return;
-  }
-  gFlashLogDirty = true;
-  document.getElementById("flash_pre").textContent = "";
-  setFlashBusy(true);
-  try {
-    appendFlashLog(t("log.flashingPath", { path: p, targets: targetSlotDesc(gState) }));
-    var out = await runPabld("flash-pabl " + shQuote(p));
-    appendFlashLog(out.trim());
-    await loadState();
-    setMsgKey("msg.flashPathOk", null, "ok");
-  } catch (e) {
-    appendFlashLog(t("log.error", { error: e.message }));
-    setMsgKey("msg.flashPathFailed", { error: e.message }, "err");
-  } finally {
-    setFlashBusy(false);
-  }
-}
-
-async function writeManualHint() {
-  var code = parseInt(document.getElementById("m_code").value, 10);
-  var name = document.getElementById("m_name").value.trim();
-  if (!code || code <= 0 || !name) {
-    setMsgKey("msg.invalidManualHint", null, "err");
-    return;
-  }
-  try {
-    var out = await runPabld("update-hint-set --pabl-code " + shQuote(code) +
-                            " --pabl-name " + shQuote(name) + " --enabled 1 --reset-dismiss");
-    setMsg(out.trim(), "ok");
-    await loadState();
-  } catch (e) {
-    setMsgKey("msg.writeHintFailed", { error: e.message }, "err");
-  }
-}
-
-async function dismissHint() {
-  try {
-    var args = "update-hint-dismiss";
-    if (gState && gState.valid && gState.latest_pabl_code > 0) {
-      args += " --pabl-code " + shQuote(gState.latest_pabl_code);
-    }
-    var out = await runPabld(args);
-    setMsg(out.trim(), "ok");
-    await loadState();
-  } catch (e) {
-    setMsgKey("msg.dismissHintFailed", { error: e.message }, "err");
-  }
-}
-
-async function clearHint() {
-  try {
-    var out = await runPabld("update-hint-clear");
-    setMsg(out.trim(), "ok");
-    await loadState();
-  } catch (e) {
-    setMsgKey("msg.clearHintFailed", { error: e.message }, "err");
-  }
-}
-
 async function refreshStatus() {
   var pre = document.getElementById("status_pre");
   gStatusState = "loading";
   gStatusErrorMsg = "";
-  pre.textContent = t("sec6.loading");
+  pre.textContent = t("sec5.loading");
   try {
     var out = await runPabld("status");
     gStatusState = "loaded";
@@ -1332,14 +1540,15 @@ function escapeAttr(s) {
 
 window.addEventListener("DOMContentLoaded", async function() {
   window.PablI18n.onChange(renderDynamicUi);
-  await window.PablI18n.init(document.getElementById("lang_select"));
+  var i18nPromise = window.PablI18n.init(document.getElementById("lang_select"));
 
   if (typeof ksu === "undefined" || typeof ksu.exec !== "function") {
+    await i18nPromise;
     gEnvWarnVisible = true;
     renderDynamicUi();
   } else {
-    loadState();
-    loadConfig();
+    loadInitialData();
+    await i18nPromise;
   }
 });
 </script>

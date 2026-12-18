@@ -299,6 +299,116 @@ with tempfile.TemporaryDirectory() as td:
     ], capture_output=True, text=True)
     assert bad_blk.returncode != 0, "Expected /dev/block/ rejection for --stock-init-boot"
 
+    # Verify webui-init combined JSON payload
+    misc_file = os.path.join(td, "misc.img")
+    with open(misc_file, "wb") as f:
+        f.write(b"\x00" * 65536)
+    wi = subprocess.run([
+        pabld_host, "webui-init", "--json", "--config-file", cfg, "--misc-file", misc_file
+    ], check=True, capture_output=True, text=True)
+    wi_json = json.loads(wi.stdout)
+    assert "state" in wi_json and "config" in wi_json, wi_json
+    assert "active_slot" in wi_json["state"] and "valid" in wi_json["state"], wi_json["state"]
+    assert wi_json["config"]["pinned_partitions"] == [], wi_json["config"]
+    assert wi_json["config"]["ksud_kmi"] == "auto", wi_json["config"]
+
+    # Verify resolve-local-file (sample SHA-256 matching, SAF rename, small file, mismatch, symlink reject)
+    def sample_sha(data):
+        if len(data) <= 16384:
+            return hashlib.sha256(data).hexdigest()
+        mid_off = (len(data) - 4096) // 2
+        tail_off = len(data) - 4096
+        return hashlib.sha256(data[:8192] + data[mid_off:mid_off + 4096] + data[tail_off:]).hexdigest()
+
+    search_root = os.path.join(td, "search")
+    nested_dir = os.path.join(search_root, "dl", "sub")
+    os.makedirs(nested_dir, exist_ok=True)
+    big_data = bytes((i * 37 + 11) & 0xFF for i in range(65536))
+    big_path = os.path.join(nested_dir, "real_disk_name.img")
+    with open(big_path, "wb") as f:
+        f.write(big_data)
+    big_sample = sample_sha(big_data)
+
+    r1 = subprocess.run([
+        pabld_host, "resolve-local-file",
+        "--name", "real_disk_name.img",
+        "--size", str(len(big_data)),
+        "--sample-sha256", big_sample,
+        "--search-root", search_root,
+    ], check=True, capture_output=True, text=True)
+    j1 = json.loads(r1.stdout)
+    assert j1["found"] is True and j1["path"] == big_path, j1
+
+    # SAF renamed file case
+    r2 = subprocess.run([
+        pabld_host, "resolve-local-file",
+        "--name", "saf_renamed_copy.img",
+        "--size", str(len(big_data)),
+        "--sample-sha256", big_sample,
+        "--search-root", search_root,
+    ], check=True, capture_output=True, text=True)
+    j2 = json.loads(r2.stdout)
+    assert j2["found"] is True and j2["path"] == big_path, j2
+
+    # Small file (<= 16 KiB)
+    small_data = b"SMALL!" + b"\xA5" * (4096 - 6)
+    small_path = os.path.join(search_root, "tiny.img")
+    with open(small_path, "wb") as f:
+        f.write(small_data)
+    r3 = subprocess.run([
+        pabld_host, "resolve-local-file",
+        "--name", "tiny.img",
+        "--size", str(len(small_data)),
+        "--sample-sha256", sample_sha(small_data),
+        "--search-root", search_root,
+    ], check=True, capture_output=True, text=True)
+    j3 = json.loads(r3.stdout)
+    assert j3["found"] is True and j3["path"] == small_path, j3
+
+    # Mismatched sample SHA-256
+    r4 = subprocess.run([
+        pabld_host, "resolve-local-file",
+        "--name", "real_disk_name.img",
+        "--size", str(len(big_data)),
+        "--sample-sha256", "0" * 64,
+        "--search-root", search_root,
+    ], check=True, capture_output=True, text=True)
+    j4 = json.loads(r4.stdout)
+    assert j4["found"] is False, j4
+
+    # Symlink rejection
+    sym_root = os.path.join(td, "sym_only")
+    os.makedirs(sym_root, exist_ok=True)
+    os.symlink(big_path, os.path.join(sym_root, "real_disk_name.img"))
+    r5 = subprocess.run([
+        pabld_host, "resolve-local-file",
+        "--name", "real_disk_name.img",
+        "--size", str(len(big_data)),
+        "--sample-sha256", big_sample,
+        "--search-root", sym_root,
+    ], check=True, capture_output=True, text=True)
+    j5 = json.loads(r5.stdout)
+    assert j5["found"] is False, j5
+
+    # Verify stage-b64 --begin-stdin / --append-stdin roundtrip
+    stdin_work = os.path.join(td, "work_stdin")
+    stdin_payload = bytes((i * 53 + 7) & 0xFF for i in range(300000))
+    stdin_sha = hashlib.sha256(stdin_payload).hexdigest()
+    half = 196608
+    for idx, chunk in enumerate((stdin_payload[:half], stdin_payload[half:])):
+        flag = "--begin-stdin" if idx == 0 else "--append-stdin"
+        b64_txt = base64.b64encode(chunk).decode("ascii") + "\n"
+        subprocess.run([
+            pabld_host, "stage-b64", "--target", "import", "--work-dir", stdin_work, flag
+        ], input=b64_txt, check=True, capture_output=True, text=True)
+    sr = subprocess.run([
+        pabld_host, "stage-b64", "--target", "import", "--work-dir", stdin_work, "--commit"
+    ], check=True, capture_output=True, text=True)
+    assert stdin_sha in sr.stdout, sr.stdout
+    subprocess.run([
+        pabld_host, "stage-b64", "--target", "import", "--work-dir", stdin_work, "--abort"
+    ], check=True, capture_output=True, text=True)
+
 def load_locale(path):
     txt = open(path, encoding="utf-8").read()
     m = re.search(r"register\([^,]+,\s*(\{.*\})\s*\)\s*;?", txt, re.S)
@@ -312,14 +422,24 @@ assert set(en.keys()) == set(zh.keys()), (
 )
 
 html = open(os.path.join(webroot, "index.html"), encoding="utf-8").read()
+for removed_tok in ("writeManualHint", "dismissHint", "clearHint", "m_code", "m_name"):
+    assert removed_tok not in html, f"Removed manual hint token still present in index.html: {removed_tok}"
+
 used_keys = set(re.findall(r'data-i18n(?:-[a-z-]+)?="([^"]+)"', html))
 used_keys |= set(re.findall(r'\bt\(\s*"([^"]+)"', html))
+used_keys |= set(re.findall(r'\bsetMsgKey\(\s*"([^"]+)"', html))
+used_keys.add("page.title")  # referenced inside i18n.js
 missing_en = used_keys - set(en.keys())
 missing_zh = used_keys - set(zh.keys())
+unused_en = set(en.keys()) - used_keys
+unused_zh = set(zh.keys()) - used_keys
 assert not missing_en and not missing_zh, (
     f"Missing i18n keys: en={missing_en} zh={missing_zh}"
 )
-print(f"test_config_policy & i18n_parity: ALL PASSED ({len(en)} locale keys, {len(used_keys)} HTML keys)")
+assert not unused_en and not unused_zh, (
+    f"Unused i18n keys: en={unused_en} zh={unused_zh}"
+)
+print(f"test_config_policy & i18n_parity & webui_init & resolve_local_file: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
 PY
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."

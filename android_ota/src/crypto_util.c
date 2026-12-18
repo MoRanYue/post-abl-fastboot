@@ -111,13 +111,32 @@ void pabl_sha256_init(pabl_sha256_ctx_t *ctx)
 void pabl_sha256_update(pabl_sha256_ctx_t *ctx, const void *data, size_t len)
 {
     const uint8_t *p = (const uint8_t *)data;
-    for (size_t i = 0; i < len; i++) {
-        ctx->data[ctx->datalen++] = p[i];
-        if (ctx->datalen == 64) {
+    size_t rem = len;
+    if (rem == 0) {
+        return;
+    }
+    if (ctx->datalen > 0) {
+        size_t space = 64U - ctx->datalen;
+        size_t take = (rem < space) ? rem : space;
+        memcpy(ctx->data + ctx->datalen, p, take);
+        ctx->datalen += take;
+        p += take;
+        rem -= take;
+        if (ctx->datalen == 64U) {
             sha256_transform(ctx, ctx->data);
-            ctx->bitlen += 512;
+            ctx->bitlen += 512ULL;
             ctx->datalen = 0;
         }
+    }
+    while (rem >= 64U) {
+        sha256_transform(ctx, p);
+        ctx->bitlen += 512ULL;
+        p += 64U;
+        rem -= 64U;
+    }
+    if (rem > 0) {
+        memcpy(ctx->data, p, rem);
+        ctx->datalen = rem;
     }
 }
 

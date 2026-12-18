@@ -586,17 +586,12 @@ static int update_config_kv_batch(const char *cfg_path, const char **keys, const
 
 static int detect_active_slot(void)
 {
-    FILE *fp = popen("getprop ro.boot.slot_suffix 2>/dev/null", "r");
-    if (fp) {
-        char buf[32] = {0};
-        if (fgets(buf, sizeof(buf), fp)) {
-            pclose(fp);
-            char *t = trim_ws(buf);
-            if (strcmp(t, "_a") == 0 || strcmp(t, "a") == 0) return 0;
-            if (strcmp(t, "_b") == 0 || strcmp(t, "b") == 0) return 1;
-        } else {
-            pclose(fp);
-        }
+    char pbuf[32] = {0};
+    read_android_prop_or_fallback("ro.boot.slot_suffix", pbuf, sizeof(pbuf));
+    if (pbuf[0]) {
+        char *t = trim_ws(pbuf);
+        if (strcmp(t, "_a") == 0 || strcmp(t, "a") == 0) return 0;
+        if (strcmp(t, "_b") == 0 || strcmp(t, "b") == 0) return 1;
     }
 
     const char *proc_paths[] = { "/proc/bootconfig", "/proc/cmdline" };
@@ -618,16 +613,10 @@ static int detect_active_slot(void)
 
 static void get_build_fingerprint(char *out, size_t out_sz)
 {
-    snprintf(out, out_sz, "unknown");
-    FILE *fp = popen("getprop ro.build.fingerprint 2>/dev/null", "r");
-    if (fp) {
-        char buf[256] = {0};
-        if (fgets(buf, sizeof(buf), fp)) {
-            char *t = trim_ws(buf);
-            if (*t) snprintf(out, out_sz, "%s", t);
-        }
-        pclose(fp);
-    }
+    char buf[256] = {0};
+    read_android_prop_or_fallback("ro.build.fingerprint", buf, sizeof(buf));
+    char *t = trim_ws(buf);
+    snprintf(out, out_sz, "%s", *t ? t : "unknown");
 }
 
 static int write_kv_meta(const char *path, const char *fmt, ...)
@@ -1063,6 +1052,61 @@ static int verify_optional_sha256_sidecar(const char *file_path, uint8_t out_has
     return 0;
 }
 
+static int hex_nibble(unsigned char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(c - 'a' + 10);
+    if (c >= 'A' && c <= 'F') return (int)(c - 'A' + 10);
+    return -1;
+}
+
+static int parse_hex64_to_bytes(const char *hex, uint8_t out[32])
+{
+    if (!hex) return -1;
+    for (size_t i = 0; i < 32U; i++) {
+        int hi = hex_nibble((unsigned char)hex[i * 2U]);
+        int lo = hex_nibble((unsigned char)hex[i * 2U + 1U]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
+}
+
+static int read_cached_sha256_fast(const char *file_path, uint8_t out_hash[32], char *err, size_t err_sz)
+{
+    struct stat fst;
+    if (stat(file_path, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_size <= 0) {
+        return verify_optional_sha256_sidecar(file_path, out_hash, err, err_sz);
+    }
+
+    char sidecar[PATH_MAX];
+    int sn = snprintf(sidecar, sizeof(sidecar), "%s.sha256", file_path);
+    if (sn > 0 && (size_t)sn < sizeof(sidecar)) {
+        struct stat sst;
+        if (stat(sidecar, &sst) == 0 && S_ISREG(sst.st_mode) &&
+            (sst.st_mtim.tv_sec > fst.st_mtim.tv_sec ||
+             (sst.st_mtim.tv_sec == fst.st_mtim.tv_sec &&
+              sst.st_mtim.tv_nsec >= fst.st_mtim.tv_nsec))) {
+            FILE *fp = fopen(sidecar, "r");
+            if (fp) {
+                char exp_hex[128] = {0};
+                if (fgets(exp_hex, sizeof(exp_hex), fp)) {
+                    char *t = trim_ws(exp_hex);
+                    if (strlen(t) >= 64U &&
+                        (t[64] == '\0' || isspace((unsigned char)t[64])) &&
+                        parse_hex64_to_bytes(t, out_hash) == 0) {
+                        fclose(fp);
+                        return 0;
+                    }
+                }
+                fclose(fp);
+            }
+        }
+    }
+
+    return verify_optional_sha256_sidecar(file_path, out_hash, err, err_sz);
+}
+
 static void detach_stale_loops(void)
 {
     for (size_t i = 0; i < g_loop_count && i < MAX_SHADOW_LOOPS; i++) {
@@ -1265,7 +1309,11 @@ static int is_abl_or_xbl_part(const char *part_base)
     return (part_base && (strcmp(part_base, "abl") == 0 || strcmp(part_base, "xbl") == 0));
 }
 
-static int is_single_pinned_stock_clean(int slot, const char *part_base, char *reason_buf, size_t reason_sz)
+static int is_single_pinned_stock_clean_ex(int slot, const char *part_base,
+                                           int fast_sidecar,
+                                           const uint8_t *opt_stock_sha, int has_stock_sha,
+                                           const uint8_t *opt_pinned_sha, int has_pinned_sha,
+                                           char *reason_buf, size_t reason_sz)
 {
     if (reason_buf && reason_sz) reason_buf[0] = '\0';
     if (!part_base || !part_base[0]) {
@@ -1290,7 +1338,11 @@ static int is_single_pinned_stock_clean(int slot, const char *part_base, char *r
 
     uint8_t s_sha[32];
     char err[128];
-    if (verify_optional_sha256_sidecar(stock_path, s_sha, err, sizeof(err)) != 0) {
+    if (has_stock_sha && opt_stock_sha) {
+        memcpy(s_sha, opt_stock_sha, 32);
+    } else if ((fast_sidecar
+                    ? read_cached_sha256_fast(stock_path, s_sha, err, sizeof(err))
+                    : verify_optional_sha256_sidecar(stock_path, s_sha, err, sizeof(err))) != 0) {
         if (reason_buf && reason_sz) snprintf(reason_buf, reason_sz, "corrupt %s", part_base);
         return 0;
     }
@@ -1300,9 +1352,19 @@ static int is_single_pinned_stock_clean(int slot, const char *part_base, char *r
         char pinned_path[PATH_MAX];
         snprintf(pinned_path, sizeof(pinned_path), "%s/%s.img", PABL_PINNED_DIR, part_base);
         uint8_t p_sha[32];
-        if (access(pinned_path, R_OK) == 0 &&
-            hash_path_sha256(pinned_path, p_sha, NULL, 0) == 0 &&
-            memcmp(s_sha, p_sha, 32) == 0) {
+        int p_ready = 0;
+        if (has_pinned_sha && opt_pinned_sha) {
+            memcpy(p_sha, opt_pinned_sha, 32);
+            p_ready = 1;
+        } else if (access(pinned_path, R_OK) == 0) {
+            char perr[128] = {0};
+            if ((fast_sidecar
+                     ? read_cached_sha256_fast(pinned_path, p_sha, perr, sizeof(perr))
+                     : hash_path_sha256(pinned_path, p_sha, NULL, 0)) == 0) {
+                p_ready = 1;
+            }
+        }
+        if (p_ready && memcmp(s_sha, p_sha, 32) == 0) {
             if (reason_buf && reason_sz) {
                 snprintf(reason_buf, reason_sz, "DIRTY (%s matches pinned NO_AVB)", part_base);
             }
@@ -1320,6 +1382,11 @@ static int is_single_pinned_stock_clean(int slot, const char *part_base, char *r
                  (has_meta && src[0]) ? src : "stock archived");
     }
     return 1;
+}
+
+static int is_single_pinned_stock_clean(int slot, const char *part_base, char *reason_buf, size_t reason_sz)
+{
+    return is_single_pinned_stock_clean_ex(slot, part_base, 0, NULL, 0, NULL, 0, reason_buf, reason_sz);
 }
 
 static int is_stock_baseline_clean(int slot, char *reason_buf, size_t reason_sz)
@@ -2484,6 +2551,28 @@ static int detect_ksud_kmi(const char *ksud_path, char *out_kmi, size_t out_sz, 
         return 0;
     }
 
+    struct utsname uts;
+    if (uname(&uts) == 0) {
+        unsigned int maj = 0, min = 0;
+        const char *andr = strstr(uts.release, "-android");
+        if (sscanf(uts.release, "%u.%u", &maj, &min) == 2 && andr != NULL) {
+            const char *gp = andr + 8;
+            unsigned int gen = 0;
+            if (isdigit((unsigned char)*gp)) {
+                while (isdigit((unsigned char)*gp)) {
+                    gen = gen * 10U + (unsigned int)(*gp - '0');
+                    gp++;
+                }
+                char cand[64];
+                snprintf(cand, sizeof(cand), "android%u-%u.%u", gen, maj, min);
+                if (is_valid_kmi_str(cand)) {
+                    snprintf(out_kmi, out_sz, "%s", cand);
+                    return 0;
+                }
+            }
+        }
+    }
+
     int pfd[2];
     if (pipe2(pfd, O_CLOEXEC) == 0) {
         pid_t pid = fork();
@@ -2521,28 +2610,6 @@ static int detect_ksud_kmi(const char *ksud_path, char *out_kmi, size_t out_sz, 
             if (is_valid_kmi_str(t)) {
                 snprintf(out_kmi, out_sz, "%s", t);
                 return 0;
-            }
-        }
-    }
-
-    struct utsname uts;
-    if (uname(&uts) == 0) {
-        unsigned int maj = 0, min = 0;
-        const char *andr = strstr(uts.release, "-android");
-        if (sscanf(uts.release, "%u.%u", &maj, &min) == 2 && andr != NULL) {
-            const char *gp = andr + 8;
-            unsigned int gen = 0;
-            if (isdigit((unsigned char)*gp)) {
-                while (isdigit((unsigned char)*gp)) {
-                    gen = gen * 10U + (unsigned int)(*gp - '0');
-                    gp++;
-                }
-                char cand[64];
-                snprintf(cand, sizeof(cand), "android%u-%u.%u", gen, maj, min);
-                if (is_valid_kmi_str(cand)) {
-                    snprintf(out_kmi, out_sz, "%s", cand);
-                    return 0;
-                }
             }
         }
     }
@@ -4648,10 +4715,8 @@ static void read_android_prop_or_fallback(const char *prop_name, char *out, size
     if (!out || out_sz == 0) return;
     out[0] = '\0';
 #ifdef __ANDROID__
-    if (__system_property_get(prop_name, out) > 0 && out[0]) {
-        return;
-    }
-#endif
+    (void)__system_property_get(prop_name, out);
+#else
     char cmd[160];
     snprintf(cmd, sizeof(cmd), "getprop %s 2>/dev/null", prop_name);
     FILE *fp = popen(cmd, "r");
@@ -4663,6 +4728,7 @@ static void read_android_prop_or_fallback(const char *prop_name, char *out, size
         }
         pclose(fp);
     }
+#endif
 }
 
 static int parse_proc_kv_token(const char *buf, const char *key_bc, const char *key_cmd,
@@ -5205,7 +5271,7 @@ static int read_pinned_pabl_hex(char out_hex[65])
     if (access(ppath, R_OK) != 0) return -1;
     uint8_t sha[32];
     char err[128];
-    if (verify_optional_sha256_sidecar(ppath, sha, err, sizeof(err)) != 0) {
+    if (read_cached_sha256_fast(ppath, sha, err, sizeof(err)) != 0) {
         return -1;
     }
     pabl_sha256_hex(sha, out_hex);
@@ -5312,11 +5378,64 @@ static int decode_b64_to_buf(const char *in, uint8_t *out, size_t out_cap, size_
     return 0;
 }
 
+static int read_stdin_capped(char **out_buf, size_t *out_len, size_t max_bytes)
+{
+    if (!out_buf || !out_len) return -1;
+    *out_buf = NULL;
+    *out_len = 0;
+
+    size_t cap = 65536U;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return -1;
+
+    for (;;) {
+        if (len + 1U >= cap) {
+            if (len >= max_bytes) {
+                free(buf);
+                errno = EFBIG;
+                return -1;
+            }
+            size_t next_cap = cap * 2U;
+            if (next_cap > max_bytes + 2U) next_cap = max_bytes + 2U;
+            char *nb = (char *)realloc(buf, next_cap);
+            if (!nb) {
+                free(buf);
+                return -1;
+            }
+            buf = nb;
+            cap = next_cap;
+        }
+        size_t avail = cap - 1U - len;
+        if (avail > (max_bytes + 1U - len)) {
+            avail = max_bytes + 1U - len;
+        }
+        ssize_t n = read(STDIN_FILENO, buf + len, avail);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            free(buf);
+            return -1;
+        }
+        if (n == 0) break;
+        len += (size_t)n;
+        if (len > max_bytes) {
+            free(buf);
+            errno = EFBIG;
+            return -1;
+        }
+    }
+    buf[len] = '\0';
+    *out_buf = buf;
+    *out_len = len;
+    return 0;
+}
+
 static int cmd_stage_b64(int argc, char **argv)
 {
     int use_import_target = 0;
     const char *work_dir_ovr = NULL;
     int action = 0; /* 1=begin, 2=append, 3=commit, 4=abort */
+    int use_stdin = 0;
     const char *b64_arg = NULL;
 
     for (int i = 2; i < argc; i++) {
@@ -5338,6 +5457,12 @@ static int cmd_stage_b64(int argc, char **argv)
         } else if (strcmp(argv[i], "--append") == 0 && i + 1 < argc && action == 0) {
             action = 2;
             b64_arg = argv[++i];
+        } else if (strcmp(argv[i], "--begin-stdin") == 0 && action == 0) {
+            action = 1;
+            use_stdin = 1;
+        } else if (strcmp(argv[i], "--append-stdin") == 0 && action == 0) {
+            action = 2;
+            use_stdin = 1;
         } else if (strcmp(argv[i], "--commit") == 0 && action == 0) {
             action = 3;
         } else if (strcmp(argv[i], "--abort") == 0 && action == 0) {
@@ -5345,7 +5470,7 @@ static int cmd_stage_b64(int argc, char **argv)
         } else {
             fprintf(stderr,
                     "Usage: %s stage-b64 [--target pabl|import] [--work-dir <dir>] "
-                    "<--begin b64|--append b64|--commit|--abort>\n",
+                    "<--begin b64|--append b64|--begin-stdin|--append-stdin|--commit|--abort>\n",
                     argv[0]);
             return 1;
         }
@@ -5354,7 +5479,7 @@ static int cmd_stage_b64(int argc, char **argv)
     if (action == 0) {
         fprintf(stderr,
                 "Usage: %s stage-b64 [--target pabl|import] [--work-dir <dir>] "
-                "<--begin b64|--append b64|--commit|--abort>\n",
+                "<--begin b64|--append b64|--begin-stdin|--append-stdin|--commit|--abort>\n",
                 argv[0]);
         return 1;
     }
@@ -5411,19 +5536,34 @@ static int cmd_stage_b64(int argc, char **argv)
     }
 
     int is_begin = (action == 1);
-    size_t in_len = strlen(b64_arg);
+    char *stdin_buf = NULL;
+    size_t in_len = 0;
+    if (use_stdin) {
+        static const size_t MAX_STDIN_B64 = 4U * 1024U * 1024U;
+        if (read_stdin_capped(&stdin_buf, &in_len, MAX_STDIN_B64) != 0) {
+            fprintf(stderr, "stage-b64: failed reading stdin (limit 4 MiB): %s\n", strerror(errno));
+            return 1;
+        }
+        b64_arg = stdin_buf;
+    } else {
+        in_len = strlen(b64_arg);
+    }
+
     size_t max_dec = (in_len / 4U + 1U) * 3U + 4U;
     uint8_t *dec = malloc(max_dec);
     if (!dec) {
+        free(stdin_buf);
         fprintf(stderr, "stage-b64: oom\n");
         return 1;
     }
     size_t dec_len = 0;
     if (decode_b64_to_buf(b64_arg, dec, max_dec, &dec_len) != 0) {
         free(dec);
+        free(stdin_buf);
         fprintf(stderr, "stage-b64: invalid base64 payload\n");
         return 1;
     }
+    free(stdin_buf);
 
     int flags = O_WRONLY | O_CLOEXEC | (is_begin ? (O_CREAT | O_TRUNC) : O_APPEND);
     int fd = open(tmp_path, flags, 0600);
@@ -5681,22 +5821,8 @@ static int cmd_flash_pabl(int argc, char **argv)
     return 0;
 }
 
-static int cmd_update_hint_get(int argc, char **argv)
+static int emit_update_hint_json_body(const char *misc_override, int slot)
 {
-    int json_out = 0;
-    const char *misc_override = NULL;
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--json") == 0) {
-            json_out = 1;
-        } else if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
-            misc_override = argv[++i];
-        } else {
-            fprintf(stderr, "Unknown option: %s\n", argv[i]);
-            return 1;
-        }
-    }
-
-    load_config();
     uint32_t run_pabl_code = 0;
     char run_pabl_name[64] = {0};
     detect_running_pabl_version(&run_pabl_code, run_pabl_name, sizeof(run_pabl_name));
@@ -5717,7 +5843,6 @@ static int cmd_update_hint_get(int argc, char **argv)
                          hint.latest_pabl_ver_code > run_pabl_code &&
                          hint.dismissed_ver_code < hint.latest_pabl_ver_code);
 
-    int slot = detect_active_slot();
     int boot_a_pabl = probe_slot_has_pabl(NULL, "_a", NULL, NULL);
     int boot_b_pabl = probe_slot_has_pabl(NULL, "_b", NULL, NULL);
     char pinned_pabl_hex[65];
@@ -5741,40 +5866,100 @@ static int cmd_update_hint_get(int argc, char **argv)
         }
     }
 
+    printf("{");
+    printf("\"io_ok\":%s,", (io_rc == 0) ? "true" : "false");
+    printf("\"state\":%d,", state);
+    printf("\"valid\":%s,", valid ? "true" : "false");
+    printf("\"update_active\":%s,", update_active ? "true" : "false");
+    printf("\"error\":"); print_json_escaped(err); printf(",");
+    printf("\"manifest_url\":"); print_json_escaped(g_cfg.update_manifest_url); printf(",");
+    printf("\"device_id\":"); print_json_escaped(g_cfg.device_id); printf(",");
+    printf("\"detected_device\":"); print_json_escaped(g_cfg.detected_device); printf(",");
+    printf("\"device_model\":"); print_json_escaped(g_cfg.device_model); printf(",");
+    printf("\"effective_device\":"); print_json_escaped(g_cfg.effective_device_key); printf(",");
+    printf("\"gpt_hole_count\":%zu,", g_cfg.gpt_hole_count);
+    printf("\"active_slot\":"); print_json_escaped((slot >= 0) ? slot_suffix(slot) : "unknown"); printf(",");
+    printf("\"boot_a_has_pabl\":%s,", boot_a_pabl ? "true" : "false");
+    printf("\"boot_b_has_pabl\":%s,", boot_b_pabl ? "true" : "false");
+    printf("\"pinned_pabl_sha256\":"); print_json_escaped(pinned_pabl_hex); printf(",");
+    printf("\"misc_cfg_state\":%d,", (cfg_io_rc == 0) ? cfg_state : PABL_CFG_STATE_CORRUPT);
+    printf("\"primary_boot_os\":"); print_json_escaped(primary_os_str); printf(",");
+    printf("\"oneshot_action\":%u,", oneshot_action);
+    printf("\"running_pabl_code\":%u,", run_pabl_code);
+    printf("\"running_pabl_name\":"); print_json_escaped(run_pabl_name); printf(",");
+    printf("\"module_version\":"); print_json_escaped(mod_ver); printf(",");
+    printf("\"module_version_code\":%u,", mod_code);
+    printf("\"module_update_json\":"); print_json_escaped(mod_uj); printf(",");
+    printf("\"flags\":%u,", valid ? hint.flags : 0U);
+    printf("\"latest_pabl_code\":%u,", valid ? hint.latest_pabl_ver_code : 0U);
+    printf("\"latest_pabl_name\":"); print_json_escaped(valid ? hint.latest_pabl_ver_name : ""); printf(",");
+    printf("\"dismissed_code\":%u,", valid ? hint.dismissed_ver_code : 0U);
+    printf("\"latest_mod_code\":%u,", valid ? hint.latest_mod_ver_code : 0U);
+    printf("\"latest_mod_name\":"); print_json_escaped(valid ? hint.latest_mod_ver_name : ""); printf(",");
+    printf("\"checked_unix_time\":%u", valid ? hint.checked_unix_time : 0U);
+    printf("}");
+    return io_rc;
+}
+
+static int cmd_update_hint_get(int argc, char **argv)
+{
+    int json_out = 0;
+    const char *misc_override = NULL;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) {
+            json_out = 1;
+        } else if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
+            misc_override = argv[++i];
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+
+    load_config();
+    int slot = detect_active_slot();
     if (json_out) {
-        printf("{");
-        printf("\"io_ok\":%s,", (io_rc == 0) ? "true" : "false");
-        printf("\"state\":%d,", state);
-        printf("\"valid\":%s,", valid ? "true" : "false");
-        printf("\"update_active\":%s,", update_active ? "true" : "false");
-        printf("\"error\":"); print_json_escaped(err); printf(",");
-        printf("\"manifest_url\":"); print_json_escaped(g_cfg.update_manifest_url); printf(",");
-        printf("\"device_id\":"); print_json_escaped(g_cfg.device_id); printf(",");
-        printf("\"detected_device\":"); print_json_escaped(g_cfg.detected_device); printf(",");
-        printf("\"device_model\":"); print_json_escaped(g_cfg.device_model); printf(",");
-        printf("\"effective_device\":"); print_json_escaped(g_cfg.effective_device_key); printf(",");
-        printf("\"gpt_hole_count\":%zu,", g_cfg.gpt_hole_count);
-        printf("\"active_slot\":"); print_json_escaped((slot >= 0) ? slot_suffix(slot) : "unknown"); printf(",");
-        printf("\"boot_a_has_pabl\":%s,", boot_a_pabl ? "true" : "false");
-        printf("\"boot_b_has_pabl\":%s,", boot_b_pabl ? "true" : "false");
-        printf("\"pinned_pabl_sha256\":"); print_json_escaped(pinned_pabl_hex); printf(",");
-        printf("\"misc_cfg_state\":%d,", (cfg_io_rc == 0) ? cfg_state : PABL_CFG_STATE_CORRUPT);
-        printf("\"primary_boot_os\":"); print_json_escaped(primary_os_str); printf(",");
-        printf("\"oneshot_action\":%u,", oneshot_action);
-        printf("\"running_pabl_code\":%u,", run_pabl_code);
-        printf("\"running_pabl_name\":"); print_json_escaped(run_pabl_name); printf(",");
-        printf("\"module_version\":"); print_json_escaped(mod_ver); printf(",");
-        printf("\"module_version_code\":%u,", mod_code);
-        printf("\"module_update_json\":"); print_json_escaped(mod_uj); printf(",");
-        printf("\"flags\":%u,", valid ? hint.flags : 0U);
-        printf("\"latest_pabl_code\":%u,", valid ? hint.latest_pabl_ver_code : 0U);
-        printf("\"latest_pabl_name\":"); print_json_escaped(valid ? hint.latest_pabl_ver_name : ""); printf(",");
-        printf("\"dismissed_code\":%u,", valid ? hint.dismissed_ver_code : 0U);
-        printf("\"latest_mod_code\":%u,", valid ? hint.latest_mod_ver_code : 0U);
-        printf("\"latest_mod_name\":"); print_json_escaped(valid ? hint.latest_mod_ver_name : ""); printf(",");
-        printf("\"checked_unix_time\":%u", valid ? hint.checked_unix_time : 0U);
-        printf("}\n");
+        int io_rc = emit_update_hint_json_body(misc_override, slot);
+        putchar('\n');
         return (io_rc == 0) ? 0 : 1;
+    }
+
+    uint32_t run_pabl_code = 0;
+    char run_pabl_name[64] = {0};
+    detect_running_pabl_version(&run_pabl_code, run_pabl_name, sizeof(run_pabl_name));
+
+    char mod_ver[64] = {0}, mod_uj[512] = {0};
+    uint32_t mod_code = 0;
+    read_module_prop_meta(mod_ver, sizeof(mod_ver), &mod_code, mod_uj, sizeof(mod_uj));
+
+    pabl_update_hint_t hint;
+    memset(&hint, 0, sizeof(hint));
+    int state = PABL_HINT_STATE_EMPTY;
+    char err[256] = {0};
+    int io_rc = read_misc_update_hint_path(misc_override, &hint, &state, err, sizeof(err));
+
+    int valid = (io_rc == 0 && state == PABL_HINT_STATE_VALID);
+    int update_active = (valid &&
+                         (hint.flags & PABL_UPD_FLAG_ENABLED) != 0U &&
+                         hint.latest_pabl_ver_code > run_pabl_code &&
+                         hint.dismissed_ver_code < hint.latest_pabl_ver_code);
+
+    pabl_misc_cfg_t misc_cfg;
+    memset(&misc_cfg, 0, sizeof(misc_cfg));
+    int cfg_state = PABL_CFG_STATE_EMPTY;
+    char cfg_err[256] = {0};
+    int cfg_io_rc = read_misc_cfg_path(misc_override, &misc_cfg, &cfg_state, cfg_err, sizeof(cfg_err));
+    const char *primary_os_str = "unavailable";
+    uint32_t oneshot_action = 0U;
+    if (cfg_io_rc == 0) {
+        if (cfg_state == PABL_CFG_STATE_EMPTY) {
+            primary_os_str = "Post-ABL Fastboot (default)";
+        } else if (cfg_state == PABL_CFG_STATE_CORRUPT) {
+            primary_os_str = "corrupt";
+        } else {
+            primary_os_str = pabl_primary_boot_name(misc_cfg.primary_boot_esp);
+            oneshot_action = misc_cfg.one_shot_action;
+        }
     }
 
     printf("Module Version    : %s (#%u)\n", mod_ver, mod_code);
@@ -6200,25 +6385,8 @@ static int part_exists_on_device(const char *part_base, int active_slot)
     return (resolve_real_part_dev(part_slot, dev, sizeof(dev)) == 0);
 }
 
-static int cmd_config_get(int argc, char **argv)
+static void emit_config_json_body(const char *cfg_path, int cfg_exists, int slot)
 {
-    int json_out = 0;
-    const char *cfg_path = PABL_CONFIG_PATH;
-    for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--json") == 0) {
-            json_out = 1;
-        } else if (strcmp(argv[i], "--config-file") == 0 && i + 1 < argc) {
-            cfg_path = argv[++i];
-        } else {
-            fprintf(stderr, "Usage: %s config-get [--json] [--config-file <path>]\n", argv[0]);
-            return 1;
-        }
-    }
-
-    load_config_from_path(cfg_path);
-    int cfg_exists = (access(cfg_path, R_OK) == 0);
-    int slot = detect_active_slot();
-
     char ksud_path[PATH_MAX] = {0};
     int ksud_avail = (resolve_ksud_path(ksud_path, sizeof(ksud_path)) == 0);
     char detected_kmi[64] = {0};
@@ -6242,7 +6410,7 @@ static int cmd_config_get(int argc, char **argv)
         uint8_t sha[32];
         char err[128] = {0};
         if (access(ib_path, R_OK) == 0 &&
-            verify_optional_sha256_sidecar(ib_path, sha, err, sizeof(err)) == 0) {
+            read_cached_sha256_fast(ib_path, sha, err, sizeof(err)) == 0) {
             ib_stock_present = 1;
             pabl_sha256_hex(sha, ib_stock_sha);
         }
@@ -6257,7 +6425,7 @@ static int cmd_config_get(int argc, char **argv)
         uint8_t sha[32];
         char err[128] = {0};
         if (access(rp, R_OK) == 0 &&
-            verify_optional_sha256_sidecar(rp, sha, err, sizeof(err)) == 0) {
+            read_cached_sha256_fast(rp, sha, err, sizeof(err)) == 0) {
             rec_pinned_present = 1;
             pabl_sha256_hex(sha, rec_pinned_sha);
         }
@@ -6270,7 +6438,7 @@ static int cmd_config_get(int argc, char **argv)
         uint8_t sha[32];
         char err[128] = {0};
         if (access(rs, R_OK) == 0 &&
-            verify_optional_sha256_sidecar(rs, sha, err, sizeof(err)) == 0) {
+            read_cached_sha256_fast(rs, sha, err, sizeof(err)) == 0) {
             rec_stock_present = 1;
             pabl_sha256_hex(sha, rec_stock_sha);
         }
@@ -6279,81 +6447,121 @@ static int cmd_config_get(int argc, char **argv)
     static const char *const presets[] = { "abl", "xbl", "recovery", "vendor_boot", "dtbo" };
     const size_t num_presets = sizeof(presets) / sizeof(presets[0]);
 
-    if (json_out) {
+    printf("{");
+    printf("\"config_path\":"); print_json_escaped(cfg_path); printf(",");
+    printf("\"config_exists\":%s,", cfg_exists ? "true" : "false");
+    printf("\"active_slot\":"); print_json_escaped((slot >= 0) ? slot_suffix(slot) : "unknown"); printf(",");
+    printf("\"pinned_partitions\":[");
+    for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+        if (i > 0) putchar(',');
+        print_json_escaped(g_cfg.pinned[i].part_base);
+    }
+    printf("],");
+    printf("\"pinned_details\":[");
+    for (size_t i = 0; i < g_cfg.pinned_count; i++) {
+        const char *pb = g_cfg.pinned[i].part_base;
+        char ppath[PATH_MAX];
+        snprintf(ppath, sizeof(ppath), "%s/%s.img", PABL_PINNED_DIR, pb);
+        uint8_t psha[32];
+        char perr[128] = {0};
+        int p_ok = (access(ppath, R_OK) == 0 &&
+                    read_cached_sha256_fast(ppath, psha, perr, sizeof(perr)) == 0);
+        char phex[65] = {0};
+        if (p_ok) pabl_sha256_hex(psha, phex);
+
+        int s_ok = 0;
+        int s_clean = 0;
+        char s_reason[128] = "unknown";
+        if (slot >= 0) {
+            char spath[PATH_MAX];
+            snprintf(spath, sizeof(spath), "%s/%s/%s.img", PABL_STOCK_DIR, slot_name(slot), pb);
+            uint8_t ssha[32];
+            char serr[128] = {0};
+            s_ok = (access(spath, R_OK) == 0 &&
+                    read_cached_sha256_fast(spath, ssha, serr, sizeof(serr)) == 0);
+            s_clean = is_single_pinned_stock_clean_ex(slot, pb, 1,
+                                                      ssha, s_ok,
+                                                      psha, p_ok,
+                                                      s_reason, sizeof(s_reason));
+        }
+        int exists = part_exists_on_device(pb, slot);
+
+        if (i > 0) putchar(',');
         printf("{");
-        printf("\"config_path\":"); print_json_escaped(cfg_path); printf(",");
-        printf("\"config_exists\":%s,", cfg_exists ? "true" : "false");
-        printf("\"active_slot\":"); print_json_escaped((slot >= 0) ? slot_suffix(slot) : "unknown"); printf(",");
-        printf("\"pinned_partitions\":[");
-        for (size_t i = 0; i < g_cfg.pinned_count; i++) {
-            if (i > 0) putchar(',');
-            print_json_escaped(g_cfg.pinned[i].part_base);
-        }
-        printf("],");
-        printf("\"pinned_details\":[");
-        for (size_t i = 0; i < g_cfg.pinned_count; i++) {
-            const char *pb = g_cfg.pinned[i].part_base;
-            char ppath[PATH_MAX];
-            snprintf(ppath, sizeof(ppath), "%s/%s.img", PABL_PINNED_DIR, pb);
-            uint8_t psha[32];
-            char perr[128] = {0};
-            int p_ok = (access(ppath, R_OK) == 0 &&
-                        verify_optional_sha256_sidecar(ppath, psha, perr, sizeof(perr)) == 0);
-            char phex[65] = {0};
-            if (p_ok) pabl_sha256_hex(psha, phex);
+        printf("\"name\":"); print_json_escaped(pb); printf(",");
+        printf("\"pinned_ok\":%s,", p_ok ? "true" : "false");
+        printf("\"pinned_sha256\":"); print_json_escaped(phex); printf(",");
+        printf("\"stock_ok\":%s,", s_ok ? "true" : "false");
+        printf("\"stock_clean\":%s,", s_clean ? "true" : "false");
+        printf("\"stock_reason\":"); print_json_escaped(s_reason); printf(",");
+        printf("\"part_exists\":%s", exists ? "true" : "false");
+        printf("}");
+    }
+    printf("],");
+    printf("\"available_presets\":{");
+    for (size_t i = 0; i < num_presets; i++) {
+        if (i > 0) putchar(',');
+        print_json_escaped(presets[i]);
+        printf(":%s", part_exists_on_device(presets[i], slot) ? "true" : "false");
+    }
+    printf("},");
+    printf("\"ksud_restore_init_boot\":%s,", g_cfg.ksud_restore_init_boot ? "true" : "false");
+    printf("\"ksud_patch_ota\":%s,", g_cfg.ksud_patch_ota ? "true" : "false");
+    printf("\"ksud_kmi\":"); print_json_escaped(g_cfg.ksud_kmi); printf(",");
+    printf("\"ksud_available\":%s,", ksud_avail ? "true" : "false");
+    printf("\"ksud_path\":"); print_json_escaped(ksud_path); printf(",");
+    printf("\"detected_kmi\":"); print_json_escaped(detected_kmi); printf(",");
+    printf("\"init_boot_exists\":%s,", init_boot_exists ? "true" : "false");
+    printf("\"init_boot_stock_present\":%s,", ib_stock_present ? "true" : "false");
+    printf("\"init_boot_stock_sha256\":"); print_json_escaped(ib_stock_sha); printf(",");
+    printf("\"recovery_exists\":%s,", recovery_exists ? "true" : "false");
+    printf("\"recovery_pinned_present\":%s,", rec_pinned_present ? "true" : "false");
+    printf("\"recovery_pinned_sha256\":"); print_json_escaped(rec_pinned_sha); printf(",");
+    printf("\"recovery_stock_present\":%s,", rec_stock_present ? "true" : "false");
+    printf("\"recovery_stock_sha256\":"); print_json_escaped(rec_stock_sha); printf(",");
+    printf("\"check_oem_pubkey\":%s,", g_cfg.check_oem_pubkey ? "true" : "false");
+    printf("\"use_pinned_pabl_fb\":%s,", g_cfg.use_pinned_pabl_fb ? "true" : "false");
+    printf("\"manifest_url\":"); print_json_escaped(g_cfg.update_manifest_url);
+    printf("}");
+}
 
-            int s_ok = 0;
-            int s_clean = 0;
-            char s_reason[128] = "unknown";
-            if (slot >= 0) {
-                char spath[PATH_MAX];
-                snprintf(spath, sizeof(spath), "%s/%s/%s.img", PABL_STOCK_DIR, slot_name(slot), pb);
-                uint8_t ssha[32];
-                char serr[128] = {0};
-                s_ok = (access(spath, R_OK) == 0 &&
-                        verify_optional_sha256_sidecar(spath, ssha, serr, sizeof(serr)) == 0);
-                s_clean = is_single_pinned_stock_clean(slot, pb, s_reason, sizeof(s_reason));
-            }
-            int exists = part_exists_on_device(pb, slot);
+static int cmd_config_get(int argc, char **argv)
+{
+    int json_out = 0;
+    const char *cfg_path = PABL_CONFIG_PATH;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) {
+            json_out = 1;
+        } else if (strcmp(argv[i], "--config-file") == 0 && i + 1 < argc) {
+            cfg_path = argv[++i];
+        } else {
+            fprintf(stderr, "Usage: %s config-get [--json] [--config-file <path>]\n", argv[0]);
+            return 1;
+        }
+    }
 
-            if (i > 0) putchar(',');
-            printf("{");
-            printf("\"name\":"); print_json_escaped(pb); printf(",");
-            printf("\"pinned_ok\":%s,", p_ok ? "true" : "false");
-            printf("\"pinned_sha256\":"); print_json_escaped(phex); printf(",");
-            printf("\"stock_ok\":%s,", s_ok ? "true" : "false");
-            printf("\"stock_clean\":%s,", s_clean ? "true" : "false");
-            printf("\"stock_reason\":"); print_json_escaped(s_reason); printf(",");
-            printf("\"part_exists\":%s", exists ? "true" : "false");
-            printf("}");
-        }
-        printf("],");
-        printf("\"available_presets\":{");
-        for (size_t i = 0; i < num_presets; i++) {
-            if (i > 0) putchar(',');
-            print_json_escaped(presets[i]);
-            printf(":%s", part_exists_on_device(presets[i], slot) ? "true" : "false");
-        }
-        printf("},");
-        printf("\"ksud_restore_init_boot\":%s,", g_cfg.ksud_restore_init_boot ? "true" : "false");
-        printf("\"ksud_patch_ota\":%s,", g_cfg.ksud_patch_ota ? "true" : "false");
-        printf("\"ksud_kmi\":"); print_json_escaped(g_cfg.ksud_kmi); printf(",");
-        printf("\"ksud_available\":%s,", ksud_avail ? "true" : "false");
-        printf("\"ksud_path\":"); print_json_escaped(ksud_path); printf(",");
-        printf("\"detected_kmi\":"); print_json_escaped(detected_kmi); printf(",");
-        printf("\"init_boot_exists\":%s,", init_boot_exists ? "true" : "false");
-        printf("\"init_boot_stock_present\":%s,", ib_stock_present ? "true" : "false");
-        printf("\"init_boot_stock_sha256\":"); print_json_escaped(ib_stock_sha); printf(",");
-        printf("\"recovery_exists\":%s,", recovery_exists ? "true" : "false");
-        printf("\"recovery_pinned_present\":%s,", rec_pinned_present ? "true" : "false");
-        printf("\"recovery_pinned_sha256\":"); print_json_escaped(rec_pinned_sha); printf(",");
-        printf("\"recovery_stock_present\":%s,", rec_stock_present ? "true" : "false");
-        printf("\"recovery_stock_sha256\":"); print_json_escaped(rec_stock_sha); printf(",");
-        printf("\"check_oem_pubkey\":%s,", g_cfg.check_oem_pubkey ? "true" : "false");
-        printf("\"use_pinned_pabl_fb\":%s,", g_cfg.use_pinned_pabl_fb ? "true" : "false");
-        printf("\"manifest_url\":"); print_json_escaped(g_cfg.update_manifest_url);
-        printf("}\n");
+    load_config_from_path(cfg_path);
+    int cfg_exists = (access(cfg_path, R_OK) == 0);
+    int slot = detect_active_slot();
+
+    if (json_out) {
+        emit_config_json_body(cfg_path, cfg_exists, slot);
+        putchar('\n');
         return 0;
+    }
+
+    char ksud_path[PATH_MAX] = {0};
+    int ksud_avail = (resolve_ksud_path(ksud_path, sizeof(ksud_path)) == 0);
+    char detected_kmi[64] = {0};
+    if (ksud_avail) {
+        char kerr[128] = {0};
+        char saved_kmi[64];
+        snprintf(saved_kmi, sizeof(saved_kmi), "%s", g_cfg.ksud_kmi);
+        snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "auto");
+        if (detect_ksud_kmi(ksud_path, detected_kmi, sizeof(detected_kmi), kerr, sizeof(kerr)) != 0) {
+            detected_kmi[0] = '\0';
+        }
+        snprintf(g_cfg.ksud_kmi, sizeof(g_cfg.ksud_kmi), "%s", saved_kmi);
     }
 
     printf("Config File            : %s (%s)\n", cfg_path, cfg_exists ? "present" : "using defaults");
@@ -6371,6 +6579,378 @@ static int cmd_config_get(int argc, char **argv)
            g_cfg.ksud_patch_ota ? 1 : 0, g_cfg.ksud_kmi,
            detected_kmi[0] ? detected_kmi : "unknown");
     printf("Manifest URL           : %s\n", g_cfg.update_manifest_url);
+    return 0;
+}
+
+static int cmd_webui_init(int argc, char **argv)
+{
+    const char *cfg_path = PABL_CONFIG_PATH;
+    const char *misc_override = NULL;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) {
+            /* always JSON */
+        } else if (strcmp(argv[i], "--config-file") == 0 && i + 1 < argc) {
+            cfg_path = argv[++i];
+        } else if (strcmp(argv[i], "--misc-file") == 0 && i + 1 < argc) {
+            misc_override = argv[++i];
+        } else {
+            fprintf(stderr,
+                    "Usage: %s webui-init [--json] [--config-file <path>] [--misc-file <path>]\n",
+                    argv[0]);
+            return 1;
+        }
+    }
+
+    load_config_from_path(cfg_path);
+    int cfg_exists = (access(cfg_path, R_OK) == 0);
+    int slot = detect_active_slot();
+
+    printf("{\"state\":");
+    (void)emit_update_hint_json_body(misc_override, slot);
+    printf(",\"config\":");
+    emit_config_json_body(cfg_path, cfg_exists, slot);
+    printf("}\n");
+    return 0;
+}
+
+static int pread_exact(int fd, uint8_t *buf, size_t len, uint64_t off)
+{
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = pread(fd, buf + done, len - done, (off_t)(off + done));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        done += (size_t)n;
+    }
+    return 0;
+}
+
+static int compute_file_sample_sha256_fd(int fd, uint64_t sz, uint8_t out_sha[32])
+{
+    if (sz <= 16384ULL) {
+        return pabl_sha256_fd(fd, 0, sz, out_sha);
+    }
+    uint8_t buf[8192];
+    pabl_sha256_ctx_t ctx;
+    pabl_sha256_init(&ctx);
+
+    /* [0, 8192) */
+    if (pread_exact(fd, buf, 8192U, 0) != 0) return -1;
+    pabl_sha256_update(&ctx, buf, 8192U);
+
+    /* [(sz - 4096) / 2, +4096) */
+    uint64_t mid_off = (sz - 4096ULL) / 2ULL;
+    if (pread_exact(fd, buf, 4096U, mid_off) != 0) return -1;
+    pabl_sha256_update(&ctx, buf, 4096U);
+
+    /* [sz - 4096, sz) */
+    uint64_t tail_off = sz - 4096ULL;
+    if (pread_exact(fd, buf, 4096U, tail_off) != 0) return -1;
+    pabl_sha256_update(&ctx, buf, 4096U);
+
+    pabl_sha256_final(&ctx, out_sha);
+    return 0;
+}
+
+static int check_local_file_candidate(const char *path, uint64_t expected_sz, const uint8_t expected_sha[32])
+{
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    if ((uint64_t)st.st_size != expected_sz) return 0;
+
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return 0;
+
+    struct stat fst;
+    if (fstat(fd, &fst) != 0 || !S_ISREG(fst.st_mode) || (uint64_t)fst.st_size != expected_sz) {
+        close(fd);
+        return 0;
+    }
+
+    uint8_t got_sha[32];
+    int ok = (compute_file_sample_sha256_fd(fd, expected_sz, got_sha) == 0 &&
+              memcmp(got_sha, expected_sha, 32) == 0);
+    close(fd);
+    return ok;
+}
+
+static int extract_safe_basename(const char *raw, char *out, size_t out_sz)
+{
+    if (!raw || !out || out_sz == 0) return -1;
+    out[0] = '\0';
+    const char *p = raw;
+    const char *s1 = strrchr(p, '/');
+    const char *s2 = strrchr(p, '\\');
+    const char *last = s1;
+    if (s2 && (!last || s2 > last)) last = s2;
+    if (last) p = last + 1;
+    if (!p[0] || strcmp(p, ".") == 0 || strcmp(p, "..") == 0) return -1;
+    if (strchr(p, '/') != NULL) return -1;
+    size_t len = strlen(p);
+    if (len >= out_sz) return -1;
+    memcpy(out, p, len + 1U);
+    return 0;
+}
+
+typedef struct {
+    char *path;
+    int   depth;
+} bfs_dir_node_t;
+
+static int resolve_bfs_search(const char *const *roots, size_t root_count,
+                              int skip_android_at_depth1,
+                              uint64_t expected_sz, const uint8_t expected_sha[32],
+                              char *out_path, size_t out_sz)
+{
+    static const size_t MAX_QUEUE_DIRS = 2048U;
+    static const size_t MAX_VISITED_ENTS = 20000U;
+    static const int MAX_DEPTH = 5;
+
+    size_t qcap = 64U;
+    size_t qhead = 0;
+    size_t qtail = 0;
+    bfs_dir_node_t *queue = (bfs_dir_node_t *)calloc(qcap, sizeof(*queue));
+    if (!queue) return 0;
+
+    for (size_t i = 0; i < root_count; i++) {
+        struct stat st;
+        if (stat(roots[i], &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (qtail >= MAX_QUEUE_DIRS) break;
+        if (qtail >= qcap) {
+            size_t ncap = qcap * 2U;
+            if (ncap > MAX_QUEUE_DIRS) ncap = MAX_QUEUE_DIRS;
+            bfs_dir_node_t *nq = (bfs_dir_node_t *)realloc(queue, ncap * sizeof(*queue));
+            if (!nq) break;
+            queue = nq;
+            qcap = ncap;
+        }
+        queue[qtail].path = strdup(roots[i]);
+        if (!queue[qtail].path) break;
+        queue[qtail].depth = 0;
+        qtail++;
+    }
+
+    size_t visited = 0;
+    int found = 0;
+    while (qhead < qtail && visited < MAX_VISITED_ENTS && !found) {
+        char *cur_dir = queue[qhead].path;
+        int cur_depth = queue[qhead].depth;
+        queue[qhead].path = NULL;
+        qhead++;
+
+        DIR *d = opendir(cur_dir);
+        if (!d) {
+            free(cur_dir);
+            continue;
+        }
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL && visited < MAX_VISITED_ENTS) {
+            const char *name = de->d_name;
+            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+            if (name[0] == '.') continue;
+            visited++;
+
+            char child[PATH_MAX];
+            int n = snprintf(child, sizeof(child), "%s/%s", cur_dir, name);
+            if (n <= 0 || (size_t)n >= sizeof(child)) continue;
+
+            struct stat st;
+            if (lstat(child, &st) != 0) continue;
+            if (S_ISLNK(st.st_mode)) continue;
+
+            if (S_ISREG(st.st_mode)) {
+                if ((uint64_t)st.st_size == expected_sz &&
+                    check_local_file_candidate(child, expected_sz, expected_sha)) {
+                    snprintf(out_path, out_sz, "%s", child);
+                    found = 1;
+                    break;
+                }
+            } else if (S_ISDIR(st.st_mode) && cur_depth < MAX_DEPTH) {
+                if (skip_android_at_depth1 && cur_depth == 0 && strcmp(name, "Android") == 0) {
+                    continue;
+                }
+                if (qtail < MAX_QUEUE_DIRS) {
+                    if (qtail >= qcap) {
+                        size_t ncap = qcap * 2U;
+                        if (ncap > MAX_QUEUE_DIRS) ncap = MAX_QUEUE_DIRS;
+                        bfs_dir_node_t *nq = (bfs_dir_node_t *)realloc(queue, ncap * sizeof(*queue));
+                        if (!nq) continue;
+                        queue = nq;
+                        qcap = ncap;
+                    }
+                    char *dup = strdup(child);
+                    if (dup) {
+                        queue[qtail].path = dup;
+                        queue[qtail].depth = cur_depth + 1;
+                        qtail++;
+                    }
+                }
+            }
+        }
+        closedir(d);
+        free(cur_dir);
+    }
+
+    for (size_t i = qhead; i < qtail; i++) {
+        free(queue[i].path);
+    }
+    free(queue);
+    return found;
+}
+
+static int cmd_resolve_local_file(int argc, char **argv)
+{
+    const char *raw_name = NULL;
+    const char *size_arg = NULL;
+    const char *sha_arg = NULL;
+    const char *search_root = NULL;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
+            raw_name = argv[++i];
+        } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
+            size_arg = argv[++i];
+        } else if (strcmp(argv[i], "--sample-sha256") == 0 && i + 1 < argc) {
+            sha_arg = argv[++i];
+        } else if (strcmp(argv[i], "--search-root") == 0 && i + 1 < argc) {
+            search_root = argv[++i];
+        } else {
+            fprintf(stderr,
+                    "Usage: %s resolve-local-file --name <name> --size <bytes> "
+                    "--sample-sha256 <64hex> [--search-root <dir>]\n",
+                    argv[0]);
+            return 1;
+        }
+    }
+
+    if (!raw_name || !size_arg || !sha_arg) {
+        fprintf(stderr,
+                "Usage: %s resolve-local-file --name <name> --size <bytes> "
+                "--sample-sha256 <64hex> [--search-root <dir>]\n",
+                argv[0]);
+        return 1;
+    }
+
+    errno = 0;
+    char *endp = NULL;
+    unsigned long long parsed_sz = strtoull(size_arg, &endp, 10);
+    if (errno != 0 || endp == size_arg || *endp != '\0' || parsed_sz == 0) {
+        fprintf(stderr, "resolve-local-file: invalid --size '%s'\n", size_arg);
+        return 1;
+    }
+    uint64_t expected_sz = (uint64_t)parsed_sz;
+
+    uint8_t expected_sha[32];
+    if (strlen(sha_arg) != 64U || parse_hex64_to_bytes(sha_arg, expected_sha) != 0) {
+        fprintf(stderr, "resolve-local-file: invalid --sample-sha256 (expected 64 hex chars)\n");
+        return 1;
+    }
+
+    char base_name[256] = {0};
+    int has_base = (extract_safe_basename(raw_name, base_name, sizeof(base_name)) == 0);
+
+    char found_path[PATH_MAX] = {0};
+    int found = 0;
+
+    if (search_root && search_root[0]) {
+        if (has_base) {
+            char cand[PATH_MAX];
+            int n = snprintf(cand, sizeof(cand), "%s/%s", search_root, base_name);
+            if (n > 0 && (size_t)n < sizeof(cand) &&
+                check_local_file_candidate(cand, expected_sz, expected_sha)) {
+                snprintf(found_path, sizeof(found_path), "%s", cand);
+                found = 1;
+            }
+        }
+        if (!found) {
+            const char *roots[1] = { search_root };
+            found = resolve_bfs_search(roots, 1, 0, expected_sz, expected_sha,
+                                       found_path, sizeof(found_path));
+        }
+    } else {
+        if (has_base) {
+            static const char *const direct_dirs[] = {
+                "/storage/emulated/0/Download",
+                "/storage/emulated/0/Downloads",
+                "/storage/emulated/0",
+                "/storage/emulated/0/Documents",
+                "/data/local/tmp",
+                "/storage/emulated/0/Download/QQ",
+                "/storage/emulated/0/Download/WeiXin",
+                "/storage/emulated/0/Download/Telegram",
+                "/storage/emulated/0/Android/data/com.tencent.mobileqq/Tencent/QQfile_recv",
+                "/storage/emulated/0/Android/data/com.tencent.mm/MicroMsg/Download",
+                "/storage/emulated/0/Android/data/org.telegram.messenger/files/Telegram/Telegram Documents",
+            };
+            for (size_t i = 0; i < sizeof(direct_dirs) / sizeof(direct_dirs[0]); i++) {
+                char cand[PATH_MAX];
+                int n = snprintf(cand, sizeof(cand), "%s/%s", direct_dirs[i], base_name);
+                if (n > 0 && (size_t)n < sizeof(cand) &&
+                    check_local_file_candidate(cand, expected_sz, expected_sha)) {
+                    snprintf(found_path, sizeof(found_path), "%s", cand);
+                    found = 1;
+                    break;
+                }
+            }
+        }
+
+        if (!found) {
+            char *dyn_roots[16];
+            size_t dyn_count = 0;
+            const char *roots[18];
+            size_t root_count = 0;
+
+            struct stat st;
+            if (stat("/storage/emulated/0", &st) == 0 && S_ISDIR(st.st_mode)) {
+                roots[root_count++] = "/storage/emulated/0";
+            } else if (stat("/sdcard", &st) == 0 && S_ISDIR(st.st_mode)) {
+                roots[root_count++] = "/sdcard";
+            }
+            if (stat("/data/local/tmp", &st) == 0 && S_ISDIR(st.st_mode)) {
+                roots[root_count++] = "/data/local/tmp";
+            }
+
+            DIR *sd = opendir("/storage");
+            if (sd) {
+                struct dirent *de;
+                while ((de = readdir(sd)) != NULL && dyn_count < 16U && root_count < 18U) {
+                    const char *nm = de->d_name;
+                    if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0 ||
+                        strcmp(nm, "emulated") == 0 || strcmp(nm, "self") == 0 ||
+                        strcmp(nm, "enc_emulated") == 0) {
+                        continue;
+                    }
+                    char ext[PATH_MAX];
+                    int n = snprintf(ext, sizeof(ext), "/storage/%s", nm);
+                    if (n <= 0 || (size_t)n >= sizeof(ext)) continue;
+                    if (stat(ext, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+                    char *dup = strdup(ext);
+                    if (dup) {
+                        dyn_roots[dyn_count++] = dup;
+                        roots[root_count++] = dup;
+                    }
+                }
+                closedir(sd);
+            }
+
+            found = resolve_bfs_search(roots, root_count, 1, expected_sz, expected_sha,
+                                       found_path, sizeof(found_path));
+            for (size_t i = 0; i < dyn_count; i++) {
+                free(dyn_roots[i]);
+            }
+        }
+    }
+
+    if (found) {
+        printf("{\"found\":true,\"path\":");
+        print_json_escaped(found_path);
+        printf("}\n");
+    } else {
+        printf("{\"found\":false,\"path\":\"\"}\n");
+    }
     return 0;
 }
 
@@ -6621,7 +7201,7 @@ static int cmd_status(void)
         snprintf(ppath, sizeof(ppath), "%s/%s.img", PABL_PINNED_DIR, g_cfg.pinned[i].part_base);
         uint8_t sha[32];
         char err[128];
-        if (access(ppath, R_OK) == 0 && verify_optional_sha256_sidecar(ppath, sha, err, sizeof(err)) == 0) {
+        if (access(ppath, R_OK) == 0 && read_cached_sha256_fast(ppath, sha, err, sizeof(err)) == 0) {
             char hex[65];
             pabl_sha256_hex(sha, hex);
             printf("  pinned/%-8s : OK (sha256=%.16s...)\n", g_cfg.pinned[i].part_base, hex);
@@ -6633,7 +7213,8 @@ static int cmd_status(void)
             char spath[PATH_MAX];
             snprintf(spath, sizeof(spath), "%s/%s/%s.img",
                      PABL_STOCK_DIR, slot_name(slot), g_cfg.pinned[i].part_base);
-            if (access(spath, R_OK) == 0 && hash_path_sha256(spath, sha, NULL, 0) == 0) {
+            char serr[128];
+            if (access(spath, R_OK) == 0 && read_cached_sha256_fast(spath, sha, serr, sizeof(serr)) == 0) {
                 char hex[65];
                 pabl_sha256_hex(sha, hex);
                 printf("  stock/%s/%-3s : PRESENT (sha256=%.16s...)\n",
@@ -6647,7 +7228,8 @@ static int cmd_status(void)
         char ibpath[PATH_MAX];
         snprintf(ibpath, sizeof(ibpath), "%s/%s/init_boot.img", PABL_STOCK_DIR, slot_name(slot));
         uint8_t ib_sha[32];
-        if (access(ibpath, R_OK) == 0 && hash_path_sha256(ibpath, ib_sha, NULL, 0) == 0) {
+        char ierr[128];
+        if (access(ibpath, R_OK) == 0 && read_cached_sha256_fast(ibpath, ib_sha, ierr, sizeof(ierr)) == 0) {
             char hex[65];
             pabl_sha256_hex(ib_sha, hex);
             printf("  stock/%s/init_boot : PRESENT (sha256=%.16s...)\n", slot_name(slot), hex);
@@ -6853,10 +7435,10 @@ int main(int argc, char **argv)
         fprintf(stderr,
                 "Usage: %s <daemon|status|reload|capture-pinned [--force]|update-prop|clear-error|"
                 "verify-boot <path>|init-baseline ...|restore-init-boot [--force] [--no-reload]|"
-                "config-get [--json]|config-set ...|config-set-url <url>|"
+                "config-get [--json]|config-set ...|config-set-url <url>|webui-init [--json]|"
                 "update-hint-get|update-hint-set|update-hint-dismiss|update-hint-clear|"
                 "sync-rtc-anchor [--force]|reboot-pabl [--no-reboot] [--force]|"
-                "stage-b64 ...|flash-pabl <img_path>>\n",
+                "resolve-local-file ...|stage-b64 ...|flash-pabl <img_path>>\n",
                 argv[0]);
         return 1;
     }
@@ -6883,6 +7465,8 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "restore-init-boot") == 0) return cmd_restore_init_boot(argc, argv);
     if (strcmp(argv[1], "config-get") == 0) return cmd_config_get(argc, argv);
     if (strcmp(argv[1], "config-set") == 0) return cmd_config_set(argc, argv);
+    if (strcmp(argv[1], "webui-init") == 0) return cmd_webui_init(argc, argv);
+    if (strcmp(argv[1], "resolve-local-file") == 0) return cmd_resolve_local_file(argc, argv);
     if (strcmp(argv[1], "update-hint-get") == 0) return cmd_update_hint_get(argc, argv);
     if (strcmp(argv[1], "update-hint-set") == 0) return cmd_update_hint_set(argc, argv);
     if (strcmp(argv[1], "update-hint-dismiss") == 0) return cmd_update_hint_dismiss(argc, argv);
