@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -195,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
             "--out",
             str(dist_dir / "update.json"),
         ]
+        if cfg is not None:
+            cmd.extend(["--device-spec", f"{args.soc}/{args.device}"])
         if args.tag.strip():
             cmd.extend(["--tag", args.tag.strip()])
         subprocess.run(cmd, check=True)
@@ -205,14 +208,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.meta_out:
         meta_path = Path(args.meta_out)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
-        env_lines = [
-            f'IMG_NAME="{img_name}"',
-            f'INTERMEDIATES_ZIP="{interm_zip_name}"',
-            f'LLVM_VERSION="{args.llvm_version}"',
-            f'GCC_VERSION="{args.gcc_version}"',
-            f'BUILD_DATE_UTC="{args.build_timestamp}"',
-            f'SHORT_SHA="{short_sha}"',
+        gen_update = "1" if (cfg and cfg["release"].get("generate_update_json", False)) else "0"
+        env_items = [
+            ("DEVICE_SPEC", f"{args.soc}/{args.device}"),
+            ("SOC", args.soc),
+            ("DEVICE", args.device),
+            ("VARIANT", args.variant),
+            ("PRODUCT_TAG", product_tag),
+            ("GENERATE_UPDATE_JSON", gen_update),
+            ("IMG_NAME", img_name),
+            ("INTERMEDIATES_ZIP", interm_zip_name),
+            ("LLVM_VERSION", args.llvm_version),
+            ("GCC_VERSION", args.gcc_version),
+            ("BUILD_DATE_UTC", args.build_timestamp),
+            ("SHORT_SHA", short_sha),
         ]
+        env_lines = [f"{k}={shlex.quote(v)}" for k, v in env_items]
         meta_path.write_bytes(("\n".join(env_lines) + "\n").encode("utf-8"))
 
     print(f"Staged release artifacts in {dist_dir}:")

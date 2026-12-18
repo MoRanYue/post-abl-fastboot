@@ -1,4 +1,4 @@
-name: Build TB522 UEFI (V4)
+name: Build PABL-FB Multi-Device & OTA Bridge
 
 on:
   workflow_dispatch:
@@ -9,10 +9,20 @@ on:
         required: false
         default: true
       tag_name:
-        description: "Optional Git tag name (leave blank for auto vYYYY.MM.DD-<short_sha>)"
+        description: "Optional Git tag name (e.g. v2.0.0; leave blank for auto vYYYY.MM.DD-<short_sha>)"
         type: string
         required: false
         default: ""
+      devices:
+        description: "Optional comma-separated <soc>/<device> list (blank = all release profiles with generate_update_json=true)"
+        type: string
+        required: false
+        default: ""
+      include_all_devices:
+        description: "Include non-release verification profiles (e.g. sm8750/nubia-rm10) when devices is blank"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -32,15 +42,100 @@ env:
   CLANGPDB_BIN: /usr/lib/llvm-14/bin/
 
 jobs:
+  prepare:
+    name: Resolve Target Device Matrix
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.meta.outputs.matrix }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+      build_timestamp: ${{ steps.meta.outputs.build_timestamp }}
+      version_name: ${{ steps.meta.outputs.version_name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve build matrix and release metadata
+        id: meta
+        env:
+          INPUT_DEVICES: ${{ inputs.devices }}
+          INPUT_INCLUDE_ALL: ${{ inputs.include_all_devices }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          import device_config
+
+          raw_devices = os.environ.get("INPUT_DEVICES", "").strip()
+          include_all = os.environ.get("INPUT_INCLUDE_ALL", "false").lower() == "true"
+
+          if raw_devices:
+              specs = []
+              for part in raw_devices.split(","):
+                  s = part.strip()
+                  if s and s not in specs:
+                      specs.append(s)
+              if not specs:
+                  raise SystemExit("ERROR: devices input did not contain any valid <soc>/<device> entries")
+          elif include_all:
+              specs = device_config.list_device_specs()
+          else:
+              specs = [
+                  s for s in device_config.list_device_specs()
+                  if device_config.load_device_spec(s)["release"].get("generate_update_json", False)
+              ]
+
+          if not specs:
+              raise SystemExit("ERROR: resolved target device matrix is empty")
+
+          matrix = []
+          for spec in specs:
+              cfg = device_config.load_device_spec(spec)
+              matrix.append({
+                  "spec": spec,
+                  "soc": cfg["soc"],
+                  "device": cfg["device"],
+                  "slug": f"{cfg['soc']}-{cfg['device']}",
+                  "product_tag": cfg["product_tag"],
+              })
+
+          now = datetime.now(timezone.utc)
+          version_name = Path("VERSION").read_text(encoding="utf-8").strip()
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
+              out.write(f"build_date={now.strftime('%Y%m%d')}\n")
+              out.write(f"build_timestamp={now.strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
+              out.write(f"version_name={version_name}\n")
+
+          print("Resolved matrix:", json.dumps(matrix, indent=2))
+          print("Version:", version_name)
+          PY
+
   build:
-    name: Build & Verify V4 Image (Ubuntu 24.04 + LLVM-14)
+    name: Build & Verify ${{ matrix.target.spec }}
+    needs: [prepare]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     steps:
-      - name: Free disk space on runner
+      - name: Free disk space on runne
         run: |
           df -h
           sudo rm -rf \
@@ -81,7 +176,9 @@ jobs:
             rsync \
             curl \
             git \
-            ca-certificates
+            ca-certificates \
+            fonts-droid-fallback \
+            libfreetype6
           /usr/lib/llvm-14/bin/clang --version | grep -q "14\."
           /usr/lib/llvm-14/bin/lld-link --version
           /usr/lib/llvm-14/bin/llvm-objcopy --version
@@ -89,6 +186,8 @@ jobs:
           test -f /usr/aarch64-linux-gnu/include/fcntl.h
           test -f /usr/aarch64-linux-gnu/include/bits/wordsize.h
           test -f /usr/aarch64-linux-gnu/include/linux/loop.h
+          test -f /usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf
+          ldconfig -p | grep -q "libfreetype.so.6"
           python3.11 --version
 
       - name: Cache CLO ABL EDK2 baseline
@@ -114,44 +213,41 @@ jobs:
       - name: Setup pinned upstream repositories and Python venv
         run: bash scripts/setup_wsl_env.sh
 
-      - name: Clean build TB522 PakalaPkg V4 image
+      - name: Clean build ${{ matrix.target.spec }} image
         env:
           CLEAN_BUILD: "1"
           BUILD_MODULE: "0"
           GENERATE_UPDATE_JSON: "0"
-        run: bash scripts/build_pakala.sh
+          EXPORT_PATCH: "0"
+        run: bash scripts/build.sh --device "${{ matrix.target.spec }}" --clean
 
-      - name: Verify rebuilt images
-        run: python3 scripts/verify_rebuilt_images.py
+      - name: Verify rebuilt image (${{ matrix.target.spec }})
+        run: python3 scripts/verify_rebuilt_images.py --device-spec "${{ matrix.target.spec }}"
 
       - name: Package release artifacts and compute SHA-256 checksums
         run: |
-          BUILD_YYYYMMDD="$(date -u '+%Y%m%d')"
           LLVM_VER="$(/usr/lib/llvm-14/bin/clang --version | head -n 1)"
           GCC_VER="$(aarch64-linux-gnu-gcc --version | head -n 1)"
-          BUILD_TS="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
           python3 scripts/package_release.py \
-            --soc sm8750 \
-            --device lenovo-tb522 \
+            --device-spec "${{ matrix.target.spec }}" \
             --variant nosb_debug \
-            --product-tag TB522 \
-            --build-date "${BUILD_YYYYMMDD}" \
+            --build-date "${{ needs.prepare.outputs.build_date }}" \
             --llvm-version "${LLVM_VER}" \
             --gcc-version "${GCC_VER}" \
-            --build-timestamp "${BUILD_TS}" \
+            --build-timestamp "${{ needs.prepare.outputs.build_timestamp }}" \
             --short-sha "${SHORT_SHA}" \
-            --meta-out output/dist/sm8750/lenovo-tb522/BUILD_META.env
-          ls -lh output/dist/sm8750/lenovo-tb522/
-          cat output/dist/sm8750/lenovo-tb522/SHA256SUMS.txt
+            --meta-out "output/dist/${{ matrix.target.spec }}/BUILD_META.env"
+          ls -lh "output/dist/${{ matrix.target.spec }}/"
+          cat "output/dist/${{ matrix.target.spec }}/SHA256SUMS.txt"
 
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: tb522-uefi-v4-${{ github.sha }}
-          path: output/dist/sm8750/lenovo-tb522
+          name: pabl-fb-${{ matrix.target.slug }}-${{ github.sha }}
+          path: output/dist/${{ matrix.target.spec }}
           retention-days: 30
-          if-no-files-found: error
+          if-no-files-found: erro
 
   build-module:
     name: Build Android OTA Bridge Module
@@ -172,19 +268,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang llvm zlib1g-dev python3
 
       - name: Build module & run host tests
-        run: bash android_ota/build_module.sh
+        run: |
+          bash android_ota/build_module.sh
+          test -f output/target/common/pabl_ota_bridge.zip
 
       - name: Upload Android OTA Bridge module ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: tb522-ota-module-${{ github.sha }}
-          path: android_ota/output/pabl_ota_bridge.zip
+          name: pabl-ota-module-${{ github.sha }}
+          path: output/target/common/pabl_ota_bridge.zip
           retention-days: 30
-          if-no-files-found: error
+          if-no-files-found: erro
 
   draft-release:
     name: Tag & Publish Draft Release
-    needs: [build, build-module]
+    needs: [prepare, build, build-module]
     if: inputs.create_draft_release == true
     runs-on: ubuntu-24.04
     permissions:
@@ -196,16 +294,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download verified artifacts
+      - name: Download verified device artifacts
         uses: actions/download-artifact@v4
         with:
-          name: tb522-uefi-v4-${{ github.sha }}
-          path: release_artifacts
+          pattern: pabl-fb-*-${{ github.sha }}
+          path: staged_devices
 
       - name: Download Android OTA module artifact
         uses: actions/download-artifact@v4
         with:
-          name: tb522-ota-module-${{ github.sha }}
+          name: pabl-ota-module-${{ github.sha }}
           path: release_artifacts
 
       - name: Create and push Git tag
@@ -250,23 +348,69 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag_name }}
+          VERSION_NAME: ${{ needs.prepare.outputs.version_name }}
         run: |
           set -euo pipefail
-          # shellcheck disable=SC1091
-          source release_artifacts/BUILD_META.env
-          rm -f release_artifacts/BUILD_META.env release_artifacts/SHA256SUMS.txt
-          python3 scripts/generate_update_json.py \
-            --pabl-img "release_artifacts/${IMG_NAME}" \
-            --pabl-img-name "${IMG_NAME}" \
-            --module-zip-name "pabl_ota_bridge.zip" \
-            --tag "${TAG}" \
-            --out "release_artifacts/update.json"
+          mkdir -p release_artifacts
+
+          DEVICE_ENTRIES=()
+          DEFAULT_DEVICE=""
+          IMG_NOTES=()
+          INTERM_NOTES=()
+          HAS_GPT_TOOL=0
+          LLVM_VERSION=""
+          GCC_VERSION=""
+          BUILD_DATE_UTC=""
+
+          while IFS= read -r meta_file; do
+            dev_dir="$(dirname "${meta_file}")"
+            # shellcheck disable=SC1090
+            source "${meta_file}"
+            cp -f "${dev_dir}/${IMG_NAME}" "release_artifacts/${IMG_NAME}"
+            cp -f "${dev_dir}/${INTERMEDIATES_ZIP}" "release_artifacts/${INTERMEDIATES_ZIP}"
+            if [ -f "${dev_dir}/gpt_tool.py" ] && [ ! -f "release_artifacts/gpt_tool.py" ]; then
+              cp -f "${dev_dir}/gpt_tool.py" "release_artifacts/gpt_tool.py"
+              HAS_GPT_TOOL=1
+            fi
+            IMG_NOTES+=("- \`${IMG_NAME}\`: Flashable Boot Image for \`${DEVICE_SPEC}\`")
+            INTERM_NOTES+=("- \`${INTERMEDIATES_ZIP}\`: Packaged intermediates for \`${DEVICE_SPEC}\` (FD, DTB if applicable, \`verification_report.json\`, \`build_meta.json\`, \`INTERMEDIATES_SHA256SUMS.txt\`)")
+            if [ "${GENERATE_UPDATE_JSON:-0}" = "1" ]; then
+              DEVICE_ENTRIES+=("--device-entry" "${DEVICE_SPEC}=release_artifacts/${IMG_NAME}|${IMG_NAME}")
+              if [ "${DEVICE_SPEC}" = "sm8750/lenovo-tb522" ]; then
+                DEFAULT_DEVICE="sm8750/lenovo-tb522"
+              fi
+            fi
+          done < <(find staged_devices -maxdepth 3 -name 'BUILD_META.env' | sort)
+
+          if [ "${#IMG_NOTES[@]}" -eq 0 ]; then
+            echo "ERROR: No staged device artifacts found under staged_devices" >&2
+            exit 1
+          fi
+
+          HAS_UPDATE_JSON=0
+          if [ "${#DEVICE_ENTRIES[@]}" -gt 0 ]; then
+            UPDATE_CMD=(
+              python3 scripts/generate_update_json.py
+              "${DEVICE_ENTRIES[@]}"
+              --module-zip-name "pabl_ota_bridge.zip"
+              --tag "${TAG}"
+              --out "release_artifacts/update.json"
+            )
+            if [ -n "${DEFAULT_DEVICE}" ]; then
+              UPDATE_CMD+=(--default-device "${DEFAULT_DEVICE}")
+            fi
+            "${UPDATE_CMD[@]}"
+            HAS_UPDATE_JSON=1
+          fi
+
           (cd release_artifacts && LC_ALL=C sha256sum * > ../SHA256SUMS.txt)
           mv -f SHA256SUMS.txt release_artifacts/SHA256SUMS.txt
+
           COMMIT_SUBJECT="$(git log -1 --format='%s' "${GITHUB_SHA}")"
           {
             echo "## Automated CI Build (${TAG})"
             echo ""
+            echo "- Version: \`${VERSION_NAME}\`"
             echo "- Commit: \`${GITHUB_SHA}\` — ${COMMIT_SUBJECT}"
             echo "- Runner: \`ubuntu-24.04\`"
             echo "- LLVM Toolchain: \`${LLVM_VERSION}\`"
@@ -277,11 +421,19 @@ jobs:
             echo "- Pinned NuGet CLI: \`${NUGET_VERSION}\`"
             echo ""
             echo "### Release Assets"
-            echo "- \`${IMG_NAME}\`: Flashable Android Boot Image v4 (PABL-FB)"
+            for line in "${IMG_NOTES[@]}"; do
+              echo "${line}"
+            done
             echo "- \`pabl_ota_bridge.zip\`: Standalone KernelSU Android OTA Bridge module (no MetaMount required)"
-            echo "- \`update.json\`: OTA & WebUI update manifest"
-            echo "- \`${INTERMEDIATES_ZIP}\`: Packaged intermediates (\`SM8750_EFI_TB522_NOSB.fd\`, \`tb522_sm8750_mojito.dtb\`, \`verification_report.json\`, \`build_meta.json\`, \`INTERMEDIATES_SHA256SUMS.txt\`)"
-            echo "- \`gpt_tool.py\`: Standalone Python 3 tool to inspect, verify, repair CRCs, and patch stock LUN4 GPT4 into unified 3-hole layout"
+            if [ "${HAS_UPDATE_JSON}" -eq 1 ]; then
+              echo "- \`update.json\`: Multi-device OTA & WebUI update manifest (schemaVersion 2)"
+            fi
+            for line in "${INTERM_NOTES[@]}"; do
+              echo "${line}"
+            done
+            if [ "${HAS_GPT_TOOL}" -eq 1 ]; then
+              echo "- \`gpt_tool.py\`: Standalone Python 3 tool to inspect, verify, repair CRCs, and patch stock LUN4 GPT4 into unified 3-hole layout"
+            fi
             echo "- \`SHA256SUMS.txt\`: Top-level SHA-256 checksums"
             echo ""
             echo "### SHA-256 Checksums"
@@ -291,7 +443,7 @@ jobs:
             echo ""
             echo "### Flashing Notes"
             echo "- Always back up stock \`boot\` and \`gpt_main4\` before flashing."
-            echo "- Flash \`${IMG_NAME}\` via \`fastbootd\` (\`fastboot flash boot\`) or \`fastboot flash pabl_fb\` when updating an existing trailing-kernel layout."
+            echo "- Flash the device-matching \`PABL-FB_<TAG>_<DATE>.img\` via \`fastbootd\` (\`fastboot flash boot\`) or \`fastboot flash pabl_fb\` when updating an existing trailing-kernel layout."
           } > release_notes.md
 
           gh release create "${TAG}" \

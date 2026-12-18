@@ -15,7 +15,7 @@
 ├── docs/                 # 分类技术文档
 ├── src_overlay/          # 覆盖至 mu_aloha_platforms 的平台配置、源码修改、补丁与设备 DXE
 │   ├── Platforms/
-│   │   ├── AndromedaPkg/ # FB 3x 字体、SimpleFbDxe D-Cache flush、BDS 直通 LinuxLoader
+│   │   ├── AndromedaPkg/ # FB 3x 字体、SimpleFbDxe D-Cache flush、BDS 直通 LinuxLoade
 │   │   ├── PakalaPkg/    # SM8750 平台包与 Device/<vendor>-<model>/ 设备目录
 │   │   └── QcomModulePkg/# Core（LinuxLoader / Fastboot UI / TrailingBoot）与 OemPlatformLib
 │   ├── Silicon/QC/Sm8750/
@@ -163,8 +163,9 @@ python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gp
 
 ## 5. GitHub Actions 自动构建与 Draft Release
 
-仓库在 `.github/workflows/build.yml` 提供了基于 `ubuntu-24.04` 的自动构建工作流：
+仓库在 `.github/workflows/build.yml` 提供了基于 `ubuntu-24.04` 的多设备自动构建与模块打包工作流：
 
-- 工具链与版本锁定：显式安装 Ubuntu 24.04 官方源中的 LLVM-14（`clang-14`、`lld-14`、`llvm-14`）与 Python 3.11，并通过 `setup_wsl_env.sh` 与 `build_pakala.sh` 锁定 `mu_aloha_platforms` 提交、`clo_abl_edk2` 标签与提交、NuGet CLI 版本及 SHA-256，以及 `scripts/requirements.lock.txt` 中的全部 Python 依赖。
-- 触发与校验：仅通过 `workflow_dispatch` 手动触发，执行全量干净构建与 `scripts/verify_rebuilt_images.py` 校验，并支持指定是否生成 Draft Release 及自定义 Tag 名称。
-- 自动 Tag 与精简 Draft Release：开启发布选项时，并行的 `build` 与 `build-module` 任务全部校验通过后由 `scripts/package_release.py` 整理归档产物并自动创建带注释 Git Tag（默认格式 `vYYYY.MM.DD-<short_sha>`），随后由 `scripts/generate_update_json.py` 生成带真实 SHA-256 的 `update.json`。最终发布的 Draft Release 仅暴露 `PABL-FB_TB522_yyyyMMdd.img`、`pabl_ota_bridge.zip`、`update.json`、`PABL-FB_TB522_yyyyMMdd_intermediates.zip`（内含 `SM8750_EFI_TB522_NOSB.fd`、`tb522_sm8750_mojito.dtb`、`verification_report.json`、`build_meta.json` 与 `INTERMEDIATES_SHA256SUMS.txt`）、`gpt_tool.py` 及 `SHA256SUMS.txt`（需确保仓库 Settings -> Actions -> General 中允许工作流创建 Tag 与 Release）。
+- 工具链与版本锁定：显式安装 Ubuntu 24.04 官方源中的 LLVM-14（`clang-14`、`lld-14`、`llvm-14`）、Python 3.11，以及 `gen_pabl_i18n.py` 生成中文菜单点阵字库所需的 `fonts-droid-fallback` 和 `libfreetype6`；并通过 `setup_wsl_env.sh` 与 `build.sh` 锁定 `mu_aloha_platforms` 提交、`clo_abl_edk2` 标签与提交、NuGet CLI 版本及 SHA-256，以及 `scripts/requirements.lock.txt` 中的全部 Python 依赖。
+- 触发与多设备矩阵：通过 `workflow_dispatch` 手动触发，支持 `devices`（逗号分隔 `<soc>/<device>`）、`include_all_devices`（是否包含非发布验证档案如 `sm8750/nubia-rm10`）、`create_draft_release` 与自定义 `tag_name`。默认空 `devices` 时，`prepare` 任务会从 `config/devices/` 自动解析所有启用 `release.generate_update_json=true` 的机型进入并行矩阵，逐台执行 `scripts/build.sh --device <soc>/<device> --clean` 与 `scripts/verify_rebuilt_images.py --device-spec <soc>/<device>`，并按 `output/target/product/<soc>/<device>/<variant>/` 与 `output/dist/<soc>/<device>/` 分层归档。
+- Android OTA Bridge 模块构建：并行的 `build-module` 任务在保留 Android NDK 环境的运行器中执行 `android_ota/build_module.sh`，编译 `pabl_ue_shim`、`libpabl_ue_hook.so` 与 `pabld`，运行宿主单元测试与 WebUI 双语键校验，校验 ELF BTI/PAC 与关键符号，并将 `pabl_ota_bridge.zip` 同步放置于 `output/target/common/pabl_ota_bridge.zip` 上传。
+- 自动 Tag 与精简 Draft Release：开启发布选项时，在 `prepare`、多设备 `build` 矩阵与 `build-module` 全部通过后，`draft-release` 会创建带注释 Git Tag（默认格式 `vYYYY.MM.DD-<short_sha>`，或使用输入的 `tag_name`），汇总所有机型的 `PABL-FB_<TAG>_<yyyyMMdd>.img`、`PABL-FB_<TAG>_<yyyyMMdd>_intermediates.zip`、`pabl_ota_bridge.zip`、随附 `gpt_tool.py`，并调用 `scripts/generate_update_json.py --device-entry ...` 生成带各机型真实 SHA-256 与 `devices` 映射的多设备 `update.json`（schemaVersion 2）及统一 `SHA256SUMS.txt`（需确保仓库 Settings -> Actions -> General 中允许工作流创建 Tag 与 Release）。

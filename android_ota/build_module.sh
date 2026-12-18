@@ -375,3 +375,8 @@ with zipfile.ZipFile(out, 'r') as zf:
         sys.exit(1)
 print('Created', out, os.path.getsize(out), 'bytes (verified zero system/ entries)')
 ")
+
+COMMON_OUT="$REPO_ROOT/output/target/common"
+mkdir -p "$COMMON_OUT"
+cp -f "$ZIP_PATH" "$COMMON_OUT/pabl_ota_bridge.zip"
+echo "Synced $COMMON_OUT/pabl_ota_bridge.zip"

@@ -1,20 +1,20 @@
 {
   "schemaVersion": 2,
-  "version": "v0.3.0-dev",
-  "versionCode": 81,
+  "version": "v2.0.0",
+  "versionCode": 128,
   "zipUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/pabl_ota_bridge.zip",
   "changelog": "https://raw.githubusercontent.com/WASDDestroy/tb522fu-edk2-bootloader/main/README.md",
   "pabl_fb": {
-    "version": "v0.3.0-dev",
-    "versionCode": 81,
+    "version": "v2.0.0",
+    "versionCode": 128,
     "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_tb522_nosb_v4.img",
     "sha256": "",
     "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases"
   },
   "devices": {
     "sm8750/lenovo-tb522": {
-      "version": "v0.3.0-dev",
-      "versionCode": 81,
+      "version": "v2.0.0",
+      "versionCode": 128,
       "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_tb522_nosb_v4.img",
       "sha256": "",
       "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
@@ -22,6 +22,35 @@
         "mojito",
         "TB522FU",
         "lenovo-tb522"
+      ]
+    },
+    "sm8750/xiaomi-haotian": {
+      "version": "v2.0.0",
+      "versionCode": 128,
+      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_haotian_nosb_v4.img",
+      "sha256": "",
+      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
+      "aliases": [
+        "haotian",
+        "24101PNB7C",
+        "2410DPN6CC",
+        "Xiaomi 15 Pro",
+        "xiaomi-haotian"
+      ]
+    },
+    "sm8750/xiaomi-dada": {
+      "version": "v2.0.0",
+      "versionCode": 128,
+      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_dada_nosb_v4.img",
+      "sha256": "",
+      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
+      "aliases": [
+        "dada",
+        "24129PN74C",
+        "24129PN74G",
+        "24129PN74I",
+        "Xiaomi 15",
+        "xiaomi-dada"
       ]
     }
   }
