@@ -312,83 +312,48 @@ with tempfile.TemporaryDirectory() as td:
     assert wi_json["config"]["pinned_partitions"] == [], wi_json["config"]
     assert wi_json["config"]["ksud_kmi"] == "auto", wi_json["config"]
 
-    # Verify resolve-local-file (sample SHA-256 matching, SAF rename, small file, mismatch, symlink reject)
-    def sample_sha(data):
-        if len(data) <= 16384:
-            return hashlib.sha256(data).hexdigest()
-        mid_off = (len(data) - 4096) // 2
-        tail_off = len(data) - 4096
-        return hashlib.sha256(data[:8192] + data[mid_off:mid_off + 4096] + data[tail_off:]).hexdigest()
+    # Verify list-dir (single-dir scan, .img filter, hidden filter, sort order, --all, error cases)
+    ld_root = os.path.join(td, "list_dir_test")
+    os.makedirs(os.path.join(ld_root, "sub"), exist_ok=True)
+    os.makedirs(os.path.join(ld_root, ".hidden_dir"), exist_ok=True)
+    older_img = os.path.join(ld_root, "older.img")
+    newer_img = os.path.join(ld_root, "newer.img")
+    hidden_img = os.path.join(ld_root, ".secret.img")
+    song_mp3 = os.path.join(ld_root, "song.mp3")
+    photo_jpg = os.path.join(ld_root, "photo.jpg")
+    for p, content in (
+        (older_img, b"OLD" * 100),
+        (newer_img, b"NEW" * 200),
+        (hidden_img, b"HID" * 50),
+        (song_mp3, b"MP3" * 300),
+        (photo_jpg, b"JPG" * 400),
+    ):
+        with open(p, "wb") as f:
+            f.write(content)
+    os.utime(older_img, (1700000100, 1700000100))
+    os.utime(newer_img, (1700000200, 1700000200))
 
-    search_root = os.path.join(td, "search")
-    nested_dir = os.path.join(search_root, "dl", "sub")
-    os.makedirs(nested_dir, exist_ok=True)
-    big_data = bytes((i * 37 + 11) & 0xFF for i in range(65536))
-    big_path = os.path.join(nested_dir, "real_disk_name.img")
-    with open(big_path, "wb") as f:
-        f.write(big_data)
-    big_sample = sample_sha(big_data)
+    ld1 = subprocess.run([pabld_host, "list-dir", "--json", ld_root],
+                         check=True, capture_output=True, text=True)
+    lj1 = json.loads(ld1.stdout)
+    assert [(e["name"], e["type"]) for e in lj1["entries"]] == [
+        ("sub", "dir"), ("newer.img", "file"), ("older.img", "file")
+    ], lj1
+    assert lj1["skipped"] == 4, lj1
+    assert lj1["truncated"] is False, lj1
+    assert lj1["parent"] == os.path.dirname(os.path.realpath(ld_root)), lj1
 
-    r1 = subprocess.run([
-        pabld_host, "resolve-local-file",
-        "--name", "real_disk_name.img",
-        "--size", str(len(big_data)),
-        "--sample-sha256", big_sample,
-        "--search-root", search_root,
-    ], check=True, capture_output=True, text=True)
-    j1 = json.loads(r1.stdout)
-    assert j1["found"] is True and j1["path"] == big_path, j1
+    ld2 = subprocess.run([pabld_host, "list-dir", "--json", "--all", ld_root],
+                         check=True, capture_output=True, text=True)
+    lj2 = json.loads(ld2.stdout)
+    names2 = {e["name"] for e in lj2["entries"]}
+    assert {"sub", ".hidden_dir", "newer.img", "older.img", ".secret.img", "song.mp3", "photo.jpg"} == names2, lj2
+    assert lj2["skipped"] == 0, lj2
 
-    # SAF renamed file case
-    r2 = subprocess.run([
-        pabld_host, "resolve-local-file",
-        "--name", "saf_renamed_copy.img",
-        "--size", str(len(big_data)),
-        "--sample-sha256", big_sample,
-        "--search-root", search_root,
-    ], check=True, capture_output=True, text=True)
-    j2 = json.loads(r2.stdout)
-    assert j2["found"] is True and j2["path"] == big_path, j2
-
-    # Small file (<= 16 KiB)
-    small_data = b"SMALL!" + b"\xA5" * (4096 - 6)
-    small_path = os.path.join(search_root, "tiny.img")
-    with open(small_path, "wb") as f:
-        f.write(small_data)
-    r3 = subprocess.run([
-        pabld_host, "resolve-local-file",
-        "--name", "tiny.img",
-        "--size", str(len(small_data)),
-        "--sample-sha256", sample_sha(small_data),
-        "--search-root", search_root,
-    ], check=True, capture_output=True, text=True)
-    j3 = json.loads(r3.stdout)
-    assert j3["found"] is True and j3["path"] == small_path, j3
-
-    # Mismatched sample SHA-256
-    r4 = subprocess.run([
-        pabld_host, "resolve-local-file",
-        "--name", "real_disk_name.img",
-        "--size", str(len(big_data)),
-        "--sample-sha256", "0" * 64,
-        "--search-root", search_root,
-    ], check=True, capture_output=True, text=True)
-    j4 = json.loads(r4.stdout)
-    assert j4["found"] is False, j4
-
-    # Symlink rejection
-    sym_root = os.path.join(td, "sym_only")
-    os.makedirs(sym_root, exist_ok=True)
-    os.symlink(big_path, os.path.join(sym_root, "real_disk_name.img"))
-    r5 = subprocess.run([
-        pabld_host, "resolve-local-file",
-        "--name", "real_disk_name.img",
-        "--size", str(len(big_data)),
-        "--sample-sha256", big_sample,
-        "--search-root", sym_root,
-    ], check=True, capture_output=True, text=True)
-    j5 = json.loads(r5.stdout)
-    assert j5["found"] is False, j5
+    for bad_dir in (os.path.join(td, "does_not_exist"), song_mp3):
+        bad_ld = subprocess.run([pabld_host, "list-dir", "--json", bad_dir],
+                                capture_output=True, text=True)
+        assert bad_ld.returncode != 0, f"Expected failure for list-dir {bad_dir}"
 
     # Verify stage-b64 --begin-stdin / --append-stdin roundtrip
     stdin_work = os.path.join(td, "work_stdin")
@@ -422,8 +387,8 @@ assert set(en.keys()) == set(zh.keys()), (
 )
 
 html = open(os.path.join(webroot, "index.html"), encoding="utf-8").read()
-for removed_tok in ("writeManualHint", "dismissHint", "clearHint", "m_code", "m_name"):
-    assert removed_tok not in html, f"Removed manual hint token still present in index.html: {removed_tok}"
+for removed_tok in ("writeManualHint", "dismissHint", "clearHint", "m_code", "m_name", "resolve-local-file"):
+    assert removed_tok not in html, f"Removed token still present in index.html: {removed_tok}"
 
 used_keys = set(re.findall(r'data-i18n(?:-[a-z-]+)?="([^"]+)"', html))
 used_keys |= set(re.findall(r'\bt\(\s*"([^"]+)"', html))
@@ -439,7 +404,7 @@ assert not missing_en and not missing_zh, (
 assert not unused_en and not unused_zh, (
     f"Unused i18n keys: en={unused_en} zh={unused_zh}"
 )
-print(f"test_config_policy & i18n_parity & webui_init & resolve_local_file: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
+print(f"test_config_policy & i18n_parity & webui_init & list_dir: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
 PY
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."

@@ -32,6 +32,23 @@
   .file-picker-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
   .file-picker-row input[type=text] { flex: 1 1 220px; min-width: 0; }
   .file-status { font-size: 11px; margin-top: 4px; color: #555; word-break: break-all; }
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; z-index: 9999; padding: 10px; box-sizing: border-box; }
+  .modal-box { background: #fff; border: 2px solid #333; width: 100%; max-width: 680px; max-height: 86vh; display: flex; flex-direction: column; padding: 8px 10px; box-sizing: border-box; }
+  .modal-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #ddd; border: 1px solid #aaa; padding: 4px 6px; margin-bottom: 6px; }
+  .modal-hdr b { font-size: 13px; }
+  .modal-hdr button { margin: 0; }
+  .modal-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px; }
+  .modal-bar button { margin: 0; }
+  .modal-path { background: #f5f5f5; border: 1px solid #ccc; padding: 3px 6px; font-size: 12px; word-break: break-all; margin-bottom: 4px; }
+  .modal-meta { font-size: 11px; color: #555; margin-bottom: 6px; }
+  .modal-list { border: 1px solid #bbb; overflow-y: auto; flex: 1 1 auto; min-height: 180px; background: #fafafa; }
+  .modal-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-bottom: 1px solid #e5e5e5; cursor: pointer; font-size: 12px; word-break: break-all; }
+  .modal-item:last-child { border-bottom: 0; }
+  .modal-item:hover, .modal-item:active { background: #e8f1ff; }
+  .modal-item-name { flex: 1 1 auto; min-width: 0; }
+  .modal-item-dir { font-weight: bold; color: #0b4a8b; }
+  .modal-item-info { flex: 0 0 auto; color: #666; font-size: 11px; white-space: nowrap; }
+  .modal-empty { padding: 14px 8px; text-align: center; color: #666; font-size: 12px; }
   .banner-info { background: #eef6ff; border: 1px solid #4a86c8; padding: 8px 10px; margin-bottom: 10px; display: flex; align-items: flex-start; gap: 10px; }
   .banner-info .banner-body { flex: 1 1 auto; line-height: 1.45; }
   .banner-info .banner-close { flex: 0 0 auto; margin: 0; }
@@ -112,10 +129,11 @@
     <span id="online_flash_hint" class="warn" data-i18n="sec3.onlineHintNeedCheck">Check updates first</span>
   </div>
   <div class="row sub">
-    <b data-i18n="sec3.localUnifiedTitle">Local Image (Choose file or enter device path; BootImg + BootShim/UEFI magic check):</b>
+    <b data-i18n="sec3.localUnifiedTitle">Local Image (Browse device storage for instant flash, or use SAF stream upload; BootImg + BootShim/UEFI magic check):</b>
     <div class="file-picker-row">
       <input id="pabl_local_file" type="file" accept=".img,application/octet-stream" style="display:none;" onchange="onUnifiedFileInputChange('pabl', this)">
-      <button id="btn_pick_pabl" type="button" onclick="triggerUnifiedFilePicker('pabl')" data-i18n="ui.chooseFileBtn">Choose File</button>
+      <button id="btn_browse_pabl" type="button" onclick="openFileBrowser('pabl')" data-i18n="ui.browseDeviceBtn">Browse Device</button>
+      <button id="btn_pick_pabl" type="button" onclick="triggerUnifiedFilePicker('pabl')" data-i18n="ui.safFileBtn">SAF File</button>
       <input id="pabl_local_path" type="text" placeholder="/sdcard/Download/pabl_fb_v4.img" data-i18n-placeholder="sec3.localPathPlaceholder" oninput="onUnifiedPathInput('pabl', this.value)">
     </div>
     <div id="pabl_file_status" class="file-status"></div>
@@ -205,10 +223,11 @@
       </select>
     </div>
     <div class="row">
-      <span data-i18n="sec4.importUnifiedTitle">Local Image (Choose file or enter device path; auto-matches local path, max 128 MiB if streamed):</span>
+      <span data-i18n="sec4.importUnifiedTitle">Local Image (Browse device storage for instant import, or use SAF stream upload max 128 MiB):</span>
       <div class="file-picker-row">
         <input id="imp_local_file" type="file" accept=".img,application/octet-stream" style="display:none;" onchange="onUnifiedFileInputChange('imp', this)">
-        <button id="btn_pick_imp" type="button" onclick="triggerUnifiedFilePicker('imp')" data-i18n="ui.chooseFileBtn">Choose File</button>
+        <button id="btn_browse_imp" type="button" onclick="openFileBrowser('imp')" data-i18n="ui.browseDeviceBtn">Browse Device</button>
+        <button id="btn_pick_imp" type="button" onclick="triggerUnifiedFilePicker('imp')" data-i18n="ui.safFileBtn">SAF File</button>
         <input id="imp_local_path" type="text" placeholder="/sdcard/Download/twrp_recovery.img" data-i18n-placeholder="sec4.importPathPlaceholder" oninput="onUnifiedPathInput('imp', this.value)">
       </div>
       <div id="imp_file_status" class="file-status"></div>
@@ -224,6 +243,28 @@
   <h2 data-i18n="sec5.title">5. OTA Bridge Status</h2>
   <button onclick="refreshStatus()" data-i18n="sec5.refreshStatusBtn">Refresh Status</button>
   <pre id="status_pre">(click Refresh Status)</pre>
+</div>
+
+<div id="fb_modal" class="modal-backdrop" onclick="onFileBrowserBackdropClick(event)">
+  <div class="modal-box" role="dialog" aria-modal="true">
+    <div class="modal-hdr">
+      <b data-i18n="fb.title">Browse Device Storage</b>
+      <button type="button" onclick="closeFileBrowser()" data-i18n="fb.closeBtn">Close</button>
+    </div>
+    <div class="modal-bar">
+      <button type="button" onclick="navigateFileBrowser('/storage/emulated/0/Download')" data-i18n="fb.quickDownload">Download</button>
+      <button type="button" onclick="navigateFileBrowser('/storage/emulated/0')" data-i18n="fb.quickSdcard">/sdcard</button>
+      <button type="button" onclick="navigateFileBrowser('/data/local/tmp')" data-i18n="fb.quickTmp">/data/local/tmp</button>
+      <button id="fb_btn_up" type="button" onclick="navigateFileBrowserUp()" data-i18n="fb.upBtn">Up ..</button>
+      <label style="font-size:12px;margin-left:auto;display:flex;align-items:center;gap:4px;">
+        <input id="fb_show_all" type="checkbox" onchange="reloadFileBrowser()">
+        <span data-i18n="fb.showAll">Show all files</span>
+      </label>
+    </div>
+    <div id="fb_cur_path" class="modal-path">-</div>
+    <div id="fb_meta" class="modal-meta"></div>
+    <div id="fb_list" class="modal-list"></div>
+  </div>
 </div>
 
 <script src="i18n.js"></script>
@@ -248,8 +289,19 @@ var gStatusErrorMsg = "";
 var gEnvWarnVisible = false;
 var gLastMsg = null;
 var gPickers = {
-  pabl: { mode: "empty", file: null, resolvedPath: "", manualPath: "", resolving: false, seq: 0, fileElId: "pabl_local_file", pathElId: "pabl_local_path", statusElId: "pabl_file_status", pickBtnId: "btn_pick_pabl" },
-  imp:  { mode: "empty", file: null, resolvedPath: "", manualPath: "", resolving: false, seq: 0, fileElId: "imp_local_file",  pathElId: "imp_local_path",  statusElId: "imp_file_status",  pickBtnId: "btn_pick_imp" }
+  pabl: { mode: "empty", file: null, localPath: "", fileElId: "pabl_local_file", pathElId: "pabl_local_path", statusElId: "pabl_file_status" },
+  imp:  { mode: "empty", file: null, localPath: "", fileElId: "imp_local_file",  pathElId: "imp_local_path",  statusElId: "imp_file_status" }
+};
+var gBrowser = {
+  open: false,
+  targetKey: "",
+  curPath: "",
+  parentPath: "",
+  lastDir: "",
+  loading: false,
+  error: "",
+  data: null,
+  seq: 0
 };
 
 function t(key, params) {
@@ -352,8 +404,9 @@ function renderTargetPolicy() {
 function setFlashBusy(busy) {
   gFlashing = busy;
   var lock = busy || gRebooting;
+  document.getElementById("btn_browse_pabl").disabled = lock;
   document.getElementById("btn_pick_pabl").disabled = lock;
-  document.getElementById("btn_flash_local").disabled = lock || gPickers.pabl.resolving;
+  document.getElementById("btn_flash_local").disabled = lock;
   updateOnlineFlashButton();
   updateRebootButton();
 }
@@ -604,24 +657,181 @@ function renderPickerStatus(key) {
   if (!p) return;
   var el = document.getElementById(p.statusElId);
   if (!el) return;
-  if (p.resolving) {
-    el.className = "file-status warn";
-    el.textContent = t("ui.fileResolving");
-    return;
-  }
-  if (p.mode === "resolved") {
+  if (p.mode === "local" && p.localPath) {
     el.className = "file-status ok";
-    el.textContent = t("ui.fileMatchedFast", { path: p.resolvedPath });
+    el.textContent = t("ui.fileLocalPath", { path: p.localPath });
   } else if (p.mode === "stream" && p.file) {
     el.className = "file-status";
-    el.textContent = t("ui.fileStreamFallback", { name: p.file.name, size: p.file.size });
-  } else if (p.mode === "manual") {
-    el.className = "file-status";
-    el.textContent = t("ui.fileManualPath", { path: p.manualPath });
+    el.textContent = t("ui.fileSafStream", { name: p.file.name, size: p.file.size });
   } else {
     el.className = "file-status";
     el.textContent = t("ui.fileNone");
   }
+}
+
+function fmtSizeShort(bytes) {
+  if (bytes >= 1048576) return (bytes / 1048576).toFixed(2) + " MiB";
+  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KiB";
+  return bytes + " B";
+}
+
+function renderFileBrowser() {
+  var modal = document.getElementById("fb_modal");
+  if (!modal) return;
+  modal.style.display = gBrowser.open ? "flex" : "none";
+  if (!gBrowser.open) return;
+
+  var pathEl = document.getElementById("fb_cur_path");
+  var metaEl = document.getElementById("fb_meta");
+  var listEl = document.getElementById("fb_list");
+  var upBtn = document.getElementById("fb_btn_up");
+
+  pathEl.textContent = gBrowser.curPath || "-";
+  upBtn.disabled = gBrowser.loading || !gBrowser.parentPath;
+
+  if (gBrowser.loading) {
+    metaEl.className = "modal-meta";
+    metaEl.textContent = t("fb.loading");
+    listEl.textContent = "";
+    return;
+  }
+  if (gBrowser.error) {
+    metaEl.className = "modal-meta err";
+    metaEl.textContent = t("fb.loadFailed", { error: gBrowser.error });
+    listEl.textContent = "";
+    return;
+  }
+  var data = gBrowser.data;
+  if (!data) {
+    metaEl.className = "modal-meta";
+    metaEl.textContent = "";
+    listEl.textContent = "";
+    return;
+  }
+
+  var entries = Array.isArray(data.entries) ? data.entries : [];
+  metaEl.className = "modal-meta";
+  metaEl.textContent = data.truncated
+    ? t("fb.metaTruncated", { shown: entries.length, total: data.total_matched || entries.length, skipped: data.skipped || 0 })
+    : t("fb.metaSummary", { shown: entries.length, skipped: data.skipped || 0 });
+
+  listEl.textContent = "";
+  if (entries.length === 0) {
+    var empty = document.createElement("div");
+    empty.className = "modal-empty";
+    empty.textContent = t("fb.emptyDir");
+    listEl.appendChild(empty);
+    return;
+  }
+
+  for (var i = 0; i < entries.length; i++) {
+    (function(ent) {
+      var row = document.createElement("div");
+      row.className = "modal-item";
+      var nm = document.createElement("span");
+      nm.className = "modal-item-name" + (ent.type === "dir" ? " modal-item-dir" : "");
+      nm.textContent = (ent.type === "dir" ? t("fb.dirTag") + " " : "") + ent.name;
+      var info = document.createElement("span");
+      info.className = "modal-item-info";
+      info.textContent = (ent.type === "dir") ? "" : fmtSizeShort(ent.size || 0);
+      row.appendChild(nm);
+      row.appendChild(info);
+      row.onclick = function() {
+        if (ent.type === "dir") {
+          navigateFileBrowser(ent.path);
+        } else {
+          selectFileFromBrowser(ent.path);
+        }
+      };
+      listEl.appendChild(row);
+    })(entries[i]);
+  }
+}
+
+async function loadFileBrowserDir(dirPath) {
+  var mySeq = ++gBrowser.seq;
+  gBrowser.loading = true;
+  gBrowser.error = "";
+  gBrowser.curPath = dirPath || "";
+  renderFileBrowser();
+
+  var showAll = !!(document.getElementById("fb_show_all") && document.getElementById("fb_show_all").checked);
+  var args = "list-dir --json" + (showAll ? " --all" : "");
+  if (dirPath) args += " " + shQuote(dirPath);
+
+  try {
+    var raw = await runPabld(args);
+    if (gBrowser.seq !== mySeq) return;
+    var parsed = JSON.parse(raw);
+    gBrowser.data = parsed;
+    gBrowser.curPath = parsed.path || dirPath || "";
+    gBrowser.parentPath = parsed.parent || "";
+    if (gBrowser.curPath) gBrowser.lastDir = gBrowser.curPath;
+  } catch (e) {
+    if (gBrowser.seq !== mySeq) return;
+    gBrowser.data = null;
+    gBrowser.error = e.message;
+  } finally {
+    if (gBrowser.seq === mySeq) {
+      gBrowser.loading = false;
+      renderFileBrowser();
+    }
+  }
+}
+
+function openFileBrowser(targetKey) {
+  gBrowser.open = true;
+  gBrowser.targetKey = targetKey;
+  var p = gPickers[targetKey];
+  var startDir = gBrowser.lastDir || "";
+  if (p && p.mode === "local" && p.localPath) {
+    var slash = p.localPath.lastIndexOf("/");
+    if (slash > 0) startDir = p.localPath.slice(0, slash);
+  }
+  loadFileBrowserDir(startDir);
+}
+
+function closeFileBrowser() {
+  gBrowser.open = false;
+  gBrowser.seq++;
+  gBrowser.loading = false;
+  renderFileBrowser();
+}
+
+function onFileBrowserBackdropClick(ev) {
+  if (ev && ev.target && ev.target.id === "fb_modal") {
+    closeFileBrowser();
+  }
+}
+
+function navigateFileBrowser(dirPath) {
+  if (!dirPath) return;
+  loadFileBrowserDir(dirPath);
+}
+
+function navigateFileBrowserUp() {
+  if (gBrowser.parentPath) {
+    loadFileBrowserDir(gBrowser.parentPath);
+  }
+}
+
+function reloadFileBrowser() {
+  if (gBrowser.open) {
+    loadFileBrowserDir(gBrowser.curPath);
+  }
+}
+
+function selectFileFromBrowser(fullPath) {
+  var key = gBrowser.targetKey;
+  var p = gPickers[key];
+  if (p && fullPath) {
+    p.mode = "local";
+    p.file = null;
+    p.localPath = fullPath;
+    document.getElementById(p.pathElId).value = fullPath;
+    renderPickerStatus(key);
+  }
+  closeFileBrowser();
 }
 
 function renderDynamicUi() {
@@ -636,6 +846,7 @@ function renderDynamicUi() {
   setInitLoadingUi(gInitLoading);
   renderPickerStatus("pabl");
   renderPickerStatus("imp");
+  renderFileBrowser();
 
   if (!gFlashLogDirty) {
     document.getElementById("flash_pre").textContent = t("sec3.flashIdle");
@@ -658,8 +869,9 @@ function setPolicyBusy(busy) {
   document.getElementById("btn_save_policy").disabled = busy;
   document.getElementById("btn_capture_pinned").disabled = busy;
   document.getElementById("btn_restore_ib").disabled = busy;
+  document.getElementById("btn_browse_imp").disabled = busy;
   document.getElementById("btn_pick_imp").disabled = busy;
-  document.getElementById("btn_imp_apply").disabled = busy || gPickers.imp.resolving;
+  document.getElementById("btn_imp_apply").disabled = busy;
 }
 
 function appendImportLog(line) {
@@ -921,86 +1133,35 @@ function triggerUnifiedFilePicker(key) {
 function onUnifiedPathInput(key, value) {
   var p = gPickers[key];
   if (!p) return;
-  p.seq++;
-  p.resolving = false;
   p.file = null;
-  p.resolvedPath = "";
   var trimmed = String(value || "").trim();
-  p.manualPath = trimmed;
-  p.mode = trimmed ? "manual" : "empty";
-  if (key === "pabl") {
-    document.getElementById("btn_flash_local").disabled = gFlashing || gRebooting;
-  } else {
-    document.getElementById("btn_imp_apply").disabled = gPolicyBusy;
-  }
+  p.localPath = trimmed;
+  p.mode = trimmed ? "local" : "empty";
   renderPickerStatus(key);
 }
 
-async function onUnifiedFileInputChange(key, inputEl) {
+function onUnifiedFileInputChange(key, inputEl) {
   var p = gPickers[key];
   if (!p || !inputEl || !inputEl.files || !inputEl.files[0]) return;
   var file = inputEl.files[0];
-  var mySeq = ++p.seq;
   p.file = file;
-  p.resolvedPath = "";
-  p.manualPath = "";
+  p.localPath = "";
   p.mode = "stream";
-  p.resolving = true;
   document.getElementById(p.pathElId).value = file.name;
-  if (key === "pabl") {
-    document.getElementById("btn_flash_local").disabled = true;
-  } else {
-    document.getElementById("btn_imp_apply").disabled = true;
-  }
   renderPickerStatus(key);
-
-  try {
-    var sampleSha = await computeFileSampleSha256(file);
-    var out = await runPabld(
-      "resolve-local-file --name " + shQuote(file.name) +
-      " --size " + shQuote(file.size) +
-      " --sample-sha256 " + shQuote(sampleSha)
-    );
-    if (p.seq !== mySeq) return;
-    var res = JSON.parse(out);
-    if (res && res.found && res.path) {
-      p.mode = "resolved";
-      p.resolvedPath = res.path;
-      document.getElementById(p.pathElId).value = res.path;
-    } else {
-      p.mode = "stream";
-      p.resolvedPath = "";
-    }
-  } catch (_) {
-    if (p.seq !== mySeq) return;
-    p.mode = "stream";
-    p.resolvedPath = "";
-  } finally {
-    if (p.seq === mySeq) {
-      p.resolving = false;
-      if (key === "pabl") {
-        document.getElementById("btn_flash_local").disabled = gFlashing || gRebooting;
-      } else {
-        document.getElementById("btn_imp_apply").disabled = gPolicyBusy;
-      }
-      renderPickerStatus(key);
-    }
-  }
 }
 
 async function importImageUnified() {
   if (gPolicyBusy) return;
   var p = gPickers.imp;
-  if (p.resolving) return;
   var targetKey = document.getElementById("imp_target").value;
   var info = getImportFlagAndLabel(targetKey);
   if (!info) return;
 
-  var directPath = (p.mode === "resolved") ? p.resolvedPath
-    : (p.mode === "manual") ? p.manualPath
-    : document.getElementById(p.pathElId).value.trim();
+  var directPath = (p.mode === "local") ? p.localPath
+    : (p.mode === "empty" ? document.getElementById(p.pathElId).value.trim() : "");
 
-  if (p.mode === "resolved" || p.mode === "manual" || (p.mode === "empty" && directPath)) {
+  if (p.mode === "local" || (p.mode === "empty" && directPath)) {
     if (!directPath) {
       setMsgKey("msg.selectFileOrPathFirst", null, "err");
       return;
@@ -1278,24 +1439,6 @@ async function sha256HexBrowser(u8) {
   return sha256HexPureJs(u8);
 }
 
-async function computeFileSampleSha256(file) {
-  var sz = file.size;
-  if (sz <= 16384) {
-    var abAll = await file.arrayBuffer();
-    return sha256HexBrowser(new Uint8Array(abAll));
-  }
-  var midOff = Math.floor((sz - 4096) / 2);
-  var tailOff = sz - 4096;
-  var headBuf = await file.slice(0, 8192).arrayBuffer();
-  var midBuf = await file.slice(midOff, midOff + 4096).arrayBuffer();
-  var tailBuf = await file.slice(tailOff, sz).arrayBuffer();
-  var combined = new Uint8Array(16384);
-  combined.set(new Uint8Array(headBuf), 0);
-  combined.set(new Uint8Array(midBuf), 8192);
-  combined.set(new Uint8Array(tailBuf), 12288);
-  return sha256HexBrowser(combined);
-}
-
 async function stageBlobToPabld(blobOrU8, target, maxBytes, expectedSha256, logFn) {
   var isBlob = (typeof Blob !== "undefined" && blobOrU8 instanceof Blob);
   var total = isBlob ? blobOrU8.size : blobOrU8.byteLength;
@@ -1424,12 +1567,10 @@ async function flashOnlinePabl() {
 async function flashLocalUnified() {
   if (gFlashing || gRebooting) return;
   var p = gPickers.pabl;
-  if (p.resolving) return;
-  var directPath = (p.mode === "resolved") ? p.resolvedPath
-    : (p.mode === "manual") ? p.manualPath
-    : document.getElementById(p.pathElId).value.trim();
+  var directPath = (p.mode === "local") ? p.localPath
+    : (p.mode === "empty" ? document.getElementById(p.pathElId).value.trim() : "");
 
-  if (p.mode === "resolved" || p.mode === "manual" || (p.mode === "empty" && directPath)) {
+  if (p.mode === "local" || (p.mode === "empty" && directPath)) {
     if (!directPath) {
       setMsgKey("msg.selectFileOrPathFirst", null, "err");
       return;
@@ -1537,6 +1678,12 @@ function escapeHtml(s) {
 function escapeAttr(s) {
   return escapeHtml(s).replace(/"/g, "&quot;");
 }
+
+window.addEventListener("keydown", function(ev) {
+  if (ev.key === "Escape" && gBrowser.open) {
+    closeFileBrowser();
+  }
+});
 
 window.addEventListener("DOMContentLoaded", async function() {
   window.PablI18n.onChange(renderDynamicUi);

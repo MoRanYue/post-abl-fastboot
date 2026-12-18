@@ -144,17 +144,17 @@ bash android_ota/build_module.sh
   - 支持在界面编辑并保存 `update_manifest_url`（默认指向仓库 `main` 分支 `update.json`），通过 WebView `fetch()` 拉取远端清单比对模块与 PABL-FB 更新，并将结果写入 `misc+0x2000`（`PABL_UPDATE_HINT`）。
   - 支持在系统内直接就地刷入 PABL-FB 前段（自动探测并刷入所有包含有效 PABL-FB 魔数的 `boot_a`/`boot_b` 槽位，先写非活动槽再写活动槽，严格保留 `0x7FF000` `PABT` 元数据与尾随 Android 内核，并在完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 及 `.sha256`）：
     - 在线下载更新（`update.json`）：强制要求 `pabl_fb.sha256` 为有效 64 位 SHA-256 十六进制串，下载并校验哈希通过后分段写入暂存区刷入。
-    - 统一本地镜像选择与快速上传：将文件选择器（Android SAF）与设备路径输入框整合为统一控件；通过 SAF 选中文件后，WebUI 仅读取 16 KiB 首/中/尾采样计算 SHA-256 并调用 `pabld resolve-local-file` 在本机存储中自动反查真实路径以实现零拷贝秒级直读，若文件来自云盘等非本地 SAF 提供方则自动回退至 `stage-b64 --begin-stdin/--append-stdin` 大块流式上传（兼容旧版 `pabld` 的 argv 分片回退）。对输入镜像执行 BootImg v3/v4 头、`PurePayloadEnd <= 0x7FF000`、零填充尾部、BootShim `ARMd`（`+0x38`）、UEFI `_FVH`（`+0x98`）及完整 gzip 流校验后刷入。
+    - 统一本地镜像选择与快速上传：将内置本机文件浏览弹窗、SAF 文件选择与设备路径输入框整合为统一控件；点击「浏览本机」直接调用 `pabld list-dir` 单层读取 `/data/media/0`（绕过 Android FUSE，默认仅显示目录与 `.img` 文件且零全盘搜索），点选后获得精确路径并秒级零拷贝直读；另保留「SAF 文件」入口用于网盘或跨应用文件，直接通过 `stage-b64 --begin-stdin/--append-stdin` 大块流式上传（兼容旧版 `pabld` 的 argv 分片回退）。对输入镜像执行 BootImg v3/v4 头、`PurePayloadEnd <= 0x7FF000`、零填充尾部、BootShim `ARMd`（`+0x38`）、UEFI `_FVH`（`+0x98`）及完整 gzip 流校验后刷入。
   - 支持在界面配置 OTA 策略与 Root / Recovery 选项（保存后自动通知守护进程热重载并重新接管 `update_engine` 私有命名空间，免重启生效）：
     - 分区还原 / 固定列表（`pinned_partitions`）：默认仅勾选 `abl`、`xbl`，提供 `recovery` 快捷复选框（显示设备探测状态）与附加自定义分区输入栏，展示各分区 `pinned/` 与 `stock/` 就绪状态，并支持一键从当前活动槽抓取固定分区。
     - `ksud` 还原 `init_boot`（`ksud_restore_init_boot`）：控制缺失时是否自动导出原厂 `init_boot` 到只读影子基线，并提供“立即导出原厂 `init_boot` 到影子基线”按钮（纯影子导出，不刷写物理分区、不移除 Root）。
     - 自动修补目标插槽保留 Root（`ksud_patch_ota` 与 `ksud_kmi`）：控制切槽前是否自动调用 `ksud` 修补目标槽位及可选 KMI 覆盖。
-    - 镜像导入面板：与 PABL-FB 刷入复用同一套统一文件选择控件（支持 SAF 自动匹配本地路径秒级导入、手动输入路径以及最大 128 MiB 的 stdin 流式上传回退），直接导入纯净原厂 `init_boot`（写入 `stock/slot_<active>/init_boot.img`）、第三方 Recovery（写入 `pinned/recovery.img`，无需活动槽已刷入第三方 Recovery）以及原厂 `recovery`/`abl`/`xbl` 基线；导入过程自动附加 `--no-capture` 防止误抓现役分区覆盖 `pinned/`。
+    - 镜像导入面板：与 PABL-FB 刷入复用同一套统一文件选择控件（内置本机文件浏览秒级导入、手动输入路径以及最大 128 MiB 的 SAF stdin 流式上传），直接导入纯净原厂 `init_boot`（写入 `stock/slot_<active>/init_boot.img`）、第三方 Recovery（写入 `pinned/recovery.img`，无需活动槽已刷入第三方 Recovery）以及原厂 `recovery`/`abl`/`xbl` 基线；导入过程自动附加 `--no-capture` 防止误抓现役分区覆盖 `pinned/`。
   - 页面顶部提供可关闭（状态持久化至 `localStorage`）的提示横幅：提醒用户无需在 KernelSU 管理器内点击“恢复原厂镜像 / 卸载”（即使点击也不会破坏功能）。
   - 支持刷新 `pabld status`（原手动 `misc+0x2000` 提示控制板块已从 WebUI 移除，调试与脚本场景仍保留 `pabld update-hint-*` CLI 子命令）。
 - 新增 `pabld` 策略管理、更新联动与刷入子命令：
   - `pabld webui-init [--json] [--config-file <path>] [--misc-file <path>]`：在单次调用中合并输出 WebUI 所需的 `state` 与 `config` JSON 对象。
-  - `pabld resolve-local-file --name <name> --size <bytes> --sample-sha256 <64hex> [--search-root <dir>]`：按文件大小与首/中/尾采样 SHA-256 在本机常见目录与受限 BFS 中反查 SAF 选中文件的真实路径。
+  - `pabld list-dir [--json] [--all] [path]`：单层高速列目录（在 `/data/media/0` 存在时绕过 Android FUSE 直读底层文件系统并映射回 `/storage/emulated/0/...`），默认仅返回非隐藏目录与 `.img` 文件（利用 `d_type` 在 `stat()` 前过滤无关文件），供 WebUI 内置文件浏览弹窗使用。
   - `pabld config-get [--json] [--config-file <path>]`：读取当前策略配置、`pinned/` 与 `stock/` 状态、设备可用预设分区及 `init_boot` 只读影子状态。
   - `pabld config-set [--pinned-partitions <csv|none>] [--ksud-restore-init-boot <0|1>] [--ksud-patch-ota <0|1>] [--ksud-kmi <auto|kmi>] [--manifest-url <url>] [--no-reload] [--skip-part-check]`：校验并原子写入 `config.conf`，默认自动抓取新增固定分区并向守护进程发送热重载指令。
   - `pabld restore-init-boot [--force] [--no-reload]`：将当前活动槽物理 `init_boot` 复制至临时文件并调用 `ksud boot-restore` 无损导出纯净原厂镜像至 `stock/slot_<active>/init_boot.img`，随后热重载只读影子。

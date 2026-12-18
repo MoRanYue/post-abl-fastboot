@@ -6613,344 +6613,333 @@ static int cmd_webui_init(int argc, char **argv)
     return 0;
 }
 
-static int pread_exact(int fd, uint8_t *buf, size_t len, uint64_t off)
+typedef struct {
+    char     name[256];
+    int      is_dir;
+    uint64_t size;
+    int64_t  mtime;
+} list_dir_ent_t;
+
+static int has_img_ext(const char *name)
 {
-    size_t done = 0;
-    while (done < len) {
-        ssize_t n = pread(fd, buf + done, len - done, (off_t)(off + done));
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (n == 0) return -1;
-        done += (size_t)n;
-    }
-    return 0;
+    if (!name) return 0;
+    size_t len = strlen(name);
+    return (len > 4U && strcasecmp(name + len - 4U, ".img") == 0);
 }
 
-static int compute_file_sample_sha256_fd(int fd, uint64_t sz, uint8_t out_sha[32])
+static int cmp_list_dir_ent(const void *pa, const void *pb)
 {
-    if (sz <= 16384ULL) {
-        return pabl_sha256_fd(fd, 0, sz, out_sha);
+    const list_dir_ent_t *a = (const list_dir_ent_t *)pa;
+    const list_dir_ent_t *b = (const list_dir_ent_t *)pb;
+    if (a->is_dir != b->is_dir) {
+        return b->is_dir - a->is_dir; /* dirs first */
     }
-    uint8_t buf[8192];
-    pabl_sha256_ctx_t ctx;
-    pabl_sha256_init(&ctx);
-
-    /* [0, 8192) */
-    if (pread_exact(fd, buf, 8192U, 0) != 0) return -1;
-    pabl_sha256_update(&ctx, buf, 8192U);
-
-    /* [(sz - 4096) / 2, +4096) */
-    uint64_t mid_off = (sz - 4096ULL) / 2ULL;
-    if (pread_exact(fd, buf, 4096U, mid_off) != 0) return -1;
-    pabl_sha256_update(&ctx, buf, 4096U);
-
-    /* [sz - 4096, sz) */
-    uint64_t tail_off = sz - 4096ULL;
-    if (pread_exact(fd, buf, 4096U, tail_off) != 0) return -1;
-    pabl_sha256_update(&ctx, buf, 4096U);
-
-    pabl_sha256_final(&ctx, out_sha);
-    return 0;
+    if (a->is_dir) {
+        return strcasecmp(a->name, b->name);
+    }
+    if (a->mtime != b->mtime) {
+        return (a->mtime > b->mtime) ? -1 : 1; /* newest first */
+    }
+    return strcasecmp(a->name, b->name);
 }
 
-static int check_local_file_candidate(const char *path, uint64_t expected_sz, const uint8_t expected_sha[32])
+static void strip_trailing_slashes(char *p)
+{
+    size_t len = strlen(p);
+    while (len > 1U && p[len - 1U] == '/') {
+        p[--len] = '\0';
+    }
+}
+
+static int is_dir_path(const char *p)
 {
     struct stat st;
-    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
-    if ((uint64_t)st.st_size != expected_sz) return 0;
-
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return 0;
-
-    struct stat fst;
-    if (fstat(fd, &fst) != 0 || !S_ISREG(fst.st_mode) || (uint64_t)fst.st_size != expected_sz) {
-        close(fd);
-        return 0;
-    }
-
-    uint8_t got_sha[32];
-    int ok = (compute_file_sample_sha256_fd(fd, expected_sz, got_sha) == 0 &&
-              memcmp(got_sha, expected_sha, 32) == 0);
-    close(fd);
-    return ok;
+    return (p && stat(p, &st) == 0 && S_ISDIR(st.st_mode));
 }
 
-static int extract_safe_basename(const char *raw, char *out, size_t out_sz)
+static int path_matches_prefix(const char *path, const char *prefix, const char **out_suffix)
 {
-    if (!raw || !out || out_sz == 0) return -1;
-    out[0] = '\0';
-    const char *p = raw;
-    const char *s1 = strrchr(p, '/');
-    const char *s2 = strrchr(p, '\\');
-    const char *last = s1;
-    if (s2 && (!last || s2 > last)) last = s2;
-    if (last) p = last + 1;
-    if (!p[0] || strcmp(p, ".") == 0 || strcmp(p, "..") == 0) return -1;
-    if (strchr(p, '/') != NULL) return -1;
-    size_t len = strlen(p);
-    if (len >= out_sz) return -1;
-    memcpy(out, p, len + 1U);
+    size_t plen = strlen(prefix);
+    if (strncmp(path, prefix, plen) != 0) return 0;
+    if (path[plen] == '\0') {
+        if (out_suffix) *out_suffix = "";
+        return 1;
+    }
+    if (path[plen] == '/') {
+        if (out_suffix) *out_suffix = path + plen;
+        return 1;
+    }
     return 0;
 }
 
-typedef struct {
-    char *path;
-    int   depth;
-} bfs_dir_node_t;
-
-static int resolve_bfs_search(const char *const *roots, size_t root_count,
-                              int skip_android_at_depth1,
-                              uint64_t expected_sz, const uint8_t expected_sha[32],
-                              char *out_path, size_t out_sz)
+static int cmd_list_dir(int argc, char **argv)
 {
-    static const size_t MAX_QUEUE_DIRS = 2048U;
-    static const size_t MAX_VISITED_ENTS = 20000U;
-    static const int MAX_DEPTH = 5;
-
-    size_t qcap = 64U;
-    size_t qhead = 0;
-    size_t qtail = 0;
-    bfs_dir_node_t *queue = (bfs_dir_node_t *)calloc(qcap, sizeof(*queue));
-    if (!queue) return 0;
-
-    for (size_t i = 0; i < root_count; i++) {
-        struct stat st;
-        if (stat(roots[i], &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-        if (qtail >= MAX_QUEUE_DIRS) break;
-        if (qtail >= qcap) {
-            size_t ncap = qcap * 2U;
-            if (ncap > MAX_QUEUE_DIRS) ncap = MAX_QUEUE_DIRS;
-            bfs_dir_node_t *nq = (bfs_dir_node_t *)realloc(queue, ncap * sizeof(*queue));
-            if (!nq) break;
-            queue = nq;
-            qcap = ncap;
-        }
-        queue[qtail].path = strdup(roots[i]);
-        if (!queue[qtail].path) break;
-        queue[qtail].depth = 0;
-        qtail++;
-    }
-
-    size_t visited = 0;
-    int found = 0;
-    while (qhead < qtail && visited < MAX_VISITED_ENTS && !found) {
-        char *cur_dir = queue[qhead].path;
-        int cur_depth = queue[qhead].depth;
-        queue[qhead].path = NULL;
-        qhead++;
-
-        DIR *d = opendir(cur_dir);
-        if (!d) {
-            free(cur_dir);
-            continue;
-        }
-        struct dirent *de;
-        while ((de = readdir(d)) != NULL && visited < MAX_VISITED_ENTS) {
-            const char *name = de->d_name;
-            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
-            if (name[0] == '.') continue;
-            visited++;
-
-            char child[PATH_MAX];
-            int n = snprintf(child, sizeof(child), "%s/%s", cur_dir, name);
-            if (n <= 0 || (size_t)n >= sizeof(child)) continue;
-
-            struct stat st;
-            if (lstat(child, &st) != 0) continue;
-            if (S_ISLNK(st.st_mode)) continue;
-
-            if (S_ISREG(st.st_mode)) {
-                if ((uint64_t)st.st_size == expected_sz &&
-                    check_local_file_candidate(child, expected_sz, expected_sha)) {
-                    snprintf(out_path, out_sz, "%s", child);
-                    found = 1;
-                    break;
-                }
-            } else if (S_ISDIR(st.st_mode) && cur_depth < MAX_DEPTH) {
-                if (skip_android_at_depth1 && cur_depth == 0 && strcmp(name, "Android") == 0) {
-                    continue;
-                }
-                if (qtail < MAX_QUEUE_DIRS) {
-                    if (qtail >= qcap) {
-                        size_t ncap = qcap * 2U;
-                        if (ncap > MAX_QUEUE_DIRS) ncap = MAX_QUEUE_DIRS;
-                        bfs_dir_node_t *nq = (bfs_dir_node_t *)realloc(queue, ncap * sizeof(*queue));
-                        if (!nq) continue;
-                        queue = nq;
-                        qcap = ncap;
-                    }
-                    char *dup = strdup(child);
-                    if (dup) {
-                        queue[qtail].path = dup;
-                        queue[qtail].depth = cur_depth + 1;
-                        qtail++;
-                    }
-                }
-            }
-        }
-        closedir(d);
-        free(cur_dir);
-    }
-
-    for (size_t i = qhead; i < qtail; i++) {
-        free(queue[i].path);
-    }
-    free(queue);
-    return found;
-}
-
-static int cmd_resolve_local_file(int argc, char **argv)
-{
-    const char *raw_name = NULL;
-    const char *size_arg = NULL;
-    const char *sha_arg = NULL;
-    const char *search_root = NULL;
+    int json_out = 0;
+    int show_all = 0;
+    const char *req_arg = NULL;
 
     for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
-            raw_name = argv[++i];
-        } else if (strcmp(argv[i], "--size") == 0 && i + 1 < argc) {
-            size_arg = argv[++i];
-        } else if (strcmp(argv[i], "--sample-sha256") == 0 && i + 1 < argc) {
-            sha_arg = argv[++i];
-        } else if (strcmp(argv[i], "--search-root") == 0 && i + 1 < argc) {
-            search_root = argv[++i];
+        if (strcmp(argv[i], "--json") == 0) {
+            json_out = 1;
+        } else if (strcmp(argv[i], "--all") == 0) {
+            show_all = 1;
+        } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
+            fprintf(stderr, "Usage: %s list-dir [--json] [--all] [path]\n", argv[0]);
+            return 1;
+        } else if (!req_arg) {
+            req_arg = argv[i];
         } else {
-            fprintf(stderr,
-                    "Usage: %s resolve-local-file --name <name> --size <bytes> "
-                    "--sample-sha256 <64hex> [--search-root <dir>]\n",
-                    argv[0]);
+            fprintf(stderr, "Usage: %s list-dir [--json] [--all] [path]\n", argv[0]);
             return 1;
         }
     }
 
-    if (!raw_name || !size_arg || !sha_arg) {
-        fprintf(stderr,
-                "Usage: %s resolve-local-file --name <name> --size <bytes> "
-                "--sample-sha256 <64hex> [--search-root <dir>]\n",
-                argv[0]);
-        return 1;
-    }
-
-    errno = 0;
-    char *endp = NULL;
-    unsigned long long parsed_sz = strtoull(size_arg, &endp, 10);
-    if (errno != 0 || endp == size_arg || *endp != '\0' || parsed_sz == 0) {
-        fprintf(stderr, "resolve-local-file: invalid --size '%s'\n", size_arg);
-        return 1;
-    }
-    uint64_t expected_sz = (uint64_t)parsed_sz;
-
-    uint8_t expected_sha[32];
-    if (strlen(sha_arg) != 64U || parse_hex64_to_bytes(sha_arg, expected_sha) != 0) {
-        fprintf(stderr, "resolve-local-file: invalid --sample-sha256 (expected 64 hex chars)\n");
-        return 1;
-    }
-
-    char base_name[256] = {0};
-    int has_base = (extract_safe_basename(raw_name, base_name, sizeof(base_name)) == 0);
-
-    char found_path[PATH_MAX] = {0};
-    int found = 0;
-
-    if (search_root && search_root[0]) {
-        if (has_base) {
-            char cand[PATH_MAX];
-            int n = snprintf(cand, sizeof(cand), "%s/%s", search_root, base_name);
-            if (n > 0 && (size_t)n < sizeof(cand) &&
-                check_local_file_candidate(cand, expected_sz, expected_sha)) {
-                snprintf(found_path, sizeof(found_path), "%s", cand);
-                found = 1;
+    char raw_path[PATH_MAX];
+    if (!req_arg || !req_arg[0]) {
+        static const char *const defaults[] = {
+            "/storage/emulated/0/Download",
+            "/storage/emulated/0",
+            "/sdcard/Download",
+            "/sdcard",
+            "/data/local/tmp"
+        };
+        raw_path[0] = '\0';
+        for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
+            if (is_dir_path(defaults[i])) {
+                snprintf(raw_path, sizeof(raw_path), "%s", defaults[i]);
+                break;
             }
         }
-        if (!found) {
-            const char *roots[1] = { search_root };
-            found = resolve_bfs_search(roots, 1, 0, expected_sz, expected_sha,
-                                       found_path, sizeof(found_path));
+        if (!raw_path[0]) {
+            snprintf(raw_path, sizeof(raw_path), "/");
         }
     } else {
-        if (has_base) {
-            static const char *const direct_dirs[] = {
-                "/storage/emulated/0/Download",
-                "/storage/emulated/0/Downloads",
-                "/storage/emulated/0",
-                "/storage/emulated/0/Documents",
-                "/data/local/tmp",
-                "/storage/emulated/0/Download/QQ",
-                "/storage/emulated/0/Download/WeiXin",
-                "/storage/emulated/0/Download/Telegram",
-                "/storage/emulated/0/Android/data/com.tencent.mobileqq/Tencent/QQfile_recv",
-                "/storage/emulated/0/Android/data/com.tencent.mm/MicroMsg/Download",
-                "/storage/emulated/0/Android/data/org.telegram.messenger/files/Telegram/Telegram Documents",
-            };
-            for (size_t i = 0; i < sizeof(direct_dirs) / sizeof(direct_dirs[0]); i++) {
-                char cand[PATH_MAX];
-                int n = snprintf(cand, sizeof(cand), "%s/%s", direct_dirs[i], base_name);
-                if (n > 0 && (size_t)n < sizeof(cand) &&
-                    check_local_file_candidate(cand, expected_sz, expected_sha)) {
-                    snprintf(found_path, sizeof(found_path), "%s", cand);
-                    found = 1;
-                    break;
-                }
-            }
+        if (req_arg[0] != '/') {
+            fprintf(stderr, "list-dir: path must be absolute: %s\n", req_arg);
+            return 1;
         }
-
-        if (!found) {
-            char *dyn_roots[16];
-            size_t dyn_count = 0;
-            const char *roots[18];
-            size_t root_count = 0;
-
-            struct stat st;
-            if (stat("/storage/emulated/0", &st) == 0 && S_ISDIR(st.st_mode)) {
-                roots[root_count++] = "/storage/emulated/0";
-            } else if (stat("/sdcard", &st) == 0 && S_ISDIR(st.st_mode)) {
-                roots[root_count++] = "/sdcard";
-            }
-            if (stat("/data/local/tmp", &st) == 0 && S_ISDIR(st.st_mode)) {
-                roots[root_count++] = "/data/local/tmp";
-            }
-
-            DIR *sd = opendir("/storage");
-            if (sd) {
-                struct dirent *de;
-                while ((de = readdir(sd)) != NULL && dyn_count < 16U && root_count < 18U) {
-                    const char *nm = de->d_name;
-                    if (strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0 ||
-                        strcmp(nm, "emulated") == 0 || strcmp(nm, "self") == 0 ||
-                        strcmp(nm, "enc_emulated") == 0) {
-                        continue;
-                    }
-                    char ext[PATH_MAX];
-                    int n = snprintf(ext, sizeof(ext), "/storage/%s", nm);
-                    if (n <= 0 || (size_t)n >= sizeof(ext)) continue;
-                    if (stat(ext, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-                    char *dup = strdup(ext);
-                    if (dup) {
-                        dyn_roots[dyn_count++] = dup;
-                        roots[root_count++] = dup;
-                    }
-                }
-                closedir(sd);
-            }
-
-            found = resolve_bfs_search(roots, root_count, 1, expected_sz, expected_sha,
-                                       found_path, sizeof(found_path));
-            for (size_t i = 0; i < dyn_count; i++) {
-                free(dyn_roots[i]);
-            }
+        if (snprintf(raw_path, sizeof(raw_path), "%s", req_arg) >= (int)sizeof(raw_path)) {
+            fprintf(stderr, "list-dir: path too long\n");
+            return 1;
         }
     }
+    strip_trailing_slashes(raw_path);
 
-    if (found) {
-        printf("{\"found\":true,\"path\":");
-        print_json_escaped(found_path);
-        printf("}\n");
+    int has_media0 = is_dir_path("/data/media/0");
+    int has_emul0 = is_dir_path("/storage/emulated/0");
+    char scan_input[PATH_MAX];
+    const char *suffix = NULL;
+    if (has_media0 && path_matches_prefix(raw_path, "/sdcard", &suffix)) {
+        if (snprintf(scan_input, sizeof(scan_input), "/data/media/0%s", suffix) >= (int)sizeof(scan_input)) {
+            fprintf(stderr, "list-dir: path too long\n");
+            return 1;
+        }
+    } else if (has_media0 && path_matches_prefix(raw_path, "/storage/emulated/0", &suffix)) {
+        if (snprintf(scan_input, sizeof(scan_input), "/data/media/0%s", suffix) >= (int)sizeof(scan_input)) {
+            fprintf(stderr, "list-dir: path too long\n");
+            return 1;
+        }
     } else {
-        printf("{\"found\":false,\"path\":\"\"}\n");
+        snprintf(scan_input, sizeof(scan_input), "%s", raw_path);
     }
+
+    char real_scan[PATH_MAX];
+    if (realpath(scan_input, real_scan) == NULL) {
+        fprintf(stderr, "list-dir: cannot resolve '%s': %s\n", req_arg ? req_arg : scan_input, strerror(errno));
+        return 1;
+    }
+    strip_trailing_slashes(real_scan);
+
+    struct stat root_st;
+    if (stat(real_scan, &root_st) != 0 || !S_ISDIR(root_st.st_mode)) {
+        fprintf(stderr, "list-dir: not a directory: %s\n", req_arg ? req_arg : real_scan);
+        return 1;
+    }
+
+    char display_path[PATH_MAX];
+    if (has_emul0 && path_matches_prefix(real_scan, "/data/media/0", &suffix)) {
+        if (snprintf(display_path, sizeof(display_path), "/storage/emulated/0%s", suffix) >= (int)sizeof(display_path)) {
+            snprintf(display_path, sizeof(display_path), "%s", real_scan);
+        }
+    } else {
+        snprintf(display_path, sizeof(display_path), "%s", real_scan);
+    }
+    strip_trailing_slashes(display_path);
+
+    char parent_path[PATH_MAX];
+    if (strcmp(display_path, "/") == 0) {
+        parent_path[0] = '\0';
+    } else {
+        snprintf(parent_path, sizeof(parent_path), "%s", display_path);
+        char *slash = strrchr(parent_path, '/');
+        if (!slash) {
+            parent_path[0] = '\0';
+        } else if (slash == parent_path) {
+            parent_path[1] = '\0';
+        } else {
+            *slash = '\0';
+        }
+    }
+
+    DIR *d = opendir(real_scan);
+    if (!d) {
+        fprintf(stderr, "list-dir: opendir '%s' failed: %s\n", display_path, strerror(errno));
+        return 1;
+    }
+
+    static const size_t MAX_COLLECT = 2048U;
+    static const size_t MAX_EMIT = 500U;
+    size_t cap = 64U;
+    size_t count = 0;
+    size_t total_matched = 0;
+    size_t skipped = 0;
+    list_dir_ent_t *ents = (list_dir_ent_t *)malloc(cap * sizeof(*ents));
+    if (!ents) {
+        closedir(d);
+        fprintf(stderr, "list-dir: oom\n");
+        return 1;
+    }
+
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        const char *name = de->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        if (!show_all && name[0] == '.') {
+            skipped++;
+            continue;
+        }
+        size_t nlen = strlen(name);
+        if (nlen >= sizeof(ents[0].name)) {
+            skipped++;
+            continue;
+        }
+
+        int is_dir = 0;
+        uint64_t fsize = 0;
+        int64_t fmtime = 0;
+        char child[PATH_MAX];
+        int cn;
+        if (strcmp(real_scan, "/") == 0) {
+            cn = snprintf(child, sizeof(child), "/%s", name);
+        } else {
+            cn = snprintf(child, sizeof(child), "%s/%s", real_scan, name);
+        }
+        if (cn <= 0 || (size_t)cn >= sizeof(child)) {
+            skipped++;
+            continue;
+        }
+
+#ifdef DT_REG
+        if (de->d_type == DT_REG) {
+            if (!show_all && !has_img_ext(name)) {
+                skipped++;
+                continue;
+            }
+            struct stat cst;
+            if (stat(child, &cst) != 0) {
+                skipped++;
+                continue;
+            }
+            is_dir = 0;
+            fsize = (uint64_t)cst.st_size;
+            fmtime = (int64_t)cst.st_mtime;
+        } else if (de->d_type == DT_DIR) {
+            struct stat cst;
+            if (stat(child, &cst) == 0) {
+                fmtime = (int64_t)cst.st_mtime;
+            }
+            is_dir = 1;
+        } else
+#endif
+        {
+            struct stat cst;
+            if (stat(child, &cst) != 0) {
+                skipped++;
+                continue;
+            }
+            if (S_ISDIR(cst.st_mode)) {
+                is_dir = 1;
+                fmtime = (int64_t)cst.st_mtime;
+            } else if (S_ISREG(cst.st_mode)) {
+                if (!show_all && !has_img_ext(name)) {
+                    skipped++;
+                    continue;
+                }
+                is_dir = 0;
+                fsize = (uint64_t)cst.st_size;
+                fmtime = (int64_t)cst.st_mtime;
+            } else {
+                skipped++;
+                continue;
+            }
+        }
+
+        total_matched++;
+        if (count < MAX_COLLECT) {
+            if (count >= cap) {
+                size_t ncap = cap * 2U;
+                if (ncap > MAX_COLLECT) ncap = MAX_COLLECT;
+                list_dir_ent_t *ne = (list_dir_ent_t *)realloc(ents, ncap * sizeof(*ents));
+                if (!ne) {
+                    continue;
+                }
+                ents = ne;
+                cap = ncap;
+            }
+            memcpy(ents[count].name, name, nlen + 1U);
+            ents[count].is_dir = is_dir;
+            ents[count].size = fsize;
+            ents[count].mtime = fmtime;
+            count++;
+        }
+    }
+    closedir(d);
+
+    if (count > 1U) {
+        qsort(ents, count, sizeof(*ents), cmp_list_dir_ent);
+    }
+
+    size_t emit_count = (count > MAX_EMIT) ? MAX_EMIT : count;
+    int truncated = (total_matched > emit_count);
+
+    if (json_out) {
+        printf("{\"path\":");
+        print_json_escaped(display_path);
+        printf(",\"parent\":");
+        print_json_escaped(parent_path);
+        printf(",\"total_matched\":%zu,\"skipped\":%zu,\"truncated\":%s,\"entries\":[",
+               total_matched, skipped, truncated ? "true" : "false");
+        for (size_t i = 0; i < emit_count; i++) {
+            char ep[PATH_MAX];
+            if (strcmp(display_path, "/") == 0) {
+                snprintf(ep, sizeof(ep), "/%s", ents[i].name);
+            } else {
+                snprintf(ep, sizeof(ep), "%s/%s", display_path, ents[i].name);
+            }
+            if (i > 0) putchar(',');
+            printf("{\"name\":");
+            print_json_escaped(ents[i].name);
+            printf(",\"path\":");
+            print_json_escaped(ep);
+            printf(",\"type\":\"%s\",\"size\":%llu,\"mtime\":%lld}",
+                   ents[i].is_dir ? "dir" : "file",
+                   (unsigned long long)ents[i].size,
+                   (long long)ents[i].mtime);
+        }
+        printf("]}\n");
+    } else {
+        printf("Path: %s (matched=%zu, skipped=%zu%s)\n",
+               display_path, total_matched, skipped, truncated ? ", truncated" : "");
+        for (size_t i = 0; i < emit_count; i++) {
+            if (ents[i].is_dir) {
+                printf("  [DIR]  %s\n", ents[i].name);
+            } else {
+                printf("  [FILE] %s (%llu B)\n", ents[i].name, (unsigned long long)ents[i].size);
+            }
+        }
+    }
+
+    free(ents);
     return 0;
 }
 
@@ -7438,7 +7427,7 @@ int main(int argc, char **argv)
                 "config-get [--json]|config-set ...|config-set-url <url>|webui-init [--json]|"
                 "update-hint-get|update-hint-set|update-hint-dismiss|update-hint-clear|"
                 "sync-rtc-anchor [--force]|reboot-pabl [--no-reboot] [--force]|"
-                "resolve-local-file ...|stage-b64 ...|flash-pabl <img_path>>\n",
+                "list-dir [--json] [--all] [path]|stage-b64 ...|flash-pabl <img_path>>\n",
                 argv[0]);
         return 1;
     }
@@ -7466,7 +7455,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "config-get") == 0) return cmd_config_get(argc, argv);
     if (strcmp(argv[1], "config-set") == 0) return cmd_config_set(argc, argv);
     if (strcmp(argv[1], "webui-init") == 0) return cmd_webui_init(argc, argv);
-    if (strcmp(argv[1], "resolve-local-file") == 0) return cmd_resolve_local_file(argc, argv);
+    if (strcmp(argv[1], "list-dir") == 0) return cmd_list_dir(argc, argv);
     if (strcmp(argv[1], "update-hint-get") == 0) return cmd_update_hint_get(argc, argv);
     if (strcmp(argv[1], "update-hint-set") == 0) return cmd_update_hint_set(argc, argv);
     if (strcmp(argv[1], "update-hint-dismiss") == 0) return cmd_update_hint_dismiss(argc, argv);
