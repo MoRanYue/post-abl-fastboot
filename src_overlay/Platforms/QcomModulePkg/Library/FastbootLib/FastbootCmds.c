@@ -6559,7 +6559,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
                   sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
   FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
   AsciiSPrint (MaxFetchSizeStr,
-                  sizeof (MaxFetchSizeStr), "0x%lx", (UINT64)MAX_FETCH_SIZE);
+                  sizeof (MaxFetchSizeStr), "%lu", (UINT64)MAX_FETCH_SIZE);
   FastbootPublishVar ("max-fetch-size", MaxFetchSizeStr);
   FastbootPublishVar ("allow-rpmb-operations", AllowRpmbOpsStr);
   AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),

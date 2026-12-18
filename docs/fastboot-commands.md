@@ -30,7 +30,7 @@ fastboot oem unlock-go
 
 在 `FastbootLib` 中实现了标准 `fetch:<partition>[:<offset>[:<size>]]` 协议命令，并同步修复了长命令（256 字节）、长分区名 `partition-size:` 查询与 USB 断连状态机复位问题：
 
-- 报告上限：`max-fetch-size` 对外报告为 `0x30000000`（768 MiB）。
+- 报告上限：`max-fetch-size` 对外报告为十进制 `805306368`（768 MiB，`0x30000000`）。
 - 流式传输：内部复用 16 MiB `gTxBuffer`，按 4 MiB 分块流式读盘发送。
 - 适用范围：支持 UFS 上的任意物理 GPT 分区，并支持基于 AOSP `liblp` 元数据的 `super` 动态逻辑分区直接拉取（按 `extents[]` 映射读取，兼容多 Extent 碎片化布局与 `ZERO` Extent 补零）；同时按需响应 `getvar partition-size:<logical_partition>`，以便客户端自动按 `max-fetch-size` 分片拉取大分区。
 - 非阻断健康告警：拉取逻辑分区前会自动校验该分区与 `super` 整体健康状态；若分区缺失文件系统魔数、处于 VAB 未合并状态或 `super` 整体存在异常，将在 `DATA` 头之前通过 `INFO WARNING: ...` 告警并同步刷新屏幕警告行，但仍继续完成数据拉取（仅 0-extent 空分区或 Extent 物理越界时拒绝）。
