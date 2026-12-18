@@ -66,25 +66,58 @@
 - [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）与 Xiaomi 15（`dada`）的硬件规格、内存隔离、8 个 Post-ABL DXE 补丁与试机清单。
 - [平台底层适配参考](docs/platform-adaptation.md)：高通平台通用硬件内存布局、帧缓冲日志以及多硅片抽象框架说明。
 
-## 快速开始（刷入）
+## 快速开始
 
-以下以已实机验证的 `sm8750/lenovo-tb522` 为例说明刷入步骤。
+本节指导你从零安装 PABL-FB。
 
-> [!WARNING]
+> [!DANGER]
 > 在同系统版本与安全补丁级别下，从原厂 Android 刷入本固件以及后续恢复完整原厂引导与分区表均已实机验证支持双向保留用户数据，即使系统更新覆盖了 PABL-FB 也不会导致数据丢失；操作前仍建议自行备份重要个人数据。
 >
 > 操作前必须先备份原厂 `boot` 分区，并尽可能完成关键分区全量备份。
 >
-> 如果原厂 Bootloader 限制在常规模式下直接刷写分区，请通过 `fastbootd` 或高通 9008 下载模式写入构建镜像（默认位于 `output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img`）。
+> 推荐能够自由使用 EDL 功能的用户刷入。使用 Fastboot （仅针对解锁 Bootloader 的用户）或者在 Android 世界写入可能产生意外的行为，甚至导致永久黑砖。你已经被警告过了。
+
+### 使用 EDL 首次刷入
+
+使用 EDL 刷入：
+
+1. 刷入当前活动插槽的 `boot`
+2. 修补 GPT4 的主分区表：
+   - 根据工具不同，该分区表可能显示为 LUN4 的 `PrimaryGPT` 或者直接显示 `gpt_main4`，先将它读出。
+   - 使用一个分区表编辑器删除其中的 `vbmeta_a`，如有 `pvmfw` 系列分区，则一并删去 `pvmfw_a`, `pvmfw_b`
+   - 保存修补后的分区表文件并重新通过 EDL 刷入
+3. （可选）如果你的设备的当前系统版本不支持 NO_AVB，则需要更换固件分区：
+   - 下载一个老版本刷机包，建议使用 2026 年 2 月之前发布的线刷包
+   - 提取其中的 `abl` （可能是 `abl.img` 或 `abl.elf`）和 `xbl`（可能是 `xbl.img` 或 `xbl_s.melf`）并通过 EDL 刷入活动插槽。
+
+### 启动到 PABL-FB
+
+用你的 EDL 工具重启到系统。开箱的默认设置是启动到 PABL-FB，以便你快速验证刷入是否成功、NO_AVB 是否正常工作。
+
+如果刷入成功，应当看到设备在 20s 内进入类似下面的界面：
+
+![首次启动 PABL-FB 时的界面](docs/assets/pabl_first_boot.png)
+
+如果你看到设备出现了黄色的报错，说明：
+
+1. 可能遇到了偶发竞态条件，可强制复位（一般是按住电源和音量下）尝试再加载一次。小米设备会在遇到异常时自动重置。
+2. 如果问题依旧，可能是当前固件组合不支持 NO_AVB 启动状态，或者刷入的分区表未被正确修补。
+
+### 刷入尾随内核
+
+为了启动到 Android，必须提供一个可用的 ACK 内核作为尾随内核。
+
+> [!tip] 尾随内核（Trailing Kernel）
+> PABL-FB 使用设备的 `boot` 分区存放它本身，对于一个 96 MiB 大小的 `boot` 分区，在刷入 PABL-FB 后，其内部的结构是这样的：
 >
-> 若已刷入本软件且希望保留尾随的 Android 内核，请在本 Fastboot 内使用 `fastboot flash pabl_fb <pabl_fb.img>`；在本 Fastboot 内 `fastboot flash boot` 会自动保护前段并重定向到尾随内核区，如需恢复原厂完整镜像，请使用 `fastboot flash raw_boot`。
+> ![刷入 PABL-FB 后的 boot 分区结构示意图](docs/assets/boot_partition_layout_zh_cn.png)
+>
+> PABL-FB 能够跳转加载偏移后的内核。
 
-方式一：通过 `fastbootd` 首次刷入
+### 切换启动系统
 
-```powershell
-adb reboot fastboot
-fastboot flash boot output/target/product/sm8750/lenovo-tb522/nosb_debug/images/uefi_tb522_nosb_v4.img
-```
+- 若使用电脑：使用命令 `fastboot set-primary-boot <android|esp|pabl>` 从支持的三个启动目标中选择一个，对于大部分用户，这里选择 `android` 即可
+- 若使用设备：用音量键切换选项到 `Toggle Primary Boot`
 
 方式二：在本 Fastboot（PABL-FB）内更新、刷入内核或恢复原厂
 
@@ -137,5 +170,4 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [Android 层 OTA 兼容与自动迁移方案](docs/android-ota-bridge.md)：基于无损尾随内核格式、可配置分区策略、多设备清单与瞬态注入的系统更新桥接方案。
 - [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：分区导出、按 LUN 刷入分区表、分级解锁门控、RPMB 与扩展 OEM 命令速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
-- [Fastboot UI 渲染模拟器](docs/fastboot-ui-simulator.md)：在宿主机直接编译运行真实 Fastboot 菜单与日志窗绘制代码，支持多厂商配置、自定义演示状态与键盘交互。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程、多设备发布打包与多种刷入方式详解。
