@@ -412,16 +412,42 @@ class SimulatorSession:
             self._tmp_dir.cleanup()
 
     def _stop_worker_locked(self) -> None:
-        if self.worker is not None:
+        worker = self.worker
+        self.worker = None
+        if worker is None:
+            return
+        try:
+            if worker.poll() is None and worker.stdin is not None and not worker.stdin.closed:
+                try:
+                    worker.stdin.write("QUIT\n")
+                    worker.stdin.flush()
+                except OSError:
+                    pass
             try:
-                if self.worker.stdin and not self.worker.stdin.closed:
-                    self.worker.stdin.write("QUIT\n")
-                    self.worker.stdin.flush()
-                self.worker.wait(timeout=2.0)
+                worker.wait(timeout=2.0)
             except Exception:
-                self.worker.kill()
-            finally:
-                self.worker = None
+                try:
+                    worker.kill()
+                except OSError:
+                    pass
+                try:
+                    worker.wait(timeout=2.0)
+                except OSError:
+                    pass
+        finally:
+            for stream in (worker.stdin, worker.stdout, worker.stderr):
+                if stream is None:
+                    continue
+                try:
+                    stream.close()
+                except OSError:
+                    buf = getattr(stream, "buffer", None)
+                    raw = getattr(buf, "raw", None) if buf is not None else None
+                    if raw is not None:
+                        try:
+                            raw.close()
+                        except OSError:
+                            pass
 
     def _read_json_line_locked(self) -> Dict[str, Any]:
         assert self.worker is not None and self.worker.stdout is not None
@@ -451,6 +477,10 @@ class SimulatorSession:
         self.config["width"] = w
         self.config["height"] = h
 
+        popen_kwargs: Dict[str, Any] = {}
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+
         worker_path = ensure_worker_built()
         self.worker = subprocess.Popen(
             [str(worker_path), "--width", str(w), "--height", str(h), "--fb", str(self.fb_path)],
@@ -460,6 +490,7 @@ class SimulatorSession:
             text=True,
             encoding="utf-8",
             bufsize=1,
+            **popen_kwargs,
         )
         self.worker_width = w
         self.worker_height = h
