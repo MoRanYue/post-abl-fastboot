@@ -1436,6 +1436,159 @@ def verify_gpt4_templates() -> dict:
                 lp_exp = g_exp.find_entry("last_parti")
                 assert lp_exp is not None and lp_exp.first_lba <= lp_exp.last_lba == 1048570
 
+            # 1. Symbolic factory patch4.xml validation + optional --disk-sectors
+            lp_abs_off = 2 * factory.sector_size + lp.index * factory.part_entry_size + 40
+            lp_rel_sec = lp_abs_off // factory.sector_size
+            lp_rel_off = lp_abs_off % factory.sector_size
+            arr_bytes = factory.num_part_entries * factory.part_entry_size
+            sym_patch_xml = tmp_dir / "patch4_sym.xml"
+            sym_patch_xml.write_text(
+                f"""<?xml version="1.0" ?>
+<patches>
+  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="{lp_rel_off}" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="{lp_rel_sec}" value="NUM_DISK_SECTORS-6." what="Update last partition {lp.index + 1} 'last_parti' with actual size in Primary Header."/>
+  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="48" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="NUM_DISK_SECTORS-6." what="Update Primary Header with LastUseableLBA."/>
+  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="32" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="NUM_DISK_SECTORS-1." what="Update Primary Header with BackupGPT Header Location."/>
+  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="72" filename="gpt_backup4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="4" value="NUM_DISK_SECTORS-5." what="Update Backup Header with Partition Array Location."/>
+  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="88" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="4" start_sector="1" value="CRC32(2,{arr_bytes})" what="Update Primary Header with CRC of Partition Array."/>
+</patches>
+""",
+                encoding="utf-8",
+            )
+            out_dir_sym = tmp_dir / "both_sym_xml"
+            sym_buf = io.StringIO()
+            with contextlib.redirect_stdout(sym_buf):
+                rc = gpt_tool.main(
+                    [
+                        "patch",
+                        str(factory_path),
+                        "--both",
+                        "--with-backup",
+                        "--patch-xml",
+                        str(sym_patch_xml),
+                        "--out-dir",
+                        str(out_dir_sym),
+                    ]
+                )
+            assert rc == 0 and "NUM_DISK_SECTORS" in sym_buf.getvalue()
+            for fname, exp_slot in (
+                ("Both_GPT_main4_A.bin", "a"),
+                ("Both_GPT_backup4_A.bin", "a"),
+                ("Both_GPT_main4_B.bin", "b"),
+                ("Both_GPT_backup4_B.bin", "b"),
+            ):
+                v_sym = gpt_tool.verify_gpt(
+                    gpt_tool.parse_gpt_bytes((out_dir_sym / fname).read_bytes()),
+                    expect_layout="unified-3hole",
+                    expect_slot=exp_slot,
+                )
+                assert v_sym["ok"], f"{fname} sym patch-xml failed: {v_sym['errors']}"
+
+            out_dir_sym_exp = tmp_dir / "both_sym_exp"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gpt_tool.main(
+                    [
+                        "patch",
+                        str(factory_path),
+                        "--both",
+                        "--patch-xml",
+                        str(sym_patch_xml),
+                        "--disk-sectors",
+                        "1048576",
+                        "--out-dir",
+                        str(out_dir_sym_exp),
+                    ]
+                )
+            assert rc == 0
+            for fname, exp_slot in (("Both_GPT_main4_A.bin", "a"), ("Both_GPT_main4_B.bin", "b")):
+                g_se = gpt_tool.parse_gpt_bytes((out_dir_sym_exp / fname).read_bytes())
+                v_se = gpt_tool.verify_gpt(g_se, expect_layout="unified-3hole", expect_slot=exp_slot)
+                assert v_se["ok"] and not v_se["warnings"]
+                lp_se = g_se.find_entry("last_parti")
+                assert lp_se is not None and lp_se.last_lba == 1048570
+
+            # 2. Concrete/resolved patch4.xml auto-detects disk_sectors=1048576
+            concrete_patch_xml = tmp_dir / "patch4_concrete.xml"
+            concrete_patch_xml.write_text(
+                f"""<?xml version="1.0" ?>
+<patches>
+  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="32" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="1048575." what="Update Primary Header with BackupGPT Header Location."/>
+  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="48" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="1" value="1048570." what="Update Primary Header with LastUseableLBA."/>
+</patches>
+""",
+                encoding="utf-8",
+            )
+            out_dir_conc = tmp_dir / "both_conc_xml"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gpt_tool.main(
+                    [
+                        "patch",
+                        str(factory_path),
+                        "--both",
+                        "--patch-xml",
+                        str(concrete_patch_xml),
+                        "--out-dir",
+                        str(out_dir_conc),
+                    ]
+                )
+            assert rc == 0
+            for fname, exp_slot in (("Both_GPT_main4_A.bin", "a"), ("Both_GPT_main4_B.bin", "b")):
+                g_c = gpt_tool.parse_gpt_bytes((out_dir_conc / fname).read_bytes())
+                v_c = gpt_tool.verify_gpt(g_c, expect_layout="unified-3hole", expect_slot=exp_slot)
+                assert v_c["ok"] and not v_c["warnings"]
+                lp_c = g_c.find_entry("last_parti")
+                assert lp_c is not None and lp_c.last_lba == 1048570
+
+            # 3. Readback rawprogram4.xml auto-detects disk_sectors=1048576
+            lp_sectors = 1048570 - lp.first_lba + 1
+            readback_raw_xml = tmp_dir / "rawprogram4_readback.xml"
+            readback_raw_xml.write_text(
+                f"""<?xml version="1.0" ?>
+<data>
+  <program SECTOR_SIZE_IN_BYTES="{factory.sector_size}" filename="last_parti.img" label="last_parti" num_partition_sectors="{lp_sectors}" physical_partition_number="4" start_sector="{lp.first_lba}" />
+</data>
+""",
+                encoding="utf-8",
+            )
+            out_dir_raw = tmp_dir / "both_raw_xml"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = gpt_tool.main(
+                    [
+                        "patch",
+                        str(factory_path),
+                        "--both",
+                        "--patch-xml",
+                        str(readback_raw_xml),
+                        "--out-dir",
+                        str(out_dir_raw),
+                    ]
+                )
+            assert rc == 0
+            for fname, exp_slot in (("Both_GPT_main4_A.bin", "a"), ("Both_GPT_main4_B.bin", "b")):
+                g_r = gpt_tool.parse_gpt_bytes((out_dir_raw / fname).read_bytes())
+                v_r = gpt_tool.verify_gpt(g_r, expect_layout="unified-3hole", expect_slot=exp_slot)
+                assert v_r["ok"] and not v_r["warnings"]
+                lp_r = g_r.find_entry("last_parti")
+                assert lp_r is not None and lp_r.last_lba == 1048570
+
+            # 4. Mismatched patch4.xml byte_offset must fail validation
+            bad_patch_xml = tmp_dir / "patch4_bad.xml"
+            bad_patch_xml.write_text(
+                f"""<?xml version="1.0" ?>
+<patches>
+  <patch SECTOR_SIZE_IN_BYTES="{factory.sector_size}" byte_offset="{lp_rel_off + 128}" filename="gpt_main4.bin" physical_partition_number="4" size_in_bytes="8" start_sector="{lp_rel_sec}" value="NUM_DISK_SECTORS-6." what="Update last partition 'last_parti' with actual size in Primary Header."/>
+</patches>
+""",
+                encoding="utf-8",
+            )
+            bad_info = gpt_tool.parse_patch_xml(
+                bad_patch_xml, arr_sectors=gpt_tool._compute_arr_sectors(factory)
+            )
+            try:
+                gpt_tool.validate_patch_xml_against_gpt(bad_info, factory)
+                raise AssertionError("Expected ValueError for mismatched last_parti byte_offset")
+            except ValueError:
+                pass
+
         results["gpt_tool_both_self_test"] = "passed"
     return results
 

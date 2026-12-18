@@ -136,7 +136,7 @@ fastboot flash raw_boot <stock_boot.img>
 
 ## 4. LUN4 GPT4 解析、修复与统一三洞生成（`gpt_tool.py`）
 
-仓库与 Release 均随附零外部依赖的 `gpt_tool.py`（位于 `scripts/gpt_tool.py`），用于校验、比对、修复损坏的 Header/Array CRC32，并基于用户从本机导出的原厂 `gpt_main4.bin` 现场生成适配自身硬件 LBA 布局的统一三洞 GPT4（移除 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`，保留 `vbmeta_b`）；同时也支持直接解析未展开 `last_parti` 的产线原厂 `gpt_main4.bin` 模板（若不配合 `patch4.xml` 直接整盘刷入，可附加 `--disk-sectors` 展开 `last_parti`）：
+仓库与 Release 均随附零外部依赖的 `gpt_tool.py`（位于 `scripts/gpt_tool.py`），用于校验、比对、修复损坏的 Header/Array CRC32，并基于用户从本机导出的原厂 `gpt_main4.bin` 现场生成适配自身硬件 LBA 布局的统一三洞 GPT4（移除 `vbmeta_a`、`pvmfw_a`、`pvmfw_b`，保留 `vbmeta_b`）；同时也支持直接解析未展开 `last_parti` 的产线原厂 `gpt_main4.bin` 模板，并可通过 `--patch-xml` 传入高通 `patch4.xml` 或回读 `rawprogram4.xml`（若 XML 含具体数值则自动检测并填充 LUN4 总扇区数；若为带 `NUM_DISK_SECTORS` 符号占位符的产线 `patch4.xml`，则校验偏移与 CRC 规则兼容性，未配合 `patch4.xml` 直接整盘刷入时可另附 `--disk-sectors`）：
 
 ```powershell
 # 查看分区表概览、CRC 状态、当前活动槽位与关键分区 LBA
@@ -148,7 +148,10 @@ python scripts/gpt_tool.py verify stock_gpt_main4.bin
 # 基于原厂 gpt_main4.bin 生成活动槽位分别为 A 与 B 的统一三洞 GPT4（--both 等价于 --slot both；含配套 gpt_backup4）
 python scripts/gpt_tool.py patch stock_gpt_main4.bin --both --with-backup --out-dir patched_gpt
 
-# 若输入为未展开 last_parti 的产线模板且不经 patch4.xml 直接刷写，可同时指定 LUN4 总扇区数展开 last_parti
+# 传入 patch4.xml（校验偏移兼容性；若 XML 含已展开数值或传入回读 rawprogram4.xml 则自动检测 LUN4 扇区数）
+python scripts/gpt_tool.py patch gpt_main4_original.bin --both --with-backup --patch-xml patch4.xml --out-dir patched_gpt
+
+# 若输入为未展开 last_parti 的产线模板且不经 patch4.xml 直接刷写，可手动指定 LUN4 总扇区数展开 last_parti
 python scripts/gpt_tool.py patch gpt_main4_original.bin --both --disk-sectors <LUN4_SECTORS> --out-dir patched_gpt
 
 # 仅修复手改分区表后的 CRC32（若为未展开 last_parti 的产线模板可附加 --disk-sectors）

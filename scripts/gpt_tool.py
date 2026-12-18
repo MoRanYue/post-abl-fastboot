@@ -12,9 +12,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import struct
 import sys
 import uuid
+import xml.etree.ElementTree as ET
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -413,6 +415,276 @@ def is_unexpanded_last_parti(entry: GptEntry, gpt: GptImage) -> bool:
         and entry.first_lba == gpt.last_usable_lba + 1
         and entry.last_lba == gpt.last_usable_lba
     )
+
+
+def _compute_arr_sectors(gpt: GptImage) -> int:
+    if gpt.backup_lba > gpt.last_usable_lba + 1:
+        return gpt.backup_lba - gpt.last_usable_lba - 1
+    arr_bytes = gpt.num_part_entries * gpt.part_entry_size
+    return (arr_bytes + gpt.sector_size - 1) // gpt.sector_size
+
+
+@dataclass
+class PatchXmlInfo:
+    path: Path
+    xml_kind: str  # "patch" or "rawprogram"
+    sector_size: int | None
+    physical_partition_number: int | None
+    disk_sectors: int | None
+    disk_sectors_source: str
+    has_symbolic_num_disk_sectors: bool
+    backup_header_delta: int | None
+    backup_array_delta: int | None
+    last_usable_delta: int | None
+    last_parti_delta: int | None
+    last_parti_primary_byte_offset: int | None
+    part_array_crc_len: int | None
+
+
+_QCOM_NUM_DISK_RE = re.compile(r"^NUM_DISK_SECTORS(?:\s*-\s*(\d+)\.?)?$", re.IGNORECASE)
+_QCOM_CRC32_RE = re.compile(r"^CRC32\([^,]+,\s*(\d+)\.?\)$", re.IGNORECASE)
+
+
+def _parse_qcom_int(value: str) -> int | None:
+    s = value.strip()
+    if not s:
+        return None
+    if s.endswith(".") and not s.lower().startswith("0x"):
+        s = s[:-1]
+    try:
+        if s.lower().startswith("0x"):
+            return int(s, 16)
+        if re.fullmatch(r"\d+", s):
+            return int(s, 10)
+    except ValueError:
+        return None
+    return None
+
+
+def _parse_num_disk_sectors_delta(value: str) -> int | None:
+    m = _QCOM_NUM_DISK_RE.match(value.strip())
+    if not m:
+        return None
+    return int(m.group(1), 10) if m.group(1) is not None else 0
+
+
+def _parse_crc32_len(value: str) -> int | None:
+    m = _QCOM_CRC32_RE.match(value.strip())
+    if not m:
+        return None
+    return int(m.group(1), 10)
+
+
+def parse_patch_xml(xml_path: Path, arr_sectors: int) -> PatchXmlInfo:
+    if not xml_path.is_file():
+        raise ValueError(f"XML file not found: {xml_path}")
+    try:
+        tree = ET.parse(xml_path)
+    except ET.ParseError as exc:
+        raise ValueError(f"Malformed XML in {xml_path}: {exc}") from exc
+
+    root = tree.getroot()
+    tag = root.tag.split("}")[-1].lower()
+    patch_elems = root.findall(".//patch")
+    prog_elems = root.findall(".//program")
+
+    sector_size: int | None = None
+    phys_part: int | None = None
+    has_symbolic = False
+    candidates: list[tuple[int, str]] = []
+
+    def _record_sector_size(raw_ss: str) -> int | None:
+        nonlocal sector_size
+        if not raw_ss:
+            return None
+        val = _parse_qcom_int(raw_ss)
+        if val is None or val <= 0:
+            raise ValueError(f"Invalid SECTOR_SIZE_IN_BYTES={raw_ss!r} in {xml_path}")
+        if sector_size is not None and sector_size != val:
+            raise ValueError(f"Conflicting SECTOR_SIZE_IN_BYTES ({sector_size} vs {val}) in {xml_path}")
+        sector_size = val
+        return val
+
+    def _record_phys_part(raw_pp: str) -> int | None:
+        nonlocal phys_part
+        if not raw_pp:
+            return None
+        val = _parse_qcom_int(raw_pp)
+        if val is not None and phys_part is None:
+            phys_part = val
+        return val
+
+    backup_header_delta: int | None = None
+    backup_array_delta: int | None = None
+    last_usable_delta: int | None = None
+    last_parti_delta: int | None = None
+    last_parti_primary_byte_offset: int | None = None
+    part_array_crc_len: int | None = None
+
+    if tag == "patches" or (patch_elems and tag != "data"):
+        xml_kind = "patch"
+        if not patch_elems:
+            raise ValueError(f"No <patch> entries found in {xml_path}")
+        for elem in patch_elems:
+            attr = elem.attrib
+            ss = _record_sector_size(attr.get("SECTOR_SIZE_IN_BYTES", ""))
+            _record_phys_part(attr.get("physical_partition_number", ""))
+
+            filename = attr.get("filename", "")
+            fn_lower = filename.lower()
+            start_raw = attr.get("start_sector", "")
+            val_raw = attr.get("value", "")
+            what_lower = attr.get("what", "").lower()
+            byte_off = _parse_qcom_int(attr.get("byte_offset", ""))
+            size_bytes = _parse_qcom_int(attr.get("size_in_bytes", ""))
+            start_int = _parse_qcom_int(start_raw)
+
+            if "NUM_DISK_SECTORS" in start_raw.upper() or "NUM_DISK_SECTORS" in val_raw.upper():
+                has_symbolic = True
+
+            is_backup_target = "backup" in fn_lower or "backup header" in what_lower
+            is_primary_hdr = start_int == 1 and not is_backup_target
+
+            if is_primary_hdr and byte_off == 32:
+                d = _parse_num_disk_sectors_delta(val_raw)
+                if d is not None:
+                    backup_header_delta = d
+                else:
+                    v = _parse_qcom_int(val_raw)
+                    if v is not None:
+                        candidates.append((v + 1, "patch.xml BackupGPT Header Location"))
+            elif is_primary_hdr and byte_off == 48:
+                d = _parse_num_disk_sectors_delta(val_raw)
+                if d is not None:
+                    last_usable_delta = d
+                else:
+                    v = _parse_qcom_int(val_raw)
+                    if v is not None:
+                        candidates.append((v + arr_sectors + 2, "patch.xml LastUseableLBA"))
+            elif is_primary_hdr and byte_off == 88:
+                crc_len = _parse_crc32_len(val_raw)
+                if crc_len is not None:
+                    part_array_crc_len = crc_len
+            elif is_backup_target and byte_off == 24:
+                d = _parse_num_disk_sectors_delta(val_raw)
+                if d is not None:
+                    backup_header_delta = d
+                else:
+                    v = _parse_qcom_int(val_raw)
+                    if v is not None:
+                        candidates.append((v + 1, "patch.xml Backup CurrentLBA"))
+            elif is_backup_target and byte_off == 72:
+                d = _parse_num_disk_sectors_delta(val_raw)
+                if d is not None:
+                    backup_array_delta = d
+                else:
+                    v = _parse_qcom_int(val_raw)
+                    if v is not None:
+                        candidates.append((v + arr_sectors + 1, "patch.xml Backup Partition Array Location"))
+            elif (
+                ("last_parti" in what_lower and "backup" not in what_lower and "backup" not in fn_lower)
+                or (filename != "DISK" and not is_backup_target and start_int is not None and start_int >= 2 and size_bytes == 8)
+            ):
+                if ss is not None and start_int is not None and byte_off is not None:
+                    offset = start_int * ss + byte_off
+                    if last_parti_primary_byte_offset is None:
+                        last_parti_primary_byte_offset = offset
+                    elif last_parti_primary_byte_offset != offset:
+                        raise ValueError(
+                            f"Conflicting primary last_parti byte offset ({last_parti_primary_byte_offset} vs {offset}) in {xml_path}"
+                        )
+                d = _parse_num_disk_sectors_delta(val_raw)
+                if d is not None:
+                    last_parti_delta = d
+                else:
+                    v = _parse_qcom_int(val_raw)
+                    if v is not None:
+                        candidates.append((v + arr_sectors + 2, "patch.xml last_parti"))
+    elif tag == "data" or prog_elems:
+        xml_kind = "rawprogram"
+        if not prog_elems:
+            raise ValueError(f"No <program> entries found in {xml_path}")
+        lun4_elems = [e for e in prog_elems if _parse_qcom_int(e.attrib.get("physical_partition_number", "")) == 4]
+        target_elems = lun4_elems if lun4_elems else prog_elems
+        for elem in target_elems:
+            attr = elem.attrib
+            _record_sector_size(attr.get("SECTOR_SIZE_IN_BYTES", ""))
+            _record_phys_part(attr.get("physical_partition_number", ""))
+            label = attr.get("label", "")
+            start_raw = attr.get("start_sector", "")
+            num_raw = attr.get("num_partition_sectors", "")
+            if "NUM_DISK_SECTORS" in start_raw.upper() or "NUM_DISK_SECTORS" in num_raw.upper():
+                has_symbolic = True
+            start_int = _parse_qcom_int(start_raw)
+            num_int = _parse_qcom_int(num_raw)
+            if label == "BackupGPT" and start_int is not None and num_int is not None and num_int > 0:
+                candidates.append((start_int + num_int, "rawprogram.xml BackupGPT"))
+            elif label == "last_parti" and start_int is not None and num_int is not None and num_int > 0:
+                candidates.append((start_int + num_int - 1 + arr_sectors + 2, "rawprogram.xml last_parti"))
+    else:
+        raise ValueError(f"Unsupported XML root tag <{root.tag}> in {xml_path} (expected <patches> or <data>).")
+
+    disk_sectors: int | None = None
+    disk_sectors_source = ""
+    if candidates:
+        unique_vals = {val for val, _ in candidates}
+        if len(unique_vals) > 1:
+            detail = ", ".join(f"{src}={val}" for val, src in candidates)
+            raise ValueError(f"Conflicting disk_sectors values detected in {xml_path}: {detail}")
+        disk_sectors, disk_sectors_source = candidates[0]
+
+    return PatchXmlInfo(
+        path=xml_path,
+        xml_kind=xml_kind,
+        sector_size=sector_size,
+        physical_partition_number=phys_part,
+        disk_sectors=disk_sectors,
+        disk_sectors_source=disk_sectors_source,
+        has_symbolic_num_disk_sectors=has_symbolic,
+        backup_header_delta=backup_header_delta,
+        backup_array_delta=backup_array_delta,
+        last_usable_delta=last_usable_delta,
+        last_parti_delta=last_parti_delta,
+        last_parti_primary_byte_offset=last_parti_primary_byte_offset,
+        part_array_crc_len=part_array_crc_len,
+    )
+
+
+def validate_patch_xml_against_gpt(info: PatchXmlInfo, gpt: GptImage) -> None:
+    if info.sector_size is not None and info.sector_size != gpt.sector_size:
+        raise ValueError(
+            f"XML SECTOR_SIZE_IN_BYTES={info.sector_size} does not match GPT sector_size={gpt.sector_size}."
+        )
+    arr_bytes = gpt.num_part_entries * gpt.part_entry_size
+    if info.part_array_crc_len is not None and info.part_array_crc_len != arr_bytes:
+        raise ValueError(
+            f"XML partition array CRC length={info.part_array_crc_len} does not match GPT array bytes={arr_bytes}."
+        )
+    arr_sectors = _compute_arr_sectors(gpt)
+    if info.backup_header_delta is not None and info.backup_header_delta != 1:
+        raise ValueError(
+            f"XML backup header delta NUM_DISK_SECTORS-{info.backup_header_delta} does not match expected 1."
+        )
+    if info.backup_array_delta is not None and info.backup_array_delta != arr_sectors + 1:
+        raise ValueError(
+            f"XML backup array delta NUM_DISK_SECTORS-{info.backup_array_delta} does not match GPT arr_sectors+1={arr_sectors + 1}."
+        )
+    if info.last_usable_delta is not None and info.last_usable_delta != arr_sectors + 2:
+        raise ValueError(
+            f"XML LastUseableLBA delta NUM_DISK_SECTORS-{info.last_usable_delta} does not match GPT arr_sectors+2={arr_sectors + 2}."
+        )
+    if info.last_parti_primary_byte_offset is not None:
+        lp = gpt.find_entry("last_parti")
+        if lp is None:
+            raise ValueError(
+                f"XML targets primary last_parti at byte offset {info.last_parti_primary_byte_offset}, but GPT has no 'last_parti' entry."
+            )
+        expected_offset = 2 * gpt.sector_size + lp.index * gpt.part_entry_size + 40
+        if expected_offset != info.last_parti_primary_byte_offset:
+            raise ValueError(
+                f"XML primary last_parti byte offset {info.last_parti_primary_byte_offset} does not match "
+                f"GPT 'last_parti' index {lp.index} ending-LBA offset {expected_offset}."
+            )
 
 
 def verify_gpt(
@@ -829,20 +1101,60 @@ def cmd_patch(args: argparse.Namespace) -> int:
     if args.mode == "unified-3hole" and base_gpt.kind != "main":
         raise SystemExit("ERROR: --mode unified-3hole requires a gpt_main image input (pass --with-backup to emit gpt_backup).")
 
+    arr_sectors = _compute_arr_sectors(base_gpt)
+    patch_xml_info: PatchXmlInfo | None = None
+    if args.patch_xml:
+        try:
+            patch_xml_info = parse_patch_xml(Path(args.patch_xml), arr_sectors=arr_sectors)
+            validate_patch_xml_against_gpt(patch_xml_info, base_gpt)
+        except ValueError as exc:
+            raise SystemExit(f"ERROR: {exc}") from exc
+
     if args.disk_sectors is not None:
-        if args.disk_sectors <= base_gpt.first_usable_lba + 16:
-            raise SystemExit(f"ERROR: --disk-sectors {args.disk_sectors} is too small.")
+        if patch_xml_info is not None and patch_xml_info.disk_sectors is not None and patch_xml_info.disk_sectors != args.disk_sectors:
+            raise SystemExit(
+                f"ERROR: --disk-sectors {args.disk_sectors} conflicts with {args.patch_xml} "
+                f"({patch_xml_info.disk_sectors} from {patch_xml_info.disk_sectors_source})."
+            )
+        effective_disk_sectors: int | None = args.disk_sectors
+    elif patch_xml_info is not None and patch_xml_info.disk_sectors is not None:
+        effective_disk_sectors = patch_xml_info.disk_sectors
+        print(
+            f"INFO: Detected disk_sectors={effective_disk_sectors} from {args.patch_xml} "
+            f"({patch_xml_info.disk_sectors_source})."
+        )
+    else:
+        effective_disk_sectors = None
+        if patch_xml_info is not None:
+            print(
+                f"INFO: {args.patch_xml} ({patch_xml_info.xml_kind}) uses symbolic NUM_DISK_SECTORS placeholders; "
+                "validated offsets/CRC rules against GPT."
+            )
+            print(
+                "INFO: Firehose resolves LUN sector count on-device when flashing with patch*.xml; "
+                "pass --disk-sectors <N> (or a readback rawprogram*.xml) to bake LUN size offline."
+            )
+
+    if effective_disk_sectors is not None:
+        if effective_disk_sectors <= base_gpt.first_usable_lba + 16:
+            raise SystemExit(f"ERROR: disk_sectors {effective_disk_sectors} is too small.")
         old_last_usable = base_gpt.last_usable_lba
-        if base_gpt.backup_lba > base_gpt.last_usable_lba + 1:
-            arr_sectors = base_gpt.backup_lba - base_gpt.last_usable_lba - 1
-        else:
-            arr_bytes = base_gpt.num_part_entries * base_gpt.part_entry_size
-            arr_sectors = (arr_bytes + base_gpt.sector_size - 1) // base_gpt.sector_size
-        base_gpt.backup_lba = args.disk_sectors - 1
-        base_gpt.last_usable_lba = base_gpt.backup_lba - arr_sectors - 1
+        backup_header_delta = (patch_xml_info.backup_header_delta if patch_xml_info and patch_xml_info.backup_header_delta else 1)
+        last_usable_delta = (
+            patch_xml_info.last_usable_delta
+            if patch_xml_info and patch_xml_info.last_usable_delta
+            else (arr_sectors + 2)
+        )
+        last_parti_delta = (
+            patch_xml_info.last_parti_delta
+            if patch_xml_info and patch_xml_info.last_parti_delta
+            else last_usable_delta
+        )
+        base_gpt.backup_lba = effective_disk_sectors - backup_header_delta
+        base_gpt.last_usable_lba = effective_disk_sectors - last_usable_delta
         lp = base_gpt.find_entry("last_parti")
         if lp is not None and (lp.first_lba > lp.last_lba or lp.last_lba == old_last_usable):
-            lp.last_lba = base_gpt.last_usable_lba
+            lp.last_lba = effective_disk_sectors - last_parti_delta
 
     if args.both and args.slot is not None and args.slot != "both":
         raise SystemExit(f"ERROR: --both cannot be combined with --slot {args.slot}.")
@@ -1013,6 +1325,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Optional total LUN sector count to update backup_lba and last_usable_lba",
+    )
+    p_pat.add_argument(
+        "--patch-xml",
+        default="",
+        help="Optional Qualcomm patch*.xml (or readback rawprogram*.xml) to validate GPT offsets and auto-detect LUN sector count when numeric values are present",
     )
     p_pat.add_argument("--force", action="store_true", help="Allow overwriting existing files")
     p_pat.set_defaults(func=cmd_patch)
