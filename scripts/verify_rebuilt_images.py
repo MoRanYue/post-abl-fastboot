@@ -687,6 +687,7 @@ def verify_universal_core(
         b"ShutdownUefiBootServices: HW WDOG guard disarmed",
         b"LinuxLoader: HW WDOG guard disarmed for Fastboot UI",
         b"BootFromEsp: HW WDOG guard disarmed",
+        b"NOTE: fetching logical partition is experimental\x00",
         b"WARNING: logical %a unhealthy (%a, fs=%a, m0=0x%x, m400=0x%x)\x00",
         b"WARNING: logical %a unhealthy (%a, fs=%a)\x00",
         b"WARNING: super state unhealthy (%a)\x00",

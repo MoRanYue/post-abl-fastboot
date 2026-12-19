@@ -8617,12 +8617,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     127U
-+#define PABL_FB_VERSION_CODE_STR "127"
++#define PABL_FB_VERSION_CODE     142U
++#define PABL_FB_VERSION_CODE_STR "142"
 +#define PABL_FB_VERSION_NAME     "v2.0.0"
-+#define PABL_FB_GIT_SHA1         "f0ac96a"
-+#define PABL_FB_BUILD_DATE       "2026-12-18"
-+#define PABL_FB_VERSION_STR      "v2.0.0 (#127, f0ac96a, 2026-12-18)"
++#define PABL_FB_GIT_SHA1         "b551e4a"
++#define PABL_FB_BUILD_DATE       "2026-12-19"
++#define PABL_FB_VERSION_STR      "v2.0.0 (#142, b551e4a, 2026-12-19)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -19211,7 +19211,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +4001,1144 @@
+@@ -2999,20 +4001,1149 @@
      goto out;
    }
  
@@ -19479,6 +19479,11 @@
 +  if (IsSuperLogical) {
 +    BOOLEAN Warned = FALSE;
 +    CHAR8   WarnLine[FASTBOOT_RSP_BUF_SIZE];
++
++    if (Offset == 0ULL) {
++      SendFastbootInfoLine (
++          "NOTE: fetching logical partition is experimental");
++    }
 +
 +    if (LogicalPart->Health != SuperPartHealthy) {
 +      if (LogicalPart->Health == SuperPartBadMagic) {
@@ -20357,7 +20362,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +5150,290 @@
+@@ -3024,6 +5155,290 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -20648,7 +20653,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3071,6 +5481,9 @@
+@@ -3071,6 +5486,9 @@
    }
  
    /* If State is TRUE that means set the unlock to true */
@@ -20658,7 +20663,7 @@
    if (State && !IsAllowUnlock) {
      FastbootFail ("Flashing Unlock is not allowed\n");
      return;
-@@ -3454,10 +5867,16 @@
+@@ -3454,10 +5872,16 @@
  {
    CHAR8 UnlockAbilityInfo[MAX_RSP_SIZE];
  
@@ -20675,7 +20680,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +5947,10 @@
+@@ -3528,6 +5952,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -20686,7 +20691,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +6165,7 @@
+@@ -3742,7 +6170,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -20695,7 +20700,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +6218,7 @@
+@@ -3795,7 +6223,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -20704,7 +20709,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +6249,25 @@
+@@ -3826,15 +6254,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -20735,7 +20740,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +6282,12 @@
+@@ -3849,10 +6287,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -20751,7 +20756,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3921,6 +6356,102 @@
+@@ -3921,6 +6361,102 @@
    return Status;
  }
  
@@ -20854,7 +20859,7 @@
  /* Registers all Stock commands, Publishes all stock variables
   * and partitiion sizes. base and size are the respective parameters
   * to the Fastboot Buffer used to store the downloaded image for flashing
-@@ -3986,6 +6517,24 @@
+@@ -3986,6 +6522,24 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -20879,7 +20884,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +6543,7 @@
+@@ -3994,6 +6548,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -20887,7 +20892,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +6558,64 @@
+@@ -4008,14 +6563,64 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -20956,7 +20961,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6650,8 @@
+@@ -4050,6 +6655,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -20965,7 +20970,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4080,6 +6682,8 @@
+@@ -4080,6 +6687,8 @@
    for (i = 1; i < FastbootCmdCnt; i++)
      FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
  
@@ -20974,7 +20979,7 @@
    if (IsDynamicPartitionSupport ()) {
      FastbootRegister ("reboot-recovery", CmdRebootRecovery);
      FastbootRegister ("reboot-fastboot", CmdRebootFastboot);
-@@ -4126,3 +6730,9 @@
+@@ -4126,3 +6735,9 @@
  {
    return mState;
  }

@@ -4265,6 +4265,11 @@ CmdFetch (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     BOOLEAN Warned = FALSE;
     CHAR8   WarnLine[FASTBOOT_RSP_BUF_SIZE];
 
+    if (Offset == 0ULL) {
+      SendFastbootInfoLine (
+          "NOTE: fetching logical partition is experimental");
+    }
+
     if (LogicalPart->Health != SuperPartHealthy) {
       if (LogicalPart->Health == SuperPartBadMagic) {
         AsciiSPrint (WarnLine, sizeof (WarnLine),
