@@ -1,49 +1,35 @@
 {
   "schemaVersion": 2,
   "version": "v2.0.0",
-  "versionCode": 128,
-  "zipUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/pabl_ota_bridge.zip",
+  "versionCode": 141,
+  "zipUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/download/v2.0.0/pabl_ota_bridge.zip",
   "changelog": "https://raw.githubusercontent.com/WASDDestroy/tb522fu-edk2-bootloader/main/README.md",
   "pabl_fb": {
     "version": "v2.0.0",
-    "versionCode": 128,
-    "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_tb522_nosb_v4.img",
-    "sha256": "",
-    "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases"
+    "versionCode": 141,
+    "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/download/v2.0.0/PABL-FB_TB522_20261219.img",
+    "sha256": "9d4eb0d619a8ba4c8822c1f0219e12973dfec00321d3bc72b2f253efec4e7814",
+    "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/tag/v2.0.0"
   },
   "devices": {
     "sm8750/lenovo-tb522": {
       "version": "v2.0.0",
-      "versionCode": 128,
-      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_tb522_nosb_v4.img",
-      "sha256": "",
-      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
+      "versionCode": 141,
+      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/download/v2.0.0/PABL-FB_TB522_20261219.img",
+      "sha256": "9d4eb0d619a8ba4c8822c1f0219e12973dfec00321d3bc72b2f253efec4e7814",
+      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/tag/v2.0.0",
       "aliases": [
         "mojito",
         "TB522FU",
         "lenovo-tb522"
       ]
     },
-    "sm8750/xiaomi-haotian": {
-      "version": "v2.0.0",
-      "versionCode": 128,
-      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_haotian_nosb_v4.img",
-      "sha256": "",
-      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
-      "aliases": [
-        "haotian",
-        "24101PNB7C",
-        "2410DPN6CC",
-        "Xiaomi 15 Pro",
-        "xiaomi-haotian"
-      ]
-    },
     "sm8750/xiaomi-dada": {
       "version": "v2.0.0",
-      "versionCode": 128,
-      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_dada_nosb_v4.img",
-      "sha256": "",
-      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
+      "versionCode": 141,
+      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/download/v2.0.0/PABL-FB_DADA_20261219.img",
+      "sha256": "fcfcce92d268be0ea515b70f4abcc0fd8561e938489a0f2756d7382f181d33b5",
+      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/tag/v2.0.0",
       "aliases": [
         "dada",
         "24129PN74C",
@@ -51,6 +37,20 @@
         "24129PN74I",
         "Xiaomi 15",
         "xiaomi-dada"
+      ]
+    },
+    "sm8750/xiaomi-haotian": {
+      "version": "v2.0.0",
+      "versionCode": 141,
+      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/download/v2.0.0/PABL-FB_HAOTIAN_20261219.img",
+      "sha256": "fa985d9fb0488726dc9254ec21af40a929d8dc7e82febce5f61b03cea4cf0e3b",
+      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/tag/v2.0.0",
+      "aliases": [
+        "haotian",
+        "24101PNB7C",
+        "2410DPN6CC",
+        "Xiaomi 15 Pro",
+        "xiaomi-haotian"
       ]
     }
   }
