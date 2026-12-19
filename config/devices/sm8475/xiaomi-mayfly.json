@@ -72,6 +72,9 @@
       ["UsbfnDwc3Dxe", "94f8a6a7-dc34-4101-88c1-99179cceae83"]
     ],
     "dxe_binary_patches": {
+      "ClockDxe": [
+        ["0x0BF08", "4b000014"]
+      ],
       "SPMIDxe": [
         ["0x01554", "00008052c0035fd6"],
         ["0x02E80", "00008052c0035fd6"]
