@@ -3935,7 +3935,8 @@ CmdGetVar (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     }
   }
 
-  if (!AsciiStrnCmp (LookupArg, "rollback-index:",
+  if (FixedPcdGetBool (PcdPablNoAvbSupported) &&
+      !AsciiStrnCmp (LookupArg, "rollback-index:",
                      AsciiStrLen ("rollback-index:"))) {
     CONST CHAR8 *IdxStr = LookupArg + AsciiStrLen ("rollback-index:");
     UINT32 RbIdx = 0;
@@ -4501,6 +4502,11 @@ CmdOemAllowRpmbOperations (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   CHAR8 ArgBuf[32];
   CONST CHAR8 *Ptr;
 
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootFail ("RPMB operations unsupported on non-NO_AVB device");
+    return;
+  }
+
   if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
     FastbootFail ("Unknown command");
     return;
@@ -4549,6 +4555,11 @@ CmdOemClearIndex (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   CHAR8 ArgBuf[32];
   CONST CHAR8 *Ptr;
   EFI_STATUS Status;
+
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootFail ("RPMB rollback reset unsupported on non-NO_AVB device");
+    return;
+  }
 
   Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
   if (*Ptr != '\0') {
@@ -4749,6 +4760,11 @@ CmdOemRpmbInfo (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   UINT32       UserKeyLen = 0;
   UINT32       Idx;
   UINT64       RbVal = 0;
+
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootFail ("RPMB info unsupported on non-NO_AVB device");
+    return;
+  }
 
   if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
     FastbootFail ("Unknown command");
@@ -5761,12 +5777,20 @@ SetDeviceUnlock (UINT32 Type, BOOLEAN State)
 STATIC VOID
 CmdFlashingUnlock (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootFail ("RPMB unlock unsupported on non-NO_AVB device");
+    return;
+  }
   SetDeviceUnlock (UNLOCK, TRUE);
 }
 
 STATIC VOID
 CmdFlashingLock (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootFail ("RPMB lock unsupported on non-NO_AVB device");
+    return;
+  }
   SetDeviceUnlock (UNLOCK, FALSE);
 }
 #endif
@@ -5775,12 +5799,20 @@ CmdFlashingLock (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 STATIC VOID
 CmdFlashingLockCritical (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootFail ("RPMB critical lock unsupported on non-NO_AVB device");
+    return;
+  }
   SetDeviceUnlock (UNLOCK_CRITICAL, FALSE);
 }
 
 STATIC VOID
 CmdFlashingUnLockCritical (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootFail ("RPMB critical unlock unsupported on non-NO_AVB device");
+    return;
+  }
   SetDeviceUnlock (UNLOCK_CRITICAL, TRUE);
 }
 #endif
@@ -6108,6 +6140,11 @@ CmdFlashingGetUnlockAbility (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 {
   CHAR8 UnlockAbilityInfo[MAX_RSP_SIZE];
 
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootFail ("RPMB unlock unsupported on non-NO_AVB device");
+    return;
+  }
+
   ReadAllowUnlockFlag (&IsAllowUnlock);
   AsciiSPrint (UnlockAbilityInfo, sizeof (UnlockAbilityInfo),
                "get_unlock_ability: %d", IsAllowUnlock);
@@ -6176,22 +6213,26 @@ CmdOemDevinfo (CONST CHAR8 *arg, VOID *data, UINT32 sz)
                IsEnforcing () ? "true" : "false");
   FastbootInfo (DeviceInfo);
   WaitForTransferComplete ();
-  AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Device unlocked: %a",
-               IsUnlocked () ? "true" : "false");
-  FastbootInfo (DeviceInfo);
-  WaitForTransferComplete ();
-  AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Device critical unlocked: %a",
-               IsUnlockCritical () ? "true" : "false");
-  FastbootInfo (DeviceInfo);
-  WaitForTransferComplete ();
+  if (FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Device unlocked: %a",
+                 IsUnlocked () ? "true" : "false");
+    FastbootInfo (DeviceInfo);
+    WaitForTransferComplete ();
+    AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Device critical unlocked: %a",
+                 IsUnlockCritical () ? "true" : "false");
+    FastbootInfo (DeviceInfo);
+    WaitForTransferComplete ();
+  }
   AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Charger screen enabled: %a",
                IsChargingScreenEnable () ? "true" : "false");
   FastbootInfo (DeviceInfo);
   WaitForTransferComplete ();
-  AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "RPMB operations allowed: %a",
-               mAllowRpmbOperations ? "true" : "false");
-  FastbootInfo (DeviceInfo);
-  WaitForTransferComplete ();
+  if (FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "RPMB operations allowed: %a",
+                 mAllowRpmbOperations ? "true" : "false");
+    FastbootInfo (DeviceInfo);
+    WaitForTransferComplete ();
+  }
 
   if (IsHibernationEnabled ()) {
     AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
@@ -6664,6 +6705,11 @@ CmdOemUnlockGo (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   CHAR8 Response[MAX_RSP_SIZE];
   CHAR8 Trimmed[MAX_RSP_SIZE];
 
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootFail ("RPMB unlock unsupported on non-NO_AVB device");
+    return;
+  }
+
   OemArgTrim (Arg, Trimmed, sizeof (Trimmed));
   if (Trimmed[0] != '\0') {
     FastbootFail ("Usage: fastboot oem unlock-go");
@@ -6804,7 +6850,9 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   AsciiSPrint (MaxFetchSizeStr,
                   sizeof (MaxFetchSizeStr), "%lu", (UINT64)MAX_FETCH_SIZE);
   FastbootPublishVar ("max-fetch-size", MaxFetchSizeStr);
-  FastbootPublishVar ("allow-rpmb-operations", AllowRpmbOpsStr);
+  if (FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    FastbootPublishVar ("allow-rpmb-operations", AllowRpmbOpsStr);
+  }
   AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
                 IsScreenLogDisplayEnabled () ? "yes" : "no");
   FastbootPublishVar ("log-display", LogDisplayStr);

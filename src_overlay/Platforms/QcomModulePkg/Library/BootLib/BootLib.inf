@@ -162,6 +162,7 @@
 	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
 	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
 	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
+	gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions
 
 [Depex]
 	TRUE

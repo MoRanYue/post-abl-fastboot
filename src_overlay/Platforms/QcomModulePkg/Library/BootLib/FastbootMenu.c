@@ -816,6 +816,10 @@ InitFastbootMainPage (VOID)
 
   ZeroMem (mFastbootMainOptions, sizeof (mFastbootMainOptions));
   for (i = 0U; i < ARRAY_SIZE (mFastbootMainSpecs); i++) {
+    if ((mFastbootMainSpecs[i].Action == FASTBOOT_SUBMENU_RPMB) &&
+        !FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      continue;
+    }
     PopulateMenuItemFromSpec (&mFastbootMainOptions[Count], &mFastbootMainSpecs[i]);
     Count++;
   }
@@ -867,6 +871,12 @@ InitFastbootRpmbPage (VOID)
   UINT32 AllowUnlock = 0U;
 
   ZeroMem (mFastbootRpmbOptions, sizeof (mFastbootRpmbOptions));
+
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    AppendFastbootRpmbOption (&Count, &mFastbootRpmbSpecBack);
+    mFastbootMenuPages[FASTBOOT_MENU_PAGE_RPMB].OptionCount = Count;
+    return;
+  }
 
   AppendFastbootRpmbOption (&Count, &mFastbootRpmbSpecResetRollback);
   if (OemPlatformSupportsRpmbRegionToggle ()) {
@@ -937,6 +947,11 @@ EnterFastbootSubmenu (IN OPTION_MENU_INFO *OptionMenuInfo,
   if ((OptionMenuInfo == NULL) || (PageId >= FASTBOOT_MENU_PAGE_MAX) ||
       (mActiveFastbootPage >= FASTBOOT_MENU_PAGE_MAX)) {
     return EFI_INVALID_PARAMETER;
+  }
+
+  if ((PageId == FASTBOOT_MENU_PAGE_RPMB) &&
+      !FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    return EFI_UNSUPPORTED;
   }
 
   mFastbootMenuPages[mActiveFastbootPage].SavedIndex =
@@ -1105,12 +1120,20 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
       }
       break;
     case 8:
+      if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+        mFastbootCommonMsgInfo[i].Location = 0;
+        continue;
+      }
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    PablStr (STR_INFO_SECURE_BOOT_FMT),
                    IsSecureBootEnabled () ? PablStr (STR_INFO_YES) : PablStr (STR_INFO_NO));
       break;
     case 9:
+      if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+        mFastbootCommonMsgInfo[i].Location = 0;
+        continue;
+      }
       AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
                    sizeof (mFastbootCommonMsgInfo[i].Msg),
                    PablStr (STR_INFO_DEVICE_STATE_FMT),

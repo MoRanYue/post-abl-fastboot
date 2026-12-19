@@ -622,6 +622,11 @@ EFI_STATUS LocateMemoryMapAreaByName (
 SIM_OEM_LIBRARY SimGetOemLibrary (VOID) { return gCfg.OemLibrary; }
 CONST VOID *SimGetPcdPtr_PcdSmbiosSystemModel (VOID) { return gCfg.BannerModel; }
 CONST VOID *SimGetPcdPtr_PcdABLProduct (VOID) { return gCfg.AblProduct; }
+CONST VOID *SimGetPcdPtr_PcdPablSuperRequiredPartitions (VOID) {
+  return gCfg.SupportsNoAvb
+             ? "odm,product,system,system_ext,system_dlkm,vendor,vendor_dlkm"
+             : "odm,product,system,system_ext,vendor,vendor_dlkm";
+}
 BOOLEAN SimGetPcdBool_PcdOemLenovoHasOemOwnInfo (VOID) { return gCfg.HasOemOwnInfo; }
 BOOLEAN SimGetPcdBool_PcdOemLenovoHasRpmbRegion (VOID) { return gCfg.HasRpmbRegion; }
 BOOLEAN SimGetPcdBool_PcdOemLenovoHasBoardIdDxe (VOID) { return gCfg.HasBoardIdDxe; }

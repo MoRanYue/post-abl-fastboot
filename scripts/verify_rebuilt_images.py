@@ -560,11 +560,8 @@ def verify_universal_core(
         b"RPMB > Back\x00",
         b"DO NOT RESET ROLLBACK INDEX\x00",
         b"RESET ROLLBACK INDEX\x00",
-        b"[Fastboot] Cleared RPMB rollback indices: 0..31 (no reboot)\n",
         b"[Fastboot] RPMB operation cancelled\n",
         b"[Fastboot] %a operation cancelled\n",
-        b"[Fastboot] FRP OEM Unlock Switch: 0x%02x (%a)\n",
-        b"[Fastboot] Flashing Unlock is not allowed (FRP=%u, status=%r)\n",
         b"Android (Trailing Boot)",
         b"oem reboot-post-abl",
         b"oem reboot-edl\x00",
@@ -619,23 +616,9 @@ def verify_universal_core(
         "fsg".encode("utf-16le") + b"\x00\x00",
         "mibib".encode("utf-16le") + b"\x00\x00",
         b"oem allow-rpmb-operations\x00",
-        b"allow-rpmb-operations\x00",
-        b"allow-rpmb-operations: 1 (volatile)\x00",
         b"oem unlock-go\x00",
-        b"emergencyunlockplz\x00",
-        b"Usage: fastboot oem unlock-go\x00",
-        b"Device already unlocked\x00",
-        b"Stage emergencyunlockplz first\x00",
-        b"Failed to persist FRP allow-unlock: %r\x00",
         b"oem rpmb-info\x00",
-        b"Usage: fastboot oem rpmb-info [all]\x00",
-        b"devinfo_source: %a\x00",
-        b"rollback_index[4..31]: all 0\x00",
-        b"rollback_index: unavailable (source!=rpmb)\x00",
-        b"rollback-index:\x00",
         b"oem clearindex\x00",
-        b"RPMB operations disabled, enable allow-rpmb-operations first\x00",
-        b"Cleared rollback indices: 0..31\x00",
         b"oem toggle-log-display\x00",
         b"log-display\x00",
         b"Usage: fastboot oem toggle-log-display <0|1>\x00",
@@ -701,9 +684,6 @@ def verify_universal_core(
         b"WARNING: super state unhealthy (%a)\x00",
         b"Super Partition - UNHEALTHY (%a)\x00",
         b"Super Partition - healthy (%a, %u parts)\x00",
-        b"system_dlkm\x00",
-        b"vendor_dlkm\x00",
-        b"system_ext\x00",
         "logfs".encode("utf-16le"),
         "FASTBOOT".encode("utf-16le"),
         "INDEX.TXT".encode("utf-16le"),
@@ -784,6 +764,23 @@ def verify_universal_core(
     supports_no_avb = bool(cfg["oem_profile"].get("supports_no_avb", True))
     if supports_no_avb:
         core_ll_strings.extend([
+            b"[Fastboot] Cleared RPMB rollback indices: 0..31 (no reboot)\n",
+            b"[Fastboot] FRP OEM Unlock Switch: 0x%02x (%a)\n",
+            b"[Fastboot] Flashing Unlock is not allowed (FRP=%u, status=%r)\n",
+            b"allow-rpmb-operations\x00",
+            b"allow-rpmb-operations: 1 (volatile)\x00",
+            b"emergencyunlockplz\x00",
+            b"Usage: fastboot oem unlock-go\x00",
+            b"Device already unlocked\x00",
+            b"Stage emergencyunlockplz first\x00",
+            b"Failed to persist FRP allow-unlock: %r\x00",
+            b"Usage: fastboot oem rpmb-info [all]\x00",
+            b"devinfo_source: %a\x00",
+            b"rollback_index[4..31]: all 0\x00",
+            b"rollback_index: unavailable (source!=rpmb)\x00",
+            b"rollback-index:\x00",
+            b"RPMB operations disabled, enable allow-rpmb-operations first\x00",
+            b"Cleared rollback indices: 0..31\x00",
             b"NoAVB KeyMint: PkSha256=%a\n\x00",
             b"NoAVB KeyMint: RotSha256=%a\n\x00",
             b"NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n",
@@ -800,6 +797,37 @@ def verify_universal_core(
             b"pabl-init: bound /vendor/etc/fstab.qcom",
             b"ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)",
         ])
+    else:
+        core_ll_strings.extend([
+            b"NO_AVB unsupported on this device\x00",
+            b"RPMB operations unsupported on non-NO_AVB device\x00",
+            b"RPMB rollback reset unsupported on non-NO_AVB device\x00",
+            b"RPMB info unsupported on non-NO_AVB device\x00",
+            b"RPMB unlock unsupported on non-NO_AVB device\x00",
+            b"RPMB lock unsupported on non-NO_AVB device\x00",
+            b"RPMB critical unlock unsupported on non-NO_AVB device\x00",
+            b"RPMB critical lock unsupported on non-NO_AVB device\x00",
+        ])
+        for rpmb_dead in (
+            b"[Fastboot] Cleared RPMB rollback indices: 0..31 (no reboot)\n",
+            b"Cleared rollback indices: 0..31\x00",
+            b"rollback-index:\x00",
+        ):
+            assert rpmb_dead not in ll_pe, (
+                f"{img_path.name}: non-NO_AVB LinuxLoader unexpectedly compiled RPMB string {rpmb_dead!r}"
+            )
+
+    overlay_dir, _ = resolve_device_dirs(cfg)
+    expected_super_csv = "odm,product,system,system_ext,system_dlkm,vendor,vendor_dlkm"
+    pcd_inc = overlay_dir / "PcdsFixedAtBuild.dsc.inc"
+    if pcd_inc.is_file():
+        m_sup = re.search(
+            r'PcdPablSuperRequiredPartitions\s*\|\s*"([^"]+)"',
+            pcd_inc.read_text(encoding="utf-8", errors="ignore"),
+        )
+        if m_sup:
+            expected_super_csv = m_sup.group(1)
+    core_ll_strings.append(expected_super_csv.encode("ascii") + b"\x00")
     if banner_model:
         core_ll_strings.append(banner_model.encode("ascii") + b"\x00")
     if abl_product:

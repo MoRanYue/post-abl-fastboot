@@ -201,3 +201,4 @@
   gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn|FALSE|BOOLEAN|0x00015013
   gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei|FALSE|BOOLEAN|0x00015014
   gQcomTokenSpaceGuid.PcdPablNoAvbSupported|TRUE|BOOLEAN|0x00015015
+  gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions|"odm,product,system,system_ext,system_dlkm,vendor,vendor_dlkm"|VOID*|0x00015016

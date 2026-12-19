@@ -14,11 +14,14 @@
   # SM8475 QcomWDogDxe uses SCM/SMC IDs (not Gunyah 0x86000005..08)
   gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard|FALSE
 
-  # Bring-up diagnostic: keep PrePi/DXE logs visible on screen (disable silent boot)
-  gAndromedaPkgTokenSpaceGuid.PcdPablEarlyVerboseScreenLog|TRUE
+  # Keep silent boot in production (disable PrePi/DXE verbose screen trace)
+  gAndromedaPkgTokenSpaceGuid.PcdPablEarlyVerboseScreenLog|FALSE
 
   # Xiaomi 12S (mayfly) requires vbmeta_a; NO_AVB is unsupported and AVB2 Passthrough is locked ON
   gQcomTokenSpaceGuid.PcdPablNoAvbSupported|FALSE
+
+  # Xiaomi 12S (mayfly) super has no system_dlkm partition
+  gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions|"odm,product,system,system_ext,vendor,vendor_dlkm"
 
   # Smbios Info
   gAndromedaPkgTokenSpaceGuid.PcdSmbiosSystemBrand|"Xiaomi"

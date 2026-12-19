@@ -2755,7 +2755,7 @@
  	gChargerExProtocolGuid
  	gEfiLimitsProtocolGuid
  	gEfiQcomVerifiedBootProtocolGuid
-@@ -219,7 +156,12 @@
+@@ -219,7 +156,13 @@
  	gQcomTokenSpaceGuid.EnableNewNodeSearchFuc
  	gQcomTokenSpaceGuid.EnableDdrRegion
  	gQcomTokenSpaceGuid.EnableUpdateRankChannel
@@ -2766,6 +2766,7 @@
 +	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
 +	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
 +	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
++	gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions
  
  [Depex]
  	TRUE
@@ -8325,13 +8326,14 @@
    if (Status != EFI_SUCCESS)
      goto Exit;
    Location += Height;
-@@ -275,40 +776,11 @@
+@@ -275,167 +776,683 @@
    Status = DrawMenu (FastbootLineInfo, &Height);
    if (Status != EFI_SUCCESS)
      goto Exit;
 -  /* Add one more black line for message info */
 -  Location += Height * 2;
--
++  Location += Height;
+ 
 -  /* Clear the screen before drawing */
 -  MaxLineLen = AsciiStrLen (FastbootLineInfo->Msg);
 -  if (FixedPcdGetBool (EnableForceBootAlternateSlot) &&
@@ -8342,43 +8344,18 @@
 -    }
 -    if (ClearStrLen % MaxLineLen) {
 -      ClearStrLen = (ClearStrLen / MaxLineLen + 1) * MaxLineLen;
--    }
--    Status = CleanMessage (ClearStrLen, Location);
--    if (Status != EFI_SUCCESS) {
--     goto Exit;
--    }
--  }
--
--  if (mFastbootOptionTitle[OptionItem].Action == ALTERNATESLOT) {
--    mFastbootAlternateWarnMsgInfo[0].Location = Location;
--    Status = DrawMenu (&mFastbootAlternateWarnMsgInfo[0], &Height);
--  } else {
--    mFastbootCommonWarnMsgInfo[0].Location = Location;
--    Status = DrawMenu (&mFastbootCommonWarnMsgInfo[0], &Height);
--  }
--  if (Status != EFI_SUCCESS) {
--    goto Exit;
--  }
--  /* Add two black lines for next message */
--  Location += Height + LineHeight * 2;
-+  Location += Height;
- 
- Exit:
++Exit:
 +  FreePool (ItemCopy);
 +  ItemCopy = NULL;
-   FreePool (FastbootLineInfo);
-   FastbootLineInfo = NULL;
- 
-@@ -318,124 +790,646 @@
-   return Status;
- }
- 
--/**
--  Draw the fastboot menu
--  @param[out] OptionMenuInfo  Fastboot option info
--  @retval     EFI_SUCCESS     The entry point is executed successfully.
--  @retval     other           Some error occurs when executing this entry point.
-- **/
++  FreePool (FastbootLineInfo);
++  FastbootLineInfo = NULL;
++
++  if (pLocation != NULL)
++    *pLocation = Location;
++
++  return Status;
++}
++
 +STATIC VOID
 +PopulateMenuItemFromSpec (OUT MENU_MSG_INFO *Dst,
 +                          IN CONST FASTBOOT_MENU_ITEM_SPEC *Spec)
@@ -8405,6 +8382,13 @@
 +
 +  ZeroMem (mFastbootMainOptions, sizeof (mFastbootMainOptions));
 +  for (i = 0U; i < ARRAY_SIZE (mFastbootMainSpecs); i++) {
++    if ((mFastbootMainSpecs[i].Action == FASTBOOT_SUBMENU_RPMB) &&
++        !FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      continue;
+     }
+-    Status = CleanMessage (ClearStrLen, Location);
+-    if (Status != EFI_SUCCESS) {
+-     goto Exit;
 +    PopulateMenuItemFromSpec (&mFastbootMainOptions[Count], &mFastbootMainSpecs[i]);
 +    Count++;
 +  }
@@ -8422,9 +8406,15 @@
 +          IsNoAvbOrangeModeEnabled () ? &mFastbootMainSpecNoAvbOrangeOn
 +                                      : &mFastbootMainSpecNoAvbOrangeOff);
 +      Count++;
-+    }
-+  }
-+
+     }
+   }
+ 
+-  if (mFastbootOptionTitle[OptionItem].Action == ALTERNATESLOT) {
+-    mFastbootAlternateWarnMsgInfo[0].Location = Location;
+-    Status = DrawMenu (&mFastbootAlternateWarnMsgInfo[0], &Height);
+-  } else {
+-    mFastbootCommonWarnMsgInfo[0].Location = Location;
+-    Status = DrawMenu (&mFastbootCommonWarnMsgInfo[0], &Height);
 +  mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAIN].OptionCount = Count;
 +}
 +
@@ -8436,7 +8426,9 @@
 +  InitFastbootMainPage ();
 +  for (i = 0U; i < ARRAY_SIZE (mFastbootRebootSpecs); i++) {
 +    PopulateMenuItemFromSpec (&mFastbootRebootOptions[i], &mFastbootRebootSpecs[i]);
-+  }
+   }
+-  if (Status != EFI_SUCCESS) {
+-    goto Exit;
 +}
 +
 +STATIC VOID
@@ -8446,16 +8438,30 @@
 +  if ((*Count < ARRAY_SIZE (mFastbootRpmbOptions)) && (Spec != NULL)) {
 +    PopulateMenuItemFromSpec (&mFastbootRpmbOptions[*Count], Spec);
 +    (*Count)++;
-+  }
+   }
+-  /* Add two black lines for next message */
+-  Location += Height + LineHeight * 2;
 +}
-+
+ 
+-Exit:
+-  FreePool (FastbootLineInfo);
+-  FastbootLineInfo = NULL;
 +STATIC VOID
 +InitFastbootRpmbPage (VOID)
 +{
 +  UINT32 Count = 0U;
 +  UINT32 AllowUnlock = 0U;
-+
+ 
+-  if (pLocation != NULL)
+-    *pLocation = Location;
 +  ZeroMem (mFastbootRpmbOptions, sizeof (mFastbootRpmbOptions));
+ 
+-  return Status;
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    AppendFastbootRpmbOption (&Count, &mFastbootRpmbSpecBack);
++    mFastbootMenuPages[FASTBOOT_MENU_PAGE_RPMB].OptionCount = Count;
++    return;
++  }
 +
 +  AppendFastbootRpmbOption (&Count, &mFastbootRpmbSpecResetRollback);
 +  if (OemPlatformSupportsRpmbRegionToggle ()) {
@@ -8481,9 +8487,16 @@
 +  AppendFastbootRpmbOption (&Count, &mFastbootRpmbSpecBack);
 +
 +  mFastbootMenuPages[FASTBOOT_MENU_PAGE_RPMB].OptionCount = Count;
-+}
-+
-+STATIC EFI_STATUS
+ }
+ 
+-/**
+-  Draw the fastboot menu
+-  @param[out] OptionMenuInfo  Fastboot option info
+-  @retval     EFI_SUCCESS     The entry point is executed successfully.
+-  @retval     other           Some error occurs when executing this entry point.
+- **/
+ STATIC EFI_STATUS
+-FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
 +ApplyFastbootMenuPage (IN OPTION_MENU_INFO *OptionMenuInfo,
 +                       IN FASTBOOT_MENU_PAGE_ID PageId,
 +                       IN UINT32 InitialIndex,
@@ -8528,6 +8541,11 @@
 +    return EFI_INVALID_PARAMETER;
 +  }
 +
++  if ((PageId == FASTBOOT_MENU_PAGE_RPMB) &&
++      !FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    return EFI_UNSUPPORTED;
++  }
++
 +  mFastbootMenuPages[mActiveFastbootPage].SavedIndex =
 +      OptionMenuInfo->Info.OptionIndex;
 +  if (PageId == FASTBOOT_MENU_PAGE_RPMB) {
@@ -8569,8 +8587,7 @@
 +  return ApplyFastbootMenuPage (OptionMenuInfo, ParentId, SavedIndex, NULL);
 +}
 +
- STATIC EFI_STATUS
--FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo)
++STATIC EFI_STATUS
 +FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
 +                        FASTBOOT_MENU_PAGE_ID InitialPage,
 +                        UINT32 InitialIndex,
@@ -8755,12 +8772,20 @@
 +      }
 +      break;
 +    case 8:
++      if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++        mFastbootCommonMsgInfo[i].Location = 0;
++        continue;
++      }
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   PablStr (STR_INFO_SECURE_BOOT_FMT),
 +                   IsSecureBootEnabled () ? PablStr (STR_INFO_YES) : PablStr (STR_INFO_NO));
 +      break;
 +    case 9:
++      if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++        mFastbootCommonMsgInfo[i].Location = 0;
++        continue;
++      }
 +      AsciiSPrint (mFastbootCommonMsgInfo[i].Msg,
 +                   sizeof (mFastbootCommonMsgInfo[i].Msg),
 +                   PablStr (STR_INFO_DEVICE_STATE_FMT),
@@ -9087,7 +9112,7 @@
  {
    EFI_STATUS Status;
    OPTION_MENU_INFO *OptionMenuInfo;
-@@ -443,9 +1437,13 @@
+@@ -443,9 +1460,13 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -9102,7 +9127,7 @@
      if (Status != EFI_SUCCESS) {
        DEBUG ((EFI_D_ERROR, "Unable to show fastboot menu on screen: %r\n",
                Status));
-@@ -454,7 +1452,41 @@
+@@ -454,7 +1475,41 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -9153,12 +9178,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     158U
-+#define PABL_FB_VERSION_CODE_STR "158"
++#define PABL_FB_VERSION_CODE     160U
++#define PABL_FB_VERSION_CODE_STR "160"
 +#define PABL_FB_VERSION_NAME     "v2.0.0"
-+#define PABL_FB_GIT_SHA1         "09eac39"
++#define PABL_FB_GIT_SHA1         "666ec53"
 +#define PABL_FB_BUILD_DATE       "2026-12-20"
-+#define PABL_FB_VERSION_STR      "v2.0.0 (#158, 09eac39, 2026-12-20)"
++#define PABL_FB_VERSION_STR      "v2.0.0 (#160, 666ec53, 2026-12-20)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -11911,7 +11936,7 @@
  UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
  {
    CHAR8 FfbmPageBuffer[FFBM_MODE_BUF_SIZE] = "";
-@@ -144,6 +1530,168 @@
+@@ -144,6 +1530,200 @@
    EFI_GUID Ptype = gEfiMiscPartitionGuid;
    MemCardType CardType = UNKNOWN;
  
@@ -11921,6 +11946,9 @@
 +    EnterFastbootSubmenu (MsgInfo, FASTBOOT_MENU_PAGE_REBOOT);
 +    return;
 +  case FASTBOOT_SUBMENU_RPMB:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      return;
++    }
 +    mWaitForKeyRelease = TRUE;
 +    EnterFastbootSubmenu (MsgInfo, FASTBOOT_MENU_PAGE_RPMB);
 +    return;
@@ -11950,27 +11978,52 @@
 +    }
 +    return;
 +  case RPMB_RESET_ROLLBACK:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      return;
++    }
 +    StartRpmbResetRollbackFlow ();
 +    return;
 +  case RPMB_TOGGLE_REGION:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      return;
++    }
 +    StartRpmbToggleRegionFlow ();
 +    return;
 +  case RPMB_TOGGLE_OEM_UNLOCK:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      return;
++    }
 +    ToggleRpmbOemUnlockSwitch (MsgInfo);
 +    return;
 +  case RPMB_UNLOCK_BOOTLOADER:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      return;
++    }
 +    StartRpmbLockUnlockFlow (UNLOCK, TRUE);
 +    return;
 +  case RPMB_LOCK_BOOTLOADER:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      return;
++    }
 +    StartRpmbLockUnlockFlow (UNLOCK, FALSE);
 +    return;
 +  case RPMB_UNLOCK_CRITICAL:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      return;
++    }
 +    StartRpmbLockUnlockFlow (UNLOCK_CRITICAL, TRUE);
 +    return;
 +  case RPMB_LOCK_CRITICAL:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      return;
++    }
 +    StartRpmbLockUnlockFlow (UNLOCK_CRITICAL, FALSE);
 +    return;
 +  case RPMB_CONFIRM_RESET_ROLLBACK:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      ResumeFastbootMenu ();
++      return;
++    }
 +    Status = ClearAllRollbackIndices ();
 +    ResumeFastbootMenu ();
 +    if (EFI_ERROR (Status)) {
@@ -11983,6 +12036,10 @@
 +    }
 +    return;
 +  case RPMB_CONFIRM_TOGGLE_REGION:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      ResumeFastbootMenu ();
++      return;
++    }
 +    {
 +      CHAR8 NewRegion[32] = "";
 +      Status = OemPlatformToggleRpmbRegion (GetOemBootOps (),
@@ -12080,7 +12137,7 @@
    /* Clear the screen */
    gST->ConOut->ClearScreen (gST->ConOut);
  
-@@ -154,13 +1702,37 @@
+@@ -154,13 +1734,37 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -12122,7 +12179,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +1740,12 @@
+@@ -168,6 +1772,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -12135,7 +12192,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +1780,21 @@
+@@ -202,6 +1812,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -12157,7 +12214,7 @@
    }
  }
  
-@@ -313,6 +1906,10 @@
+@@ -313,6 +1938,10 @@
    case DISPLAY_MENU_UNLOCK_CRITICAL:
    case DISPLAY_MENU_LOCK:
    case DISPLAY_MENU_LOCK_CRITICAL:
@@ -12168,7 +12225,7 @@
    case DISPLAY_MENU_FASTBOOT:
      if (OptionIndex < MenuInfo->Info.OptionNum) {
        OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
-@@ -366,6 +1963,22 @@
+@@ -366,6 +1995,22 @@
              {
                  MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
              },
@@ -12191,7 +12248,7 @@
  };
  
  /* Start key detection timer
-@@ -420,6 +2033,16 @@
+@@ -420,6 +2065,16 @@
      goto Exit;
    }
  
@@ -12208,7 +12265,7 @@
    /* Initialize the key press start time when the key is pressed or released */
    if (LastKey != CurrentKey)
      KeyPressStartTime = GetTimerCountms ();
-@@ -449,6 +2072,9 @@
+@@ -449,6 +2104,9 @@
      default:
        break;
      }
@@ -12218,7 +12275,7 @@
      KeyPressStartTime = GetTimerCountms ();
    }
  
-@@ -475,6 +2101,7 @@
+@@ -475,6 +2133,7 @@
  
    if (IsEnableDisplayMenuFlagSupported ()) {
      StartTimer = GetTimerCountms ();
@@ -14092,7 +14149,7 @@
  
 --- a/QcomModulePkg/Library/BootLib/SuperPartition.c
 +++ b/QcomModulePkg/Library/BootLib/SuperPartition.c
-@@ -0,0 +1,1368 @@
+@@ -0,0 +1,1398 @@
 +/*
 + * Copyright (c) 2026, Project Mu / Pakala Post-ABL Fastboot contributors.
 + * SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -14104,6 +14161,7 @@
 +#include <Library/LinuxLoaderLib.h>
 +#include <Library/MemoryAllocationLib.h>
 +#include <Library/PartitionTableUpdate.h>
++#include <Library/PcdLib.h>
 +#include <Library/PrintLib.h>
 +#include <Library/Recovery.h>
 +#include <Library/SuperPartition.h>
@@ -14200,15 +14258,8 @@
 +STATIC_ASSERT (sizeof (LP_METADATA_PARTITION_GROUP) == 48, "LP_METADATA_PARTITION_GROUP size mismatch");
 +STATIC_ASSERT (sizeof (LP_METADATA_BLOCK_DEVICE) == 64, "LP_METADATA_BLOCK_DEVICE size mismatch");
 +
-+STATIC CONST CHAR8 * CONST mTb522RequiredPartitions[] = {
-+  "odm",
-+  "product",
-+  "system",
-+  "system_ext",
-+  "system_dlkm",
-+  "vendor",
-+  "vendor_dlkm",
-+};
++STATIC CONST CHAR8 mDefaultSuperRequiredPartitionsCsv[] =
++    "odm,product,system,system_ext,system_dlkm,vendor,vendor_dlkm";
 +
 +STATIC SUPER_PARTITION_STATE mCachedSuperState;
 +
@@ -14863,27 +14914,63 @@
 +    ProbeBuf = NULL;
 +  }
 +
-+  /* 4. Required active-slot logical partitions check */
-+  for (Idx = 0U; Idx < ARRAY_SIZE (mTb522RequiredPartitions); Idx++) {
-+    CHAR8   ExpectedName[SUPER_NAME_MAX_LEN];
-+    BOOLEAN Found = FALSE;
-+    UINT32  PIdx;
++  /* 4. Required active-slot logical partitions check (per-device CSV PCD) */
++  {
++    CONST CHAR8 *Csv =
++        (CONST CHAR8 *)FixedPcdGetPtr (PcdPablSuperRequiredPartitions);
++    CONST CHAR8 *Cursor;
 +
-+    AsciiSPrint (ExpectedName, sizeof (ExpectedName), "%a%a",
-+                 mTb522RequiredPartitions[Idx], State->ActiveSlotSuffix);
-+
-+    for (PIdx = 0U; PIdx < State->PartitionCount; PIdx++) {
-+      if (AsciiStrCmp (State->Partitions[PIdx].Name, ExpectedName) == 0) {
-+        State->Partitions[PIdx].IsRequired = TRUE;
-+        Found = TRUE;
-+        break;
-+      }
++    if ((Csv == NULL) || (Csv[0] == '\0')) {
++      Csv = mDefaultSuperRequiredPartitionsCsv;
 +    }
 +
-+    if (!Found && (State->MissingRequiredCount < SUPER_MAX_MISSING)) {
-+      AsciiStrCpyS (State->MissingRequired[State->MissingRequiredCount],
-+                    SUPER_NAME_MAX_LEN, ExpectedName);
-+      State->MissingRequiredCount++;
++    Cursor = Csv;
++    while (*Cursor != '\0') {
++      CHAR8   BaseName[SUPER_NAME_MAX_LEN];
++      CHAR8   ExpectedName[SUPER_NAME_MAX_LEN];
++      UINTN   BaseLen = 0U;
++      BOOLEAN Found = FALSE;
++      UINT32  PIdx;
++
++      while ((*Cursor == ' ') || (*Cursor == '\t') || (*Cursor == ',')) {
++        Cursor++;
++      }
++      if (*Cursor == '\0') {
++        break;
++      }
++
++      while ((*Cursor != '\0') && (*Cursor != ',')) {
++        if ((BaseLen + 1U) < sizeof (BaseName)) {
++          BaseName[BaseLen++] = *Cursor;
++        }
++        Cursor++;
++      }
++      while ((BaseLen > 0U) &&
++             ((BaseName[BaseLen - 1U] == ' ') ||
++              (BaseName[BaseLen - 1U] == '\t'))) {
++        BaseLen--;
++      }
++      BaseName[BaseLen] = '\0';
++      if (BaseLen == 0U) {
++        continue;
++      }
++
++      AsciiSPrint (ExpectedName, sizeof (ExpectedName), "%a%a",
++                   BaseName, State->ActiveSlotSuffix);
++
++      for (PIdx = 0U; PIdx < State->PartitionCount; PIdx++) {
++        if (AsciiStrCmp (State->Partitions[PIdx].Name, ExpectedName) == 0) {
++          State->Partitions[PIdx].IsRequired = TRUE;
++          Found = TRUE;
++          break;
++        }
++      }
++
++      if (!Found && (State->MissingRequiredCount < SUPER_MAX_MISSING)) {
++        AsciiStrCpyS (State->MissingRequired[State->MissingRequiredCount],
++                      SUPER_NAME_MAX_LEN, ExpectedName);
++        State->MissingRequiredCount++;
++      }
 +    }
 +  }
 +
@@ -18326,13 +18413,14 @@
 +  BatchBlocks = MIN (chunk_header->chunk_sz, MaxBatchBlocks);
 +  if (BatchBlocks == 0U) {
 +    return EFI_SUCCESS;
-+  }
-+
+   }
+ 
+-  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
 +  FillBuf = AllocateZeroPool ((UINTN)BatchBlocks * (UINTN)sparse_header->blk_sz);
 +  if (!FillBuf && (BatchBlocks > 1U)) {
 +    BatchBlocks = 1U;
 +    FillBuf = AllocateZeroPool (sparse_header->blk_sz);
-   }
++  }
 +  if (!FillBuf) {
 +    DEBUG ((EFI_D_ERROR, "Malloc failed for: CHUNK_TYPE_FILL\n"));
 +    return EFI_OUT_OF_RESOURCES;
@@ -18347,8 +18435,7 @@
 +  while (Remaining > 0U) {
 +    UINT32 WriteBlocks = MIN (Remaining, BatchBlocks);
 +    UINT64 WriteBytes = (UINT64)WriteBlocks * (UINT64)sparse_header->blk_sz;
- 
--  for (Temp = 0; Temp < chunk_header->chunk_sz; Temp++) {
++
      /* Make sure the data does not exceed the partition size */
      if ((UINT64)SparseImgData->TotalBlocks *
           (UINT64)sparse_header->blk_sz +
@@ -20018,7 +20105,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3840,131 @@
+@@ -2891,26 +3840,132 @@
          return;
        }
  
@@ -20124,7 +20211,8 @@
 +    }
 +  }
 +
-+  if (!AsciiStrnCmp (LookupArg, "rollback-index:",
++  if (FixedPcdGetBool (PcdPablNoAvbSupported) &&
++      !AsciiStrnCmp (LookupArg, "rollback-index:",
 +                     AsciiStrLen ("rollback-index:"))) {
 +    CONST CHAR8 *IdxStr = LookupArg + AsciiStrLen ("rollback-index:");
 +    UINT32 RbIdx = 0;
@@ -20157,7 +20245,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,11 +3996,6 @@
+@@ -2942,11 +3997,6 @@
        return;
      }
    }
@@ -20169,7 +20257,7 @@
    if (Size < sizeof (boot_img_hdr)) {
      FastbootFail ("Invalid Boot image Header");
      return;
-@@ -2958,6 +4007,10 @@
+@@ -2958,6 +4008,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -20180,7 +20268,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +4052,1334 @@
+@@ -2999,20 +4053,1349 @@
      goto out;
    }
  
@@ -20634,6 +20722,11 @@
 +  CHAR8 ArgBuf[32];
 +  CONST CHAR8 *Ptr;
 +
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootFail ("RPMB operations unsupported on non-NO_AVB device");
++    return;
++  }
++
 +  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
 +    FastbootFail ("Unknown command");
 +    return;
@@ -20682,6 +20775,11 @@
 +  CHAR8 ArgBuf[32];
 +  CONST CHAR8 *Ptr;
 +  EFI_STATUS Status;
++
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootFail ("RPMB rollback reset unsupported on non-NO_AVB device");
++    return;
++  }
 +
 +  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
 +  if (*Ptr != '\0') {
@@ -20882,6 +20980,11 @@
 +  UINT32       UserKeyLen = 0;
 +  UINT32       Idx;
 +  UINT64       RbVal = 0;
++
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootFail ("RPMB info unsupported on non-NO_AVB device");
++    return;
++  }
 +
 +  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
 +    FastbootFail ("Unknown command");
@@ -21516,7 +21619,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +5391,290 @@
+@@ -3024,6 +5407,290 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -21807,7 +21910,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3071,6 +5722,9 @@
+@@ -3071,6 +5738,9 @@
    }
  
    /* If State is TRUE that means set the unlock to true */
@@ -21817,10 +21920,57 @@
    if (State && !IsAllowUnlock) {
      FastbootFail ("Flashing Unlock is not allowed\n");
      return;
-@@ -3454,10 +6108,16 @@
+@@ -3107,12 +5777,20 @@
+ STATIC VOID
+ CmdFlashingUnlock (CONST CHAR8 *arg, VOID *data, UINT32 sz)
+ {
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootFail ("RPMB unlock unsupported on non-NO_AVB device");
++    return;
++  }
+   SetDeviceUnlock (UNLOCK, TRUE);
+ }
+ 
+ STATIC VOID
+ CmdFlashingLock (CONST CHAR8 *arg, VOID *data, UINT32 sz)
+ {
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootFail ("RPMB lock unsupported on non-NO_AVB device");
++    return;
++  }
+   SetDeviceUnlock (UNLOCK, FALSE);
+ }
+ #endif
+@@ -3121,12 +5799,20 @@
+ STATIC VOID
+ CmdFlashingLockCritical (CONST CHAR8 *arg, VOID *data, UINT32 sz)
+ {
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootFail ("RPMB critical lock unsupported on non-NO_AVB device");
++    return;
++  }
+   SetDeviceUnlock (UNLOCK_CRITICAL, FALSE);
+ }
+ 
+ STATIC VOID
+ CmdFlashingUnLockCritical (CONST CHAR8 *arg, VOID *data, UINT32 sz)
+ {
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootFail ("RPMB critical unlock unsupported on non-NO_AVB device");
++    return;
++  }
+   SetDeviceUnlock (UNLOCK_CRITICAL, TRUE);
+ }
+ #endif
+@@ -3454,10 +6140,21 @@
  {
    CHAR8 UnlockAbilityInfo[MAX_RSP_SIZE];
  
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootFail ("RPMB unlock unsupported on non-NO_AVB device");
++    return;
++  }
++
 +  ReadAllowUnlockFlag (&IsAllowUnlock);
    AsciiSPrint (UnlockAbilityInfo, sizeof (UnlockAbilityInfo),
                 "get_unlock_ability: %d", IsAllowUnlock);
@@ -21834,18 +21984,42 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +6188,10 @@
+@@ -3516,18 +6213,26 @@
+                IsEnforcing () ? "true" : "false");
+   FastbootInfo (DeviceInfo);
+   WaitForTransferComplete ();
+-  AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Device unlocked: %a",
+-               IsUnlocked () ? "true" : "false");
+-  FastbootInfo (DeviceInfo);
+-  WaitForTransferComplete ();
+-  AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Device critical unlocked: %a",
+-               IsUnlockCritical () ? "true" : "false");
+-  FastbootInfo (DeviceInfo);
+-  WaitForTransferComplete ();
++  if (FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Device unlocked: %a",
++                 IsUnlocked () ? "true" : "false");
++    FastbootInfo (DeviceInfo);
++    WaitForTransferComplete ();
++    AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Device critical unlocked: %a",
++                 IsUnlockCritical () ? "true" : "false");
++    FastbootInfo (DeviceInfo);
++    WaitForTransferComplete ();
++  }
+   AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Charger screen enabled: %a",
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
-+  AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "RPMB operations allowed: %a",
-+               mAllowRpmbOperations ? "true" : "false");
-+  FastbootInfo (DeviceInfo);
-+  WaitForTransferComplete ();
++  if (FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "RPMB operations allowed: %a",
++                 mAllowRpmbOperations ? "true" : "false");
++    FastbootInfo (DeviceInfo);
++    WaitForTransferComplete ();
++  }
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +6406,7 @@
+@@ -3742,7 +6447,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -21854,7 +22028,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +6459,7 @@
+@@ -3795,7 +6500,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -21863,7 +22037,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +6490,25 @@
+@@ -3826,15 +6531,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -21894,7 +22068,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +6523,12 @@
+@@ -3849,10 +6564,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -21910,7 +22084,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3921,6 +6597,102 @@
+@@ -3921,6 +6638,107 @@
    return Status;
  }
  
@@ -21981,6 +22155,11 @@
 +  CHAR8 Response[MAX_RSP_SIZE];
 +  CHAR8 Trimmed[MAX_RSP_SIZE];
 +
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootFail ("RPMB unlock unsupported on non-NO_AVB device");
++    return;
++  }
++
 +  OemArgTrim (Arg, Trimmed, sizeof (Trimmed));
 +  if (Trimmed[0] != '\0') {
 +    FastbootFail ("Usage: fastboot oem unlock-go");
@@ -22013,7 +22192,7 @@
  /* Registers all Stock commands, Publishes all stock variables
   * and partitiion sizes. base and size are the respective parameters
   * to the Fastboot Buffer used to store the downloaded image for flashing
-@@ -3986,6 +6758,26 @@
+@@ -3986,6 +6804,26 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -22040,7 +22219,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +6786,7 @@
+@@ -3994,6 +6832,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -22048,14 +22227,16 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +6801,69 @@
+@@ -4008,14 +6847,71 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
 +  AsciiSPrint (MaxFetchSizeStr,
 +                  sizeof (MaxFetchSizeStr), "%lu", (UINT64)MAX_FETCH_SIZE);
 +  FastbootPublishVar ("max-fetch-size", MaxFetchSizeStr);
-+  FastbootPublishVar ("allow-rpmb-operations", AllowRpmbOpsStr);
++  if (FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    FastbootPublishVar ("allow-rpmb-operations", AllowRpmbOpsStr);
++  }
 +  AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
 +                IsScreenLogDisplayEnabled () ? "yes" : "no");
 +  FastbootPublishVar ("log-display", LogDisplayStr);
@@ -22122,7 +22303,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6898,8 @@
+@@ -4050,6 +6946,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -22131,7 +22312,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4080,6 +6930,8 @@
+@@ -4080,6 +6978,8 @@
    for (i = 1; i < FastbootCmdCnt; i++)
      FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
  
@@ -22140,7 +22321,7 @@
    if (IsDynamicPartitionSupport ()) {
      FastbootRegister ("reboot-recovery", CmdRebootRecovery);
      FastbootRegister ("reboot-fastboot", CmdRebootFastboot);
-@@ -4126,3 +6978,9 @@
+@@ -4126,3 +7026,9 @@
  {
    return mState;
  }
@@ -29369,7 +29550,7 @@
    # Qseecom Protocol
    gQcomQseecomProtocolGuid =            { 0xa74862ce, 0x680f, 0x4fe1, { 0xa3, 0x11, 0xdf, 0x41, 0xf4, 0x3, 0x3, 0x91 } }
    # Mdtp Protocol
-@@ -182,3 +195,9 @@
+@@ -182,3 +195,10 @@
    gQcomTokenSpaceGuid.EnableDdrRegion|TRUE|BOOLEAN|0x0001500D
    gQcomTokenSpaceGuid.EnableUpdateRankChannel|FALSE|BOOLEAN|0x0001500E
    gQcomTokenSpaceGuid.EnableForceBootAlternateSlot|TRUE|BOOLEAN|0x0001500F
@@ -29379,6 +29560,7 @@
 +  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn|FALSE|BOOLEAN|0x00015013
 +  gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei|FALSE|BOOLEAN|0x00015014
 +  gQcomTokenSpaceGuid.PcdPablNoAvbSupported|TRUE|BOOLEAN|0x00015015
++  gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions|"odm,product,system,system_ext,system_dlkm,vendor,vendor_dlkm"|VOID*|0x00015016
 --- a/QcomModulePkg/Resources/pabl_i18n.json
 +++ b/QcomModulePkg/Resources/pabl_i18n.json
 @@ -0,0 +1,641 @@

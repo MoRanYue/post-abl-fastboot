@@ -9,6 +9,7 @@
 #include <Library/LinuxLoaderLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PartitionTableUpdate.h>
+#include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
 #include <Library/Recovery.h>
 #include <Library/SuperPartition.h>
@@ -105,15 +106,8 @@ STATIC_ASSERT (sizeof (LP_METADATA_EXTENT) == 24, "LP_METADATA_EXTENT size misma
 STATIC_ASSERT (sizeof (LP_METADATA_PARTITION_GROUP) == 48, "LP_METADATA_PARTITION_GROUP size mismatch");
 STATIC_ASSERT (sizeof (LP_METADATA_BLOCK_DEVICE) == 64, "LP_METADATA_BLOCK_DEVICE size mismatch");
 
-STATIC CONST CHAR8 * CONST mTb522RequiredPartitions[] = {
-  "odm",
-  "product",
-  "system",
-  "system_ext",
-  "system_dlkm",
-  "vendor",
-  "vendor_dlkm",
-};
+STATIC CONST CHAR8 mDefaultSuperRequiredPartitionsCsv[] =
+    "odm,product,system,system_ext,system_dlkm,vendor,vendor_dlkm";
 
 STATIC SUPER_PARTITION_STATE mCachedSuperState;
 
@@ -768,27 +762,63 @@ EvaluateSuperHealth (
     ProbeBuf = NULL;
   }
 
-  /* 4. Required active-slot logical partitions check */
-  for (Idx = 0U; Idx < ARRAY_SIZE (mTb522RequiredPartitions); Idx++) {
-    CHAR8   ExpectedName[SUPER_NAME_MAX_LEN];
-    BOOLEAN Found = FALSE;
-    UINT32  PIdx;
+  /* 4. Required active-slot logical partitions check (per-device CSV PCD) */
+  {
+    CONST CHAR8 *Csv =
+        (CONST CHAR8 *)FixedPcdGetPtr (PcdPablSuperRequiredPartitions);
+    CONST CHAR8 *Cursor;
 
-    AsciiSPrint (ExpectedName, sizeof (ExpectedName), "%a%a",
-                 mTb522RequiredPartitions[Idx], State->ActiveSlotSuffix);
-
-    for (PIdx = 0U; PIdx < State->PartitionCount; PIdx++) {
-      if (AsciiStrCmp (State->Partitions[PIdx].Name, ExpectedName) == 0) {
-        State->Partitions[PIdx].IsRequired = TRUE;
-        Found = TRUE;
-        break;
-      }
+    if ((Csv == NULL) || (Csv[0] == '\0')) {
+      Csv = mDefaultSuperRequiredPartitionsCsv;
     }
 
-    if (!Found && (State->MissingRequiredCount < SUPER_MAX_MISSING)) {
-      AsciiStrCpyS (State->MissingRequired[State->MissingRequiredCount],
-                    SUPER_NAME_MAX_LEN, ExpectedName);
-      State->MissingRequiredCount++;
+    Cursor = Csv;
+    while (*Cursor != '\0') {
+      CHAR8   BaseName[SUPER_NAME_MAX_LEN];
+      CHAR8   ExpectedName[SUPER_NAME_MAX_LEN];
+      UINTN   BaseLen = 0U;
+      BOOLEAN Found = FALSE;
+      UINT32  PIdx;
+
+      while ((*Cursor == ' ') || (*Cursor == '\t') || (*Cursor == ',')) {
+        Cursor++;
+      }
+      if (*Cursor == '\0') {
+        break;
+      }
+
+      while ((*Cursor != '\0') && (*Cursor != ',')) {
+        if ((BaseLen + 1U) < sizeof (BaseName)) {
+          BaseName[BaseLen++] = *Cursor;
+        }
+        Cursor++;
+      }
+      while ((BaseLen > 0U) &&
+             ((BaseName[BaseLen - 1U] == ' ') ||
+              (BaseName[BaseLen - 1U] == '\t'))) {
+        BaseLen--;
+      }
+      BaseName[BaseLen] = '\0';
+      if (BaseLen == 0U) {
+        continue;
+      }
+
+      AsciiSPrint (ExpectedName, sizeof (ExpectedName), "%a%a",
+                   BaseName, State->ActiveSlotSuffix);
+
+      for (PIdx = 0U; PIdx < State->PartitionCount; PIdx++) {
+        if (AsciiStrCmp (State->Partitions[PIdx].Name, ExpectedName) == 0) {
+          State->Partitions[PIdx].IsRequired = TRUE;
+          Found = TRUE;
+          break;
+        }
+      }
+
+      if (!Found && (State->MissingRequiredCount < SUPER_MAX_MISSING)) {
+        AsciiStrCpyS (State->MissingRequired[State->MissingRequiredCount],
+                      SUPER_NAME_MAX_LEN, ExpectedName);
+        State->MissingRequiredCount++;
+      }
     }
   }
 

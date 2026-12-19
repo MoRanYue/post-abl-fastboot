@@ -1536,6 +1536,9 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     EnterFastbootSubmenu (MsgInfo, FASTBOOT_MENU_PAGE_REBOOT);
     return;
   case FASTBOOT_SUBMENU_RPMB:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      return;
+    }
     mWaitForKeyRelease = TRUE;
     EnterFastbootSubmenu (MsgInfo, FASTBOOT_MENU_PAGE_RPMB);
     return;
@@ -1565,27 +1568,52 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     }
     return;
   case RPMB_RESET_ROLLBACK:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      return;
+    }
     StartRpmbResetRollbackFlow ();
     return;
   case RPMB_TOGGLE_REGION:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      return;
+    }
     StartRpmbToggleRegionFlow ();
     return;
   case RPMB_TOGGLE_OEM_UNLOCK:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      return;
+    }
     ToggleRpmbOemUnlockSwitch (MsgInfo);
     return;
   case RPMB_UNLOCK_BOOTLOADER:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      return;
+    }
     StartRpmbLockUnlockFlow (UNLOCK, TRUE);
     return;
   case RPMB_LOCK_BOOTLOADER:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      return;
+    }
     StartRpmbLockUnlockFlow (UNLOCK, FALSE);
     return;
   case RPMB_UNLOCK_CRITICAL:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      return;
+    }
     StartRpmbLockUnlockFlow (UNLOCK_CRITICAL, TRUE);
     return;
   case RPMB_LOCK_CRITICAL:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      return;
+    }
     StartRpmbLockUnlockFlow (UNLOCK_CRITICAL, FALSE);
     return;
   case RPMB_CONFIRM_RESET_ROLLBACK:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      ResumeFastbootMenu ();
+      return;
+    }
     Status = ClearAllRollbackIndices ();
     ResumeFastbootMenu ();
     if (EFI_ERROR (Status)) {
@@ -1598,6 +1626,10 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     }
     return;
   case RPMB_CONFIRM_TOGGLE_REGION:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      ResumeFastbootMenu ();
+      return;
+    }
     {
       CHAR8 NewRegion[32] = "";
       Status = OemPlatformToggleRpmbRegion (GetOemBootOps (),

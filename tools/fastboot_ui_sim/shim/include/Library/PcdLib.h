@@ -11,6 +11,7 @@
 
 CONST VOID *SimGetPcdPtr_PcdSmbiosSystemModel (VOID);
 CONST VOID *SimGetPcdPtr_PcdABLProduct (VOID);
+CONST VOID *SimGetPcdPtr_PcdPablSuperRequiredPartitions (VOID);
 
 BOOLEAN SimGetPcdBool_PcdOemLenovoHasOemOwnInfo (VOID);
 BOOLEAN SimGetPcdBool_PcdOemLenovoHasRpmbRegion (VOID);
