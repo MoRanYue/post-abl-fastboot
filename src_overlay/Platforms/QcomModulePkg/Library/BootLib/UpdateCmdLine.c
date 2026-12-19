@@ -1538,7 +1538,9 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
 
   /* Ignore the EFI_STATUS return value as the default Battery Status = 0 and is
    * not fatal */
-  TargetPauseForBatteryCharge (&BatteryStatus);
+  if (GetStockAblBootConfig (NULL) == NULL || Recovery) {
+    TargetPauseForBatteryCharge (&BatteryStatus);
+  }
 
   if (FfbmStr && FfbmStr[0] != '\0') {
     ParamLen = AsciiStrLen (AndroidBootMode);
@@ -1688,7 +1690,7 @@ UpdateCmdLine (BootParamlist *BootParamlistPtr,
                         BootConfigListHead, ParamLen, 0);
   }
 
-  if (!FlashlessBoot) {
+  if (!FlashlessBoot && GetStockAblBootConfig (NULL) == NULL) {
     GetAudioFrameWork (AudioFrameWork, &AudioFWLen);
     if (AsciiStrLen (AudioFrameWork)) {
        ParamLen = AsciiStrLen (AndroidBootAudioFW);

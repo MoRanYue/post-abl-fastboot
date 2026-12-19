@@ -323,6 +323,9 @@ BootFromTrailingKernel (
   UINT32                  ImageSize = 0;
   PABL_TRAILING_BOOT_META Meta;
   BootInfo                Info = {0};
+  UINT64                  T0;
+  UINT64                  TTrail;
+  UINT64                  TAuth;
 
   ZeroMem (BootPartName, sizeof (BootPartName));
   Status = ResolveBootPartitionForSlot (NULL, BootPartName,
@@ -335,7 +338,9 @@ BootFromTrailingKernel (
     return Status;
   }
 
+  T0 = GetTimerCountms ();
   Status = LoadTrailingBootImage (BootPartName, &ImageBuf, &ImageSize, &Meta);
+  TTrail = GetTimerCountms () - T0;
   if (EFI_ERROR (Status) || (ImageBuf == NULL) || (ImageSize == 0)) {
     DEBUG ((EFI_D_ERROR,
             "BootFromTrailingKernel: LoadTrailingBootImage(%s) failed: %r\n",
@@ -372,11 +377,14 @@ BootFromTrailingKernel (
     }
   }
 
+  T0 = GetTimerCountms ();
   Status = LoadImageAndAuth (&Info, FALSE, FALSE
 #ifndef USE_DUMMY_BCC
                             , &BccParamsRecvdFromAVB
 #endif
                             );
+  TAuth = GetTimerCountms () - T0;
+  DEBUG ((EFI_D_WARN, "[PABL-TIME] tk: trail=%lu auth=%lu\n", TTrail, TAuth));
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "BootFromTrailingKernel: LoadImageAndAuth failed: %r\n",
@@ -422,6 +430,13 @@ ConnectAllBlockDevices (VOID)
                                     &HandleCount, &Handles);
   if (!EFI_ERROR (Status) && Handles != NULL) {
     for (UINTN Index = 0; Index < HandleCount; Index++) {
+      EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
+      Status = gBS->HandleProtocol (Handles[Index], &gEfiBlockIoProtocolGuid,
+                                    (VOID **)&BlkIo);
+      if (!EFI_ERROR (Status) && BlkIo != NULL && BlkIo->Media != NULL &&
+          BlkIo->Media->LogicalPartition) {
+        continue;
+      }
       gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
     }
     gBS->FreePool (Handles);
@@ -440,6 +455,8 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   CHAR8 SilentBootMode = NON_SILENT_MODE;
   /* MultiSlot Boot */
   BOOLEAN MultiSlotBoot = FALSE;
+
+  UINT64 T0, TC, TCfg, TBan, TDev, TPtn, TBrd, TPrev;
 
   DEBUG ((EFI_D_WARN, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
 
@@ -460,10 +477,13 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   StackGuardChkSetup ();
 
   BootStatsSetTimeStamp (BS_BL_START);
+  T0 = GetTimerCountms ();
 
   ConnectAllBlockDevices ();
+  TC = GetTimerCountms ();
 
   ConsumePostAblOneShotAndInitCfg (&OneShotAction);
+  TCfg = GetTimerCountms ();
   if (IsBootHwWdogEnabled ()) {
     UINT32 WdogMs = FixedPcdGet32 (PcdBootHwWdogTimeoutMs);
     UINT64 SetRet = 0;
@@ -481,11 +501,13 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
             "LinuxLoader: HW WDOG guard disarmed (misc override off)\n"));
   }
   DisplayBootExecutingOverlay ();
+  TBan = GetTimerCountms ();
 
   CaptureStockAblHandoff ();
 
   // Initialize verified boot & Read Device Info (non-fatal)
   Status = DeviceInfoInit ();
+  TDev = GetTimerCountms ();
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Initialize the device info failed (non-fatal): %r\n", Status));
   }
@@ -508,6 +530,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
       }
     }
   }
+  TPtn = GetTimerCountms ();
 
   FastbootHotkey = OemPlatformGetFastbootHotkey ();
 
@@ -611,6 +634,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 
   /* Populate board data required for fastboot, dtb selection and cmd line (non-fatal) */
   Status = BoardInit ();
+  TBrd = GetTimerCountms ();
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Error finding board information (non-fatal): %r\n", Status));
   }
@@ -638,6 +662,11 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
           BootIntoFastboot, BootIntoRecovery));
 
   FlushPrevLogsToLogFs ();
+  TPrev = GetTimerCountms ();
+  DEBUG ((EFI_D_WARN,
+          "[PABL-TIME] ll: e=%lu c=%lu cfg=%lu b=%lu d=%lu p=%lu brd=%lu prv=%lu\n",
+          T0, TC - T0, TCfg - TC, TBan - TCfg, TDev - TBan,
+          TPtn - TDev, TBrd - TPtn, TPrev - TBrd));
 
   if (!BootIntoFastboot) {
     if (OneShotAction == POST_ABL_ONESHOT_ESP) {

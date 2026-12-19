@@ -85,7 +85,7 @@
  BOOLEAN IsABRetryCountUpdateRequired (VOID)
  {
   BOOLEAN BatteryStatus;
-@@ -248,28 +209,243 @@
+@@ -248,28 +209,260 @@
  
   **/
  
@@ -203,6 +203,9 @@
 +  UINT32                  ImageSize = 0;
 +  PABL_TRAILING_BOOT_META Meta;
 +  BootInfo                Info = {0};
++  UINT64                  T0;
++  UINT64                  TTrail;
++  UINT64                  TAuth;
 +
 +  ZeroMem (BootPartName, sizeof (BootPartName));
 +  Status = ResolveBootPartitionForSlot (NULL, BootPartName,
@@ -215,7 +218,9 @@
 +    return Status;
 +  }
 +
++  T0 = GetTimerCountms ();
 +  Status = LoadTrailingBootImage (BootPartName, &ImageBuf, &ImageSize, &Meta);
++  TTrail = GetTimerCountms () - T0;
 +  if (EFI_ERROR (Status) || (ImageBuf == NULL) || (ImageSize == 0)) {
 +    DEBUG ((EFI_D_ERROR,
 +            "BootFromTrailingKernel: LoadTrailingBootImage(%s) failed: %r\n",
@@ -252,11 +257,14 @@
 +    }
 +  }
 +
++  T0 = GetTimerCountms ();
 +  Status = LoadImageAndAuth (&Info, FALSE, FALSE
 +#ifndef USE_DUMMY_BCC
 +                            , &BccParamsRecvdFromAVB
 +#endif
 +                            );
++  TAuth = GetTimerCountms () - T0;
++  DEBUG ((EFI_D_WARN, "[PABL-TIME] tk: trail=%lu auth=%lu\n", TTrail, TAuth));
 +  if (EFI_ERROR (Status)) {
 +    DEBUG ((EFI_D_ERROR,
 +            "BootFromTrailingKernel: LoadImageAndAuth failed: %r\n",
@@ -302,6 +310,13 @@
 +                                    &HandleCount, &Handles);
 +  if (!EFI_ERROR (Status) && Handles != NULL) {
 +    for (UINTN Index = 0; Index < HandleCount; Index++) {
++      EFI_BLOCK_IO_PROTOCOL *BlkIo = NULL;
++      Status = gBS->HandleProtocol (Handles[Index], &gEfiBlockIoProtocolGuid,
++                                    (VOID **)&BlkIo);
++      if (!EFI_ERROR (Status) && BlkIo != NULL && BlkIo->Media != NULL &&
++          BlkIo->Media->LogicalPartition) {
++        continue;
++      }
 +      gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
 +    }
 +    gBS->FreePool (Handles);
@@ -334,6 +349,8 @@
 -  DEBUG ((EFI_D_VERBOSE, "LinuxLoaderEntry Address: 0x%llx\n",
 -         (UINTN)LinuxLoaderEntry));
 +
++  UINT64 T0, TC, TCfg, TBan, TDev, TPtn, TBrd, TPrev;
++
 +  DEBUG ((EFI_D_WARN, "Loader Build Info: %a %a\n", __DATE__, __TIME__));
 +
 +  if (PablGhWdogIsEnabled ()) {
@@ -342,7 +359,7 @@
  
    BootStatsSetInitTimeStamp ();
  
-@@ -278,66 +454,94 @@
+@@ -278,66 +471,100 @@
    if (Status != EFI_SUCCESS) {
      DEBUG ((EFI_D_ERROR, "Unable to Allocate memory for Unsafe Stack: %r\n",
              Status));
@@ -353,6 +370,7 @@
    StackGuardChkSetup ();
  
    BootStatsSetTimeStamp (BS_BL_START);
++  T0 = GetTimerCountms ();
  
 -  /* Check if memory card is present; goto flashless if not */
 -  Status = gBS->LocateProtocol (&gEfiMemCardInfoProtocolGuid, NULL,
@@ -363,8 +381,10 @@
 -    /* In flashless boot avoid all access to secondary storage during boot */
 -    goto flashless_boot;
 +  ConnectAllBlockDevices ();
++  TC = GetTimerCountms ();
 +
 +  ConsumePostAblOneShotAndInitCfg (&OneShotAction);
++  TCfg = GetTimerCountms ();
 +  if (IsBootHwWdogEnabled ()) {
 +    UINT32 WdogMs = FixedPcdGet32 (PcdBootHwWdogTimeoutMs);
 +    UINT64 SetRet = 0;
@@ -382,12 +402,14 @@
 +            "LinuxLoader: HW WDOG guard disarmed (misc override off)\n"));
    }
 +  DisplayBootExecutingOverlay ();
++  TBan = GetTimerCountms ();
++
++  CaptureStockAblHandoff ();
  
 -  // Initialize verified boot & Read Device Info
-+  CaptureStockAblHandoff ();
-+
 +  // Initialize verified boot & Read Device Info (non-fatal)
    Status = DeviceInfoInit ();
++  TDev = GetTimerCountms ();
    if (Status != EFI_SUCCESS) {
 -    DEBUG ((EFI_D_ERROR, "Initialize the device info failed: %r\n", Status));
 -    goto stack_guard_update_default;
@@ -415,6 +437,7 @@
 +      }
 +    }
    }
++  TPtn = GetTimerCountms ();
  
 -  UpdatePartitionEntries ();
 -  /*Check for multislot boot support*/
@@ -474,7 +497,7 @@
    }
  
    switch (BootReason) {
-@@ -346,34 +550,38 @@
+@@ -346,34 +573,38 @@
      break;
    case RECOVERY_MODE:
      BootIntoRecovery = TRUE;
@@ -523,7 +546,7 @@
      }
      break;
    case SILENT_MODE:
-@@ -391,7 +599,7 @@
+@@ -391,7 +622,7 @@
    default:
      if (BootReason != NORMAL_MODE) {
        DEBUG ((EFI_D_ERROR,
@@ -532,7 +555,7 @@
               BootReason));
      }
      break;
-@@ -401,84 +609,118 @@
+@@ -401,84 +632,124 @@
    if (Status != EFI_SUCCESS)
      DEBUG ((EFI_D_VERBOSE, "RecoveryInit failed ignore: %r\n", Status));
  
@@ -554,6 +577,7 @@
 -  /* Populate board data required for fastboot, dtb selection and cmd line */
 +  /* Populate board data required for fastboot, dtb selection and cmd line (non-fatal) */
    Status = BoardInit ();
++  TBrd = GetTimerCountms ();
    if (Status != EFI_SUCCESS) {
 -    DEBUG ((EFI_D_ERROR, "Error finding board information: %r\n", Status));
 -    return Status;
@@ -605,14 +629,19 @@
 +      BootIntoFastboot = FALSE;
      }
 +  }
-+
+ 
+-    BootLinux (&Info);
 +  DEBUG ((EFI_D_WARN, "KeyPress:%u, FastbootHotkey:%u, BootReason:%u, SilentBoot:%u\n",
 +          KeyPressed, FastbootHotkey, BootReason, SilentBootMode));
 +  DEBUG ((EFI_D_WARN, "Fastboot=%d, Recovery:%d\n",
 +          BootIntoFastboot, BootIntoRecovery));
- 
--    BootLinux (&Info);
++
 +  FlushPrevLogsToLogFs ();
++  TPrev = GetTimerCountms ();
++  DEBUG ((EFI_D_WARN,
++          "[PABL-TIME] ll: e=%lu c=%lu cfg=%lu b=%lu d=%lu p=%lu brd=%lu prv=%lu\n",
++          T0, TC - T0, TCfg - TC, TBan - TCfg, TDev - TBan,
++          TPtn - TDev, TBrd - TPtn, TPrev - TBrd));
 +
 +  if (!BootIntoFastboot) {
 +    if (OneShotAction == POST_ABL_ONESHOT_ESP) {
@@ -864,15 +893,24 @@
  EFIChipInfoVersionType BoardPlatformChipVersion (VOID);
 --- a/QcomModulePkg/Include/Library/BootLinux.h
 +++ b/QcomModulePkg/Include/Library/BootLinux.h
-@@ -247,6 +247,7 @@
+@@ -195,6 +195,7 @@
+   BOOLEAN HasBootInitRamdisk;
+   BOOLEAN HasPvmFw;
+   UINT32 PvmFwSizeActual;
++  UINT32 InitBootImageSizeActual;
+ } BootInfo;
+ 
+ typedef struct BootLinuxParamlist {
+@@ -247,6 +248,8 @@
  
    //Kernel size rounded off based on the page size
    UINT32 KernelSizeActual;
++  UINT32 KernelLoadedBytes;
 +  UINT32 TotalRamdiskSize;
    UINT32 FinalBootConfigLen;
  
    CHAR8 *FinalCmdLine;
-@@ -327,4 +328,57 @@
+@@ -327,4 +330,58 @@
  BOOLEAN IsLVBootslotEnabled (VOID);
  BOOLEAN BootCpuSelectionEnabled (VOID);
  BOOLEAN IsDDRSupportsSCTConfig (VOID);
@@ -888,6 +926,7 @@
 +CONST CHAR8 *GetStockAblCmdLine (VOID);
 +CONST CHAR8 *GetStockAblBootConfig (OUT UINT32 *Len OPTIONAL);
 +UINT64 GetStockAblFdtAddr (VOID);
++BOOLEAN HasStockAblFdt (VOID);
 +
 +#define NO_AVB_ROT_SRC_MAX_LEN 32
 +#define NO_AVB_MAX_OEM_PK_SIZE 2048
@@ -2762,7 +2801,7 @@
  
  #ifndef DISABLE_KERNEL_PROTOCOL
  #include <Protocol/EFIKernelInterface.h>
-@@ -103,6 +116,640 @@
+@@ -103,6 +116,651 @@
  UINT32 NumUpdPartitions;
  BOOLEAN UpdRamPartitionsAvail = FALSE;
  
@@ -2773,6 +2812,7 @@
 +STATIC UINT32 mStockAblBootConfigLen = 0;
 +STATIC VOID *mStockAblFdtBlob = NULL;
 +STATIC UINT32 mStockAblFdtSize = 0;
++STATIC UINT64 mStockAblFdtPreloadedAt = 0;
 +STATIC UINT32 mStockAblInitrdPropLen = 8;
 +
 +STATIC BOOLEAN
@@ -3056,6 +3096,16 @@
 +  )
 +{
 +  return mStockAblFdtAddr;
++}
++
++BOOLEAN
++HasStockAblFdt (
++  VOID
++  )
++{
++  return (mStockAblFdtBlob != NULL &&
++          mStockAblFdtSize > 0 &&
++          mStockAblFdtSize < DT_SIZE_2MB);
 +}
 +
 +STATIC BOOLEAN
@@ -3403,7 +3453,7 @@
  STATIC VOID
  SetLinuxBootCpu (UINT32 BootCpu)
  {
-@@ -173,6 +820,11 @@
+@@ -173,6 +831,11 @@
    EFI_STATUS Status;
    EFI_STATUS SizeStatus;
    UINTN DataSize = 0;
@@ -3415,7 +3465,7 @@
  
    DataSize = sizeof (*KernelLoadAddr);
    Status = gRT->GetVariable ((CHAR16 *)L"KernelBaseAddr", &gQcomTokenSpaceGuid,
-@@ -182,8 +834,34 @@
+@@ -182,8 +845,34 @@
    SizeStatus = gRT->GetVariable ((CHAR16 *)L"KernelSize", &gQcomTokenSpaceGuid,
                                NULL, &DataSize, KernelSizeReserved);
  
@@ -3452,7 +3502,7 @@
  }
  
  #ifdef ENABLE_EARLY_SERVICES
-@@ -319,13 +997,22 @@
+@@ -319,13 +1008,22 @@
       and DT maximum supported size. This allows best possible utilization
       of buffer for kernel relocation and take care of dynamic change in size
       of ramdisk. Add pagesize as a buffer space */
@@ -3482,7 +3532,7 @@
    BootParamlistPtr->DeviceTreeLoadAddr = (BootParamlistPtr->RamdiskLoadAddr -
                                            (DT_SIZE_2MB +
                                            BootParamlistPtr->PageSize));
-@@ -444,7 +1131,7 @@
+@@ -444,7 +1142,7 @@
      }
    }
  
@@ -3491,7 +3541,23 @@
    PartitionNameLen = AsciiStrLen (PartitionNameAscii);
    if (Info->MultiSlotBoot)
      PartitionNameLen -= (MAX_SLOT_SUFFIX_SZ - 1);
-@@ -1196,6 +1883,1115 @@
+@@ -930,6 +1628,7 @@
+       return RETURN_OUT_OF_RESOURCES;
+     }
+     Kptr = (Kernel64Hdr *) BootParamlistPtr->KernelLoadAddr;
++    BootParamlistPtr->KernelLoadedBytes = OutLen;
+     DEBUG ((EFI_D_INFO, "Decompressing kernel image total time: %lu ms\n",
+                          GetTimerCountms () - DecompressStartTime));
+   } else {
+@@ -966,6 +1665,7 @@
+     }
+     gBS->CopyMem ((VOID *)BootParamlistPtr->KernelLoadAddr, (VOID *)Kptr,
+                  BootParamlistPtr->KernelSize);
++    BootParamlistPtr->KernelLoadedBytes = BootParamlistPtr->KernelSize;
+   }
+ 
+   if (Kptr->magic_64 != KERNEL64_HDR_MAGIC) {
+@@ -1196,6 +1896,1136 @@
  }
  #endif
  
@@ -3643,12 +3709,14 @@
 +  INT32 ChosenOff;
 +  UINT64 RamdiskEnd = RamdiskStart + (UINT64)RamdiskSize;
 +
-+  if (mStockAblFdtBlob == NULL || mStockAblFdtSize == 0 ||
-+      mStockAblFdtSize >= DT_SIZE_2MB || TargetFdt == NULL) {
++  if (!HasStockAblFdt () || TargetFdt == NULL) {
 +    return EFI_NOT_FOUND;
 +  }
 +
-+  CopyMem (TargetFdt, mStockAblFdtBlob, mStockAblFdtSize);
++  if (mStockAblFdtPreloadedAt != (UINT64)(UINTN)TargetFdt) {
++    CopyMem (TargetFdt, mStockAblFdtBlob, mStockAblFdtSize);
++  }
++  mStockAblFdtPreloadedAt = 0;
 +  Ret = fdt_open_into (TargetFdt, TargetFdt, DT_SIZE_2MB);
 +  if (Ret != 0) {
 +    DEBUG ((EFI_D_ERROR, "BootLinux: StockABL fdt_open_into failed: %d\n", Ret));
@@ -3857,10 +3925,29 @@
 +      return FALSE;
 +    }
 +
-+    for (K = 0; K < MatchLen; K++) {
-+      Dst[Out + K] = Dst[Out - Offset + K];
++    if (Offset >= MatchLen) {
++      CopyMem (Dst + Out, Dst + Out - Offset, MatchLen);
++      Out += MatchLen;
++    } else if (Offset >= 8U) {
++      UINTN Rem = MatchLen;
++      while (Rem >= 8U) {
++        CopyMem (Dst + Out, Dst + Out - Offset, 8U);
++        Out += 8U;
++        Rem -= 8U;
++      }
++      for (K = 0; K < Rem; K++) {
++        Dst[Out + K] = Dst[Out - Offset + K];
++      }
++      Out += Rem;
++    } else if (Offset == 1U) {
++      SetMem (Dst + Out, MatchLen, Dst[Out - 1U]);
++      Out += MatchLen;
++    } else {
++      for (K = 0; K < MatchLen; K++) {
++        Dst[Out + K] = Dst[Out - Offset + K];
++      }
++      Out += MatchLen;
 +    }
-+    Out += MatchLen;
 +  }
 +
 +  *OutLen = Out;
@@ -4607,13 +4694,14 @@
  STATIC EFI_STATUS
  LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
  {
-@@ -1285,6 +3081,191 @@
+@@ -1285,6 +3115,197 @@
  
    RamdiskLoadAddr +=BootParamlistPtr->RamdiskSize;
  
 +  if (Info->HeaderVersion >= BOOT_HEADER_VERSION_THREE &&
 +      !Info->BootIntoRecovery &&
 +      ShouldStripFirstStageAvb (Info)) {
++    UINT64 TFl0 = GetTimerCountms (), TFl1 = TFl0, TIl1 = TFl0, TCp1;
 +    CHAR8 FstabPath[96];
 +    UINT8 *OrigFstab = NULL;
 +    UINTN OrigFstabLen = 0;
@@ -4628,6 +4716,7 @@
 +          (UINTN)BootParamlistPtr->VendorRamdiskSize,
 +          FstabPath, sizeof (FstabPath),
 +          &OrigFstab, &OrigFstabLen)) {
++      TFl1 = GetTimerCountms ();
 +      if (StripAvbFromFstab (
 +            (CONST CHAR8 *)OrigFstab, OrigFstabLen,
 +            &PatchedFstab, &PatchedFstabLen,
@@ -4657,6 +4746,7 @@
 +              (CONST UINT8 *)(RamdiskImageBuffer + BootParamlistPtr->RamdiskOffset),
 +              (UINTN)BootParamlistPtr->RamdiskSize,
 +              &InitCpioBuf, &InitCpioLen, &InitCpioAllocated)) {
++          TIl1 = GetTimerCountms ();
 +          CONST UINT8 *OrigInit = NULL;
 +          UINTN OrigInitSize = 0;
 +          CONST UINT8 *OrigRealInit = NULL;
@@ -4769,6 +4859,9 @@
 +            DEBUG ((EFI_D_WARN,
 +                    "BootLinux: appended no-vbmeta CPIO overlay for %a (patched=%u emmc_skipped=%u mode=%a execv=%u oem_init=%u erofs=%uB cpio=%uB)\n",
 +                    FstabPath, PatchedLines, CommentedEmmc, InitHookMode, InitExecvHits, OemInitPatchHits, (UINT32)ErofsImgLen, (UINT32)CpioLen));
++            TCp1 = GetTimerCountms ();
++            DEBUG ((EFI_D_WARN, "[PABL-TIME] cpio: flz=%lu ilz=%lu rest=%lu\n",
++                    TFl1 - TFl0, TIl1 - TFl1, TCp1 - TIl1));
 +          } else {
 +            DEBUG ((EFI_D_ERROR,
 +                    "BootLinux: no room for CPIO overlay (%uB)\n",
@@ -4799,7 +4892,7 @@
  #ifdef PVMFW_BCC
    PvmFwLoadAddr = BootParamlistPtr->PvmFwLoadAddr;
  
-@@ -1351,20 +3332,140 @@
+@@ -1351,20 +3372,140 @@
          VDtbSizePageAligned+
          VRamdiskTablesizePageAligned);
  
@@ -4954,7 +5047,7 @@
      }
  
      if (End == 0) {
-@@ -1374,13 +3475,25 @@
+@@ -1374,13 +3515,25 @@
        TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
      }
    }
@@ -4986,7 +5079,7 @@
    }
  
    return EFI_SUCCESS;
-@@ -1552,6 +3665,54 @@
+@@ -1552,6 +3705,54 @@
    return EFI_SUCCESS;
  }
  
@@ -5041,7 +5134,7 @@
  EFI_STATUS
  BootLinux (BootInfo *Info)
  {
-@@ -1571,14 +3732,15 @@
+@@ -1571,14 +3772,15 @@
    /*Boot Image header information variables*/
    CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
    BOOLEAN IsModeSwitch = FALSE;
@@ -5059,7 +5152,15 @@
    VOID *StackBase = NULL;
    VOID **StackCurrent = NULL;
  #endif
-@@ -1782,6 +3944,14 @@
+@@ -1591,6 +3793,7 @@
+   INT32 Fragment = 0;
+   INT32 Node = 0;
+ 
++  UINT64 TBoot0 = GetTimerCountms (), TGz0, TGz1, TDtb1, TCmd1, TRd1, TLogo1;
+   if (Info == NULL) {
+     DEBUG ((EFI_D_ERROR, "BootLinux: invalid parameter Info\n"));
+     return EFI_INVALID_PARAMETER;
+@@ -1782,8 +3985,18 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
@@ -5072,9 +5173,13 @@
 +          (UINT64)BootParamlistPtr.DeviceTreeLoadAddr));
 +
    SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
++  TGz0 = GetTimerCountms ();
    Status = GZipPkgCheck (&BootParamlistPtr);
++  TGz1 = GetTimerCountms ();
    if (Status != EFI_SUCCESS) {
-@@ -1835,6 +4005,15 @@
+     return Status;
+   }
+@@ -1835,11 +4048,28 @@
        (EFI_D_VERBOSE, "Device Tree Load Address: 0x%x\n",
                               BootParamlistPtr.DeviceTreeLoadAddr));
  
@@ -5090,7 +5195,27 @@
    if (AsciiStrStr (BootParamlistPtr.CmdLine, "root=")) {
      BootDevImage = TRUE;
    }
-@@ -1882,18 +4061,103 @@
+ 
+-  Status = DTBImgCheckAndAppendDT (Info, &BootParamlistPtr);
++  if (HasStockAblFdt ()) {
++    CopyMem ((VOID *)BootParamlistPtr.DeviceTreeLoadAddr,
++             mStockAblFdtBlob, mStockAblFdtSize);
++    mStockAblFdtPreloadedAt = (UINT64)BootParamlistPtr.DeviceTreeLoadAddr;
++    Status = EFI_SUCCESS;
++  } else {
++    Status = DTBImgCheckAndAppendDT (Info, &BootParamlistPtr);
++  }
++  TDtb1 = GetTimerCountms ();
+   if (Status != EFI_SUCCESS) {
+     return Status;
+   }
+@@ -1877,23 +4107,110 @@
+   Status = UpdateCmdLine (&BootParamlistPtr, FfbmStr, Recovery, FlashlessBoot,
+                     AlarmBoot, Info->VBCmdLine, Info->HeaderVersion,
+                     SilentBootMode);
++  TCmd1 = GetTimerCountms ();
+   if (EFI_ERROR (Status)) {
+     DEBUG ((EFI_D_ERROR, "Error updating cmdline. Device Error %r\n", Status));
      return Status;
    }
  
@@ -5178,6 +5303,7 @@
 +  }
 +
    Status = LoadAddrAndDTUpdate (Info, &BootParamlistPtr);
++  TRd1 = GetTimerCountms ();
    if (Status != EFI_SUCCESS &&
            BoardPlatformType () != EFI_PLATFORMINFO_TYPE_RUMI) {
         return Status;
@@ -5196,7 +5322,7 @@
    if (BootParamlistPtr.BootingWith32BitKernel &&
        sizeof (UINTN) != 4) {
      Status = gBS->LocateProtocol (&gQcomScmModeSwithProtocolGuid, NULL,
-@@ -1908,24 +4172,35 @@
+@@ -1908,24 +4225,35 @@
  
    if ((Status != EFI_SUCCESS) ||
        (KernIntf == NULL)) {
@@ -5246,7 +5372,7 @@
    }
  #endif
  
-@@ -1933,58 +4208,140 @@
+@@ -1933,58 +4261,160 @@
      SetLinuxBootCpu (BootCpuId);
    }
  
@@ -5308,6 +5434,11 @@
 +      DisplayBootUpdateHintOverlay ();
 +    }
 +    FreeBootLogoBltBuffer ();
++    TLogo1 = GetTimerCountms ();
++    DEBUG ((EFI_D_WARN,
++            "[PABL-TIME] boot: gz=%lu dtb=%lu cmd=%lu rd=%lu logo=%lu tot=%lu\n",
++            TGz1 - TGz0, TDtb1 - TGz1, TCmd1 - TDtb1,
++            TRd1 - TCmd1, TLogo1 - TRd1, TLogo1 - TBoot0));
 +    /*Shut down UEFI boot services*/
 +    Status = ShutdownUefiBootServices ();
 +    if (EFI_ERROR (Status)) {
@@ -5386,19 +5517,34 @@
 +      ArmDisableAsynchronousAbort ();
 +
 +      if (KernelEntry != 0 && KernelSizeReserved > 0) {
-+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelEntry,
-+                                           (UINTN)KernelSizeReserved);
++        UINT64 KMax = (DtbAddr > KernelEntry) ? (DtbAddr - KernelEntry) : KernelSizeReserved;
++        UINT64 KFlush = BootParamlistPtr.KernelLoadedBytes
++                            ? (UINT64)BootParamlistPtr.KernelLoadedBytes
++                            : (UINT64)BootParamlistPtr.KernelSizeActual;
++        KFlush = (KFlush + 4095ULL) & ~4095ULL;
++        if (KFlush == 0 || KFlush > KMax) {
++          KFlush = KMax;
++        }
++        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelEntry, (UINTN)KFlush);
 +      }
 +      if (BootParamlistPtr.RamdiskLoadAddr != 0 && RamdiskFlushSize > 0) {
 +        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)BootParamlistPtr.RamdiskLoadAddr,
-+                                           RamdiskFlushSize);
++                                           (RamdiskFlushSize + 4095U) & ~4095U);
 +      }
 +      if (DtbAddr != 0) {
-+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)DtbAddr, DT_SIZE_2MB);
++        UINTN DtFlush = (FdtSz > 0 && FdtSz < DT_SIZE_2MB)
++                            ? ((UINTN)(FdtSz + 4095U) & ~4095U)
++                            : DT_SIZE_2MB;
++        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)DtbAddr, DtFlush);
 +      }
 +      if (KernelLogArea.Address != 0 && KernelLogArea.Length > 0) {
-+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelLogArea.Address,
-+                                           (UINTN)KernelLogArea.Length);
++        if (IsRecordEarlyKlogEnabled () || KernelLogArea.Length < 0x120000ULL) {
++          WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelLogArea.Address,
++                                             (UINTN)KernelLogArea.Length);
++        } else {
++          WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)(KernelLogArea.Address + 0x100000ULL),
++                                             0x20000U);
++        }
 +      }
 +      WriteBackDataCacheRange ((VOID *)(UINTN)JumpToKernel64, 4096U);
 +      ArmInvalidateInstructionCache ();
@@ -5901,16 +6047,19 @@
  #include <Library/UefiBootServicesTableLib.h>
  #include <Library/UpdateDeviceTree.h>
  #include <Protocol/GraphicsOutput.h>
-@@ -77,7 +78,7 @@
+@@ -77,7 +78,10 @@
  
  STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL *GraphicsOutputProtocol;
  STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL *LogoBlt;
 -STATIC EFI_HII_FONT_PROTOCOL  *gHiiFont = NULL;
++STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL *LogoBandBlt;
++STATIC UINT32 LogoBandY;
++STATIC UINT32 LogoBandHeight;
 +STATIC EFI_HII_FONT_PROTOCOL *gHiiFont = NULL;
  
  STATIC CHAR16 *mFactorName[] = {
          [1] = (CHAR16 *)L"",        [2] = (CHAR16 *)SYSFONT_2x,
-@@ -96,33 +97,45 @@
+@@ -96,33 +100,45 @@
          [BGR_BLUE] = {0xff, 0x00, 0x00, 0x00},
          [BGR_CYAN] = {0xff, 0xff, 0x00, 0x00},
          [BGR_SILVER] = {0xc0, 0xc0, 0xc0, 0x00},
@@ -5972,7 +6121,7 @@
    Width = GraphicsOutputProtocol->Mode->Info->HorizontalResolution;
    if (!Width)
      DEBUG ((EFI_D_ERROR, "Failed to get the width of the screen.\n"));
-@@ -133,28 +146,14 @@
+@@ -133,28 +149,14 @@
  STATIC UINT32 GetResolutionHeight (VOID)
  {
    STATIC UINT32 Height;
@@ -6004,8 +6153,142 @@
    Height = GraphicsOutputProtocol->Mode->Info->VerticalResolution;
    if (!Height)
      DEBUG ((EFI_D_ERROR, "Failed to get the height of the screen.\n"));
-@@ -258,7 +257,7 @@
+@@ -162,6 +164,97 @@
+   return Height;
+ }
+ 
++STATIC VOID FreeBootLogoBand (VOID)
++{
++  if (LogoBandBlt != NULL) {
++    FreePool (LogoBandBlt);
++    LogoBandBlt = NULL;
++  }
++  LogoBandY = 0U;
++  LogoBandHeight = 0U;
++}
++
++STATIC VOID RestoreBootLogoBand (VOID)
++{
++  EFI_STATUS Status;
++  UINT32 Width;
++  UINT32 Height;
++
++  if ((LogoBandBlt == NULL) || (LogoBandHeight == 0U)) {
++    return;
++  }
++
++  Width = GetResolutionWidth ();
++  Height = GetResolutionHeight ();
++  if (!Width || !Height || (LogoBandY >= Height)) {
++    FreeBootLogoBand ();
++    return;
++  }
++
++  Status = GraphicsOutputProtocol->Blt (
++      GraphicsOutputProtocol, LogoBandBlt, EfiBltBufferToVideo, 0, 0, 0,
++      LogoBandY, Width, LogoBandHeight,
++      Width * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
++  if (EFI_ERROR (Status)) {
++    FreeBootLogoBand ();
++  }
++}
++
++STATIC EFI_STATUS BackUpBootLogoBand (IN UINT32 BandY, IN UINT32 BandHeight)
++{
++  EFI_STATUS Status;
++  UINT32 Width;
++  UINT32 Height;
++  UINT64 BufferSize;
++
++  if (LogoBlt != NULL) {
++    return EFI_SUCCESS;
++  }
++  if (LogoBandBlt != NULL) {
++    if ((BandY >= LogoBandY) && (BandHeight <= LogoBandHeight) &&
++        ((BandY - LogoBandY) <= (LogoBandHeight - BandHeight))) {
++      return EFI_SUCCESS;
++    }
++    return BackUpBootLogoBltBuffer ();
++  }
++
++  Width = GetResolutionWidth ();
++  Height = GetResolutionHeight ();
++  if (!Width || !Height || (BandY >= Height) || (BandHeight == 0U)) {
++    return EFI_UNSUPPORTED;
++  }
++  if (BandHeight > (Height - BandY)) {
++    BandHeight = Height - BandY;
++  }
++
++  if (BandHeight > DivU64x64Remainder ((UINTN)~0, Width, NULL)) {
++    return EFI_UNSUPPORTED;
++  }
++  BufferSize = MultU64x64 (Width, BandHeight);
++  if (BufferSize >
++      DivU64x32 ((UINTN)~0, sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL))) {
++    return EFI_UNSUPPORTED;
++  }
++
++  LogoBandBlt = AllocatePool ((UINTN)BufferSize *
++                              sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
++  if (LogoBandBlt == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  Status = GraphicsOutputProtocol->Blt (
++      GraphicsOutputProtocol, LogoBandBlt, EfiBltVideoToBltBuffer, 0, BandY, 0,
++      0, Width, BandHeight, Width * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
++  if (EFI_ERROR (Status)) {
++    FreeBootLogoBand ();
++    return Status;
++  }
++
++  LogoBandY = BandY;
++  LogoBandHeight = BandHeight;
++  return EFI_SUCCESS;
++}
++
+ EFI_STATUS BackUpBootLogoBltBuffer (VOID)
+ {
+   EFI_STATUS Status;
+@@ -173,6 +266,11 @@
+   if (LogoBlt)
+     return EFI_SUCCESS;
+ 
++  if (LogoBandBlt != NULL) {
++    RestoreBootLogoBand ();
++    FreeBootLogoBand ();
++  }
++
+   Width = GetResolutionWidth ();
+   Height = GetResolutionHeight ();
+   if (!Width || !Height) {
+@@ -196,8 +294,8 @@
+     return EFI_UNSUPPORTED;
    }
+ 
+-  LogoBlt = AllocateZeroPool ((UINTN)BufferSize *
+-                              sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
++  LogoBlt = AllocatePool ((UINTN)BufferSize *
++                          sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+   if (LogoBlt == NULL) {
+     return EFI_OUT_OF_RESOURCES;
+   }
+@@ -224,6 +322,9 @@
+ 
+   /* Return directly if the boot logo bit buffer is null */
+   if (!LogoBlt) {
++    if (LogoBandBlt != NULL) {
++      RestoreBootLogoBand ();
++    }
+     return;
+   }
+ 
+@@ -256,9 +357,10 @@
+     FreePool (LogoBlt);
+     LogoBlt = NULL;
+   }
++  FreeBootLogoBand ();
  }
  
 -STATIC UINT32 GetDisplayMode  (VOID)
@@ -6013,7 +6296,7 @@
  {
    if (GetResolutionWidth () < GetResolutionHeight ()) {
      return PORTRAIT_MODE;
-@@ -267,51 +266,71 @@
+@@ -267,51 +369,71 @@
    return HORIZONTAL_MODE;
  }
  
@@ -6067,21 +6350,21 @@
    UINT32 FontBaseHeight = EFI_GLYPH_HEIGHT;
 -  UINT32 MaxRow = 0;
 -  EFI_IMAGE_OUTPUT *Blt = NULL;
--
+ 
 -  Status = gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL,
 -                               (VOID **) &gHiiFont);
 -  if (EFI_ERROR (Status)) {
 -    return MaxRow;
--  }
- 
++  if (EFI_ERROR (EnsureHiiFont ())) {
++    return 0;
+   }
+-
 -  Status = gHiiFont->GetGlyph (gHiiFont, 'a', NULL, &Blt, NULL);
 -  if (!EFI_ERROR (Status)) {
 -    if (Blt) {
 -      FontBaseHeight = Blt->Height;
 -    }
-+  if (EFI_ERROR (EnsureHiiFont ())) {
-+    return 0;
-   }
+-  }
 -  MaxRow = GetResolutionHeight() / FontBaseHeight;
 -  return MaxRow;
 +  GetBaseGlyphMetrics (NULL, &FontBaseHeight);
@@ -6116,7 +6399,7 @@
  }
  
  /**
-@@ -331,7 +350,7 @@
+@@ -331,7 +453,7 @@
  
    NumPerRow = CHAR_NUM_PERROW_POR;
    MaxRow = MAX_ROW_FOR_POR;
@@ -6125,7 +6408,7 @@
      NumPerRow = CHAR_NUM_PERROW_HOR;
      MaxRow = MAX_ROW_FOR_HOR;
    }
-@@ -348,17 +367,13 @@
+@@ -348,17 +470,13 @@
    return ScaleFactor * ScaleFactorType;
  }
  
@@ -6146,7 +6429,7 @@
  }
  
  STATIC VOID
-@@ -370,212 +385,920 @@
+@@ -370,212 +488,930 @@
  }
  
  STATIC VOID
@@ -6335,13 +6618,13 @@
 +  if ((CellBuf == NULL) || (PosX >= ScreenW) || (PosY >= ScreenH) ||
 +      (CellW == 0U) || (CellH == 0U)) {
 +    return;
-+  }
+   }
 +
 +  DrawW = ((PosX + CellW) <= ScreenW) ? CellW : (ScreenW - PosX);
 +  DrawH = ((PosY + CellH) <= ScreenH) ? CellH : (ScreenH - PosY);
 +  if ((DrawW == 0U) || (DrawH == 0U)) {
 +    return;
-   }
++  }
 +
 +  TotalPixels = (UINTN)CellW * (UINTN)CellH;
 +  for (dx = 0U; dx < TotalPixels; dx++) {
@@ -7132,6 +7415,19 @@
 -  if (RowInfoArray) {
 -    FreePool (RowInfoArray);
 -    RowInfoArray = NULL;
++  if ((LogoBlt == NULL) && (RowCount > 0U) && (PosY < Height)) {
++    UINT64 BandH = MultU64x64 (RowCount, LineH);
++    if (BandH > (UINT64)(Height - PosY)) {
++      BandH = (UINT64)(Height - PosY);
++    }
++    if (BandH > 0ULL) {
++      BackUpBootLogoBand (PosY, (UINT32)BandH);
++    }
+   }
+ 
+-  if (BltBuffer) {
+-    FreePool (BltBuffer);
+-    BltBuffer = NULL;
 +  for (i = 0U; i < RowCount; i++) {
 +    UINT32 RowY = PosY + (UINT32)(i * LineH);
 +    UINTN LineWidth;
@@ -7157,7 +7453,7 @@
 +    }
    }
  
--  if (BltBuffer) {
+-  if (FontDisplayInfo) {
 +Exit:
 +  if (CellBuf != NULL) {
 +    FreePool (CellBuf);
@@ -7172,11 +7468,8 @@
 +    FreePool (CodePoints);
 +  }
 +  if (BltBuffer != NULL) {
-     FreePool (BltBuffer);
--    BltBuffer = NULL;
-   }
--
--  if (FontDisplayInfo) {
++    FreePool (BltBuffer);
++  }
 +  if (FontDisplayInfo != NULL) {
      FreePool (FontDisplayInfo);
 -    FontDisplayInfo = NULL;
@@ -7208,7 +7501,7 @@
  /**
    Set the message info
    @param[in]  Msg              Message.
-@@ -597,7 +1320,8 @@
+@@ -597,7 +1433,8 @@
                  UINT32 Location,
                  UINT32 Action)
  {
@@ -8851,12 +9144,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     145U
-+#define PABL_FB_VERSION_CODE_STR "145"
++#define PABL_FB_VERSION_CODE     146U
++#define PABL_FB_VERSION_CODE_STR "146"
 +#define PABL_FB_VERSION_NAME     "v2.0.0"
-+#define PABL_FB_GIT_SHA1         "282d1ab"
++#define PABL_FB_GIT_SHA1         "0b45598"
 +#define PABL_FB_BUILD_DATE       "2026-12-19"
-+#define PABL_FB_VERSION_STR      "v2.0.0 (#145, 282d1ab, 2026-12-19)"
++#define PABL_FB_VERSION_STR      "v2.0.0 (#146, 0b45598, 2026-12-19)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -10213,7 +10506,7 @@
  #include <Library/Recovery.h>
  #include <Library/ShutdownServices.h>
  #include <Library/UefiBootServicesTableLib.h>
-@@ -79,12 +89,1182 @@
+@@ -79,12 +89,1183 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
@@ -10268,6 +10561,9 @@
 +  IN BOOLEAN Enabled
 +  )
 +{
++  if (Enabled) {
++    BackUpBootLogoBltBuffer ();
++  }
 +#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
 +  FbConSetScreenLogEnabled (Enabled);
 +#else
@@ -10620,7 +10916,6 @@
 +    mNoAvbOrangeModeCached = FALSE;
 +    PablI18nSetLanguage (PABL_UI_LANG_EN);
 +    mPostAblCfgLoaded = TRUE;
-+    BackUpBootLogoBltBuffer ();
 +    ApplyScreenLogDisplaySetting (TRUE);
 +    if (OutOneShotAction != NULL) {
 +      *OutOneShotAction = POST_ABL_ONESHOT_NONE;
@@ -10637,7 +10932,6 @@
 +  mNoAvbOrangeModeCached = NoAvbOrangeMode;
 +  PablI18nSetLanguage (UiLanguage);
 +  mPostAblCfgLoaded = TRUE;
-+  BackUpBootLogoBltBuffer ();
 +  ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 +
 +  if (OneShotAction != POST_ABL_ONESHOT_NONE) {
@@ -11396,7 +11690,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -137,6 +1317,187 @@
+@@ -137,6 +1318,187 @@
  }
  
  STATIC VOID
@@ -11584,7 +11878,7 @@
  UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
  {
    CHAR8 FfbmPageBuffer[FFBM_MODE_BUF_SIZE] = "";
-@@ -144,6 +1505,168 @@
+@@ -144,6 +1506,168 @@
    EFI_GUID Ptype = gEfiMiscPartitionGuid;
    MemCardType CardType = UNKNOWN;
  
@@ -11753,7 +12047,7 @@
    /* Clear the screen */
    gST->ConOut->ClearScreen (gST->ConOut);
  
-@@ -154,13 +1677,37 @@
+@@ -154,13 +1678,37 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -11795,7 +12089,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +1715,12 @@
+@@ -168,6 +1716,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -11808,7 +12102,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +1755,21 @@
+@@ -202,6 +1756,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -11830,7 +12124,7 @@
    }
  }
  
-@@ -313,6 +1881,10 @@
+@@ -313,6 +1882,10 @@
    case DISPLAY_MENU_UNLOCK_CRITICAL:
    case DISPLAY_MENU_LOCK:
    case DISPLAY_MENU_LOCK_CRITICAL:
@@ -11841,7 +12135,7 @@
    case DISPLAY_MENU_FASTBOOT:
      if (OptionIndex < MenuInfo->Info.OptionNum) {
        OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
-@@ -366,6 +1938,22 @@
+@@ -366,6 +1939,22 @@
              {
                  MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
              },
@@ -11864,7 +12158,7 @@
  };
  
  /* Start key detection timer
-@@ -420,6 +2008,16 @@
+@@ -420,6 +2009,16 @@
      goto Exit;
    }
  
@@ -11881,7 +12175,7 @@
    /* Initialize the key press start time when the key is pressed or released */
    if (LastKey != CurrentKey)
      KeyPressStartTime = GetTimerCountms ();
-@@ -449,6 +2047,9 @@
+@@ -449,6 +2048,9 @@
      default:
        break;
      }
@@ -11891,7 +12185,7 @@
      KeyPressStartTime = GetTimerCountms ();
    }
  
-@@ -475,6 +2076,7 @@
+@@ -475,6 +2077,7 @@
  
    if (IsEnableDisplayMenuFlagSupported ()) {
      StartTimer = GetTimerCountms ();
@@ -17582,7 +17876,7 @@
  /*Update command line: appends boot information to the original commandline
   *that is taken from boot image header*/
  EFI_STATUS
-@@ -1398,6 +1516,26 @@
+@@ -1398,9 +1516,31 @@
    ADD_PARAM_LEN (BootConfigFlag, AsciiStrLen (StrSerialNum), CmdLineLen,
                                         BootConfigLen);
  
@@ -17608,8 +17902,23 @@
 +
    /* Ignore the EFI_STATUS return value as the default Battery Status = 0 and is
     * not fatal */
-   TargetPauseForBatteryCharge (&BatteryStatus);
-@@ -1737,14 +1875,23 @@
+-  TargetPauseForBatteryCharge (&BatteryStatus);
++  if (GetStockAblBootConfig (NULL) == NULL || Recovery) {
++    TargetPauseForBatteryCharge (&BatteryStatus);
++  }
+ 
+   if (FfbmStr && FfbmStr[0] != '\0') {
+     ParamLen = AsciiStrLen (AndroidBootMode);
+@@ -1550,7 +1690,7 @@
+                         BootConfigListHead, ParamLen, 0);
+   }
+ 
+-  if (!FlashlessBoot) {
++  if (!FlashlessBoot && GetStockAblBootConfig (NULL) == NULL) {
+     GetAudioFrameWork (AudioFrameWork, &AudioFWLen);
+     if (AsciiStrLen (AudioFrameWork)) {
+        ParamLen = AsciiStrLen (AndroidBootAudioFW);
+@@ -1737,14 +1877,23 @@
      Param.BootCpuCmdLine = BootCpuCmdLine;
    }
  
@@ -27453,7 +27762,17 @@
  STATIC EFI_STATUS
  AppendVBCmdLine (BootInfo *Info, CONST CHAR8 *Src)
  {
-@@ -219,7 +254,7 @@
+@@ -172,7 +207,8 @@
+ 
+ STATIC EFI_STATUS
+ NoAVBLoadReqImage (BootInfo *Info, VOID **DtboImage,
+-        UINT32 *DtboSize, CHAR16 *Pname, CHAR16 *RequestedPartition)
++        UINT32 *DtboSize, CHAR16 *Pname, CHAR16 *RequestedPartition,
++        UINT32 MaxReadSize)
+ {
+   EFI_STATUS Status = EFI_SUCCESS;
+   Slot CurrentSlot = {{0}};
+@@ -219,7 +255,7 @@
      Status = EFI_OUT_OF_RESOURCES;
      goto out;
    }
@@ -27462,7 +27781,26 @@
  
    AvbStatus = Ops->get_size_of_partition (Ops,
                                            AsciiPname,
-@@ -345,7 +380,7 @@
+@@ -242,10 +278,16 @@
+   DEBUG ((EFI_D_VERBOSE, "VB: Trying to allocate memory "
+                          "for DTBO: 0x%x\n", PartSize));
+   *DtboSize = (UINT32) PartSize;
+-  *DtboImage = AllocateZeroPool (PartSize);
++  if ((MaxReadSize > 0U) && ((UINT64)MaxReadSize < PartSize)) {
++    UINT32 Aligned = ROUND_TO_PAGE (MaxReadSize, ALIGNMENT_MASK_4KB);
++    if ((Aligned > 0U) && ((UINT64)Aligned <= PartSize)) {
++      *DtboSize = Aligned;
++    }
++  }
++  *DtboImage = AllocatePool (*DtboSize);
+ 
+   if (*DtboImage == NULL) {
+-    DEBUG ((EFI_D_ERROR, "VB: Unable to allocate memory for DTBO\n"));
++    DEBUG ((EFI_D_ERROR, "VB: Unable to allocate memory for %s\n", Pname));
+     Status = EFI_OUT_OF_RESOURCES;
+     goto out;
+   }
+@@ -345,7 +387,7 @@
  
    /* Flow ahead searches for Images.Name to find "boot" so we make it as "boot"
     * as if we loaded from the boot partition */
@@ -27471,7 +27809,25 @@
    return Status;
  }
  
-@@ -385,7 +420,7 @@
+@@ -353,7 +395,7 @@
+   Load Partition Boot image if the boot image is v3
+ **/
+ STATIC EFI_STATUS
+-NoAVBLoadPartitionImage (BootInfo *Info, CHAR16 *PartName)
++NoAVBLoadPartitionImage (BootInfo *Info, CHAR16 *PartName, UINT32 MaxReadSize)
+ {
+   EFI_STATUS Status;
+   CHAR16 Pname[MAX_GPT_NAME_SIZE];
+@@ -362,7 +404,7 @@
+   Status = NoAVBLoadReqImage (Info,
+            (VOID **)&(Info->Images[ImgIdx].ImageBuffer),
+            (UINT32 *)&(Info->Images[ImgIdx].ImageSize),
+-           Pname, PartName);
++           Pname, PartName, MaxReadSize);
+   if (Status == EFI_NO_MEDIA) {
+       DEBUG ((EFI_D_INFO, "No %s partition is found, Skipping\n", PartName));
+       if (Info->Images[ImgIdx].ImageBuffer != NULL) {
+@@ -385,7 +427,7 @@
      goto Err;
    }
  
@@ -27480,7 +27836,55 @@
    Info-> NumLoadedImages++;
  
    return EFI_SUCCESS;
-@@ -469,6 +504,9 @@
+@@ -435,6 +477,47 @@
+ }
+ 
+ 
++STATIC UINT32
++CalcVendorBootActualSize (CONST VOID *HdrBuf, UINT32 HdrVer)
++{
++  CONST vendor_boot_img_hdr_v3 *V3 = (CONST vendor_boot_img_hdr_v3 *)HdrBuf;
++  CONST vendor_boot_img_hdr_v4 *V4 = (CONST vendor_boot_img_hdr_v4 *)HdrBuf;
++  UINT32 Pg, Mask, Total, Part;
++
++  if (HdrBuf == NULL || HdrVer < BOOT_HEADER_VERSION_THREE) {
++    return 0U;
++  }
++  Pg = V3->page_size;
++  if (Pg == 0U || Pg > BOOT_IMG_MAX_PAGE_SIZE || (Pg & (Pg - 1U)) != 0U) {
++    return 0U;
++  }
++  Mask = Pg - 1U;
++  Total = Pg;
++  Part = ROUND_TO_PAGE (V3->vendor_ramdisk_size, Mask);
++  if ((V3->vendor_ramdisk_size && !Part) || (Total > MAX_UINT32 - Part)) {
++    return 0U;
++  }
++  Total += Part;
++  Part = ROUND_TO_PAGE (V3->dtb_size, Mask);
++  if ((V3->dtb_size && !Part) || (Total > MAX_UINT32 - Part)) {
++    return 0U;
++  }
++  Total += Part;
++  if (HdrVer >= BOOT_HEADER_VERSION_FOUR) {
++    Part = ROUND_TO_PAGE (V4->VendorRamdiskTableSize, Mask);
++    if ((V4->VendorRamdiskTableSize && !Part) || (Total > MAX_UINT32 - Part)) {
++      return 0U;
++    }
++    Total += Part;
++    Part = ROUND_TO_PAGE (V4->VendorBootconfigSize, Mask);
++    if ((V4->VendorBootconfigSize && !Part) || (Total > MAX_UINT32 - Part)) {
++      return 0U;
++    }
++    Total += Part;
++  }
++  return Total;
++}
++
+ STATIC EFI_STATUS
+ LoadBootImageNoAuth (BootInfo *Info, UINT32 *PageSize, BOOLEAN *FastbootPath)
+ {
+@@ -469,6 +552,9 @@
    if (BootImageLoaded) {
      ImageHdrBuffer = Info->Images[0].ImageBuffer;
      ImageHdrSize = BOOT_IMG_MAX_PAGE_SIZE;
@@ -27490,7 +27894,7 @@
    } else {
      Status = LoadImageHeader (Info->Pname, &ImageHdrBuffer, &ImageHdrSize);
      if (Status != EFI_SUCCESS ||
-@@ -537,7 +575,7 @@
+@@ -537,7 +623,7 @@
        Status = EFI_OUT_OF_RESOURCES;
        goto ErrImg;
      }
@@ -27499,7 +27903,65 @@
      Info->NumLoadedImages = 1;
    }
  
-@@ -653,7 +691,7 @@
+@@ -545,7 +631,11 @@
+ 
+ SkipImageVerification:
+   if (Info->HeaderVersion >= BOOT_HEADER_VERSION_THREE) {
+-    Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"vendor_boot");
++    UINT64 TVb = GetTimerCountms ();
++    UINT32 VbActual = CalcVendorBootActualSize (VendorImageHdrBuffer,
++                                                Info->HeaderVersion);
++    Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"vendor_boot", VbActual);
++    DEBUG ((EFI_D_WARN, "[PABL-TIME] vb=%lu\n", GetTimerCountms () - TVb));
+     if (Status != EFI_SUCCESS) {
+         DEBUG ((EFI_D_ERROR,
+                "ERROR: Failed to load vendor_boot Image : %r\n", Status));
+@@ -554,7 +644,7 @@
+ 
+     if (BootIntoRecovery &&
+         IsRecoveryHasNoKernel ()) {
+-      Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"recovery");
++      Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"recovery", 0U);
+ 
+       if (Status != EFI_SUCCESS) {
+         DEBUG ((EFI_D_ERROR,
+@@ -566,7 +656,10 @@
+ 
+   if ((Info->HasBootInitRamdisk) &&
+      (Info->HeaderVersion >= BOOT_HEADER_VERSION_FOUR)) {
+-    Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"init_boot");
++    UINT64 TIb = GetTimerCountms ();
++    Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"init_boot",
++                                      Info->InitBootImageSizeActual);
++    DEBUG ((EFI_D_WARN, "[PABL-TIME] ib=%lu\n", GetTimerCountms () - TIb));
+     if (Status != EFI_SUCCESS) {
+         DEBUG ((EFI_D_ERROR,
+                "ERROR: Failed to load init boot Image : %r\n", Status));
+@@ -630,11 +723,18 @@
+     return Status;
+   }
+ 
+-  /*load dt overlay when avb is disabled*/
+-  Status = NoAVBLoadReqImage (Info,
+-                 (VOID **)&(Info->Images[*ImgIdx].ImageBuffer),
+-                 (UINT32 *)&(Info->Images[*ImgIdx].ImageSize),
+-                 Pname, (CHAR16 *)L"dtbo");
++  /*load dt overlay when avb is disabled (skip if StockABL FDT supersedes it)*/
++  if (!HasStockAblFdt ()) {
++    UINT64 TDtbo = GetTimerCountms ();
++    Status = NoAVBLoadReqImage (Info,
++                   (VOID **)&(Info->Images[*ImgIdx].ImageBuffer),
++                   (UINT32 *)&(Info->Images[*ImgIdx].ImageSize),
++                   Pname, (CHAR16 *)L"dtbo", 0U);
++    DEBUG ((EFI_D_WARN, "[PABL-TIME] dtbo=%lu\n", GetTimerCountms () - TDtbo));
++  } else {
++    DEBUG ((EFI_D_WARN, "[PABL-TIME] dtbo=0\n"));
++    return EFI_SUCCESS;
++  }
+   if (Status == EFI_NO_MEDIA) {
+       DEBUG ((EFI_D_INFO, "No dtbo partition is found, Skip dtbo\n"));
+       if (Info->Images[*ImgIdx].ImageBuffer != NULL) {
+@@ -653,7 +753,7 @@
        goto Err;
      }
  
@@ -27508,7 +27970,7 @@
      ++(*ImgIdx);
    }
  
-@@ -694,15 +732,1011 @@
+@@ -694,15 +794,1021 @@
    return Status;
  }
  
@@ -28407,37 +28869,47 @@
 +  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: PkSha256=%a\n", PkHex));
 +  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: RotSha256=%a\n", RotHex));
 +
-+  KmStatus = KeyMasterSetRotAndBootState (&Data);
-+  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterSetRotAndBootState -> %r\n", KmStatus));
-+
-+  VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
-+  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
-+
 +  {
-+    BccParams_t BccParams;
-+    EFI_STATUS  FrsStatus;
++    UINT64 TK0 = GetTimerCountms (), TK1, TK2, TK3, TK4;
++    KmStatus = KeyMasterSetRotAndBootState (&Data);
++    TK1 = GetTimerCountms ();
++    DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterSetRotAndBootState -> %r\n", KmStatus));
 +
-+    ZeroMem (&BccParams, sizeof (BccParams));
-+    BccParams.Mode = Data.IsUnlocked ? kDiceModeDebug : kDiceModeMaintenance;
-+    FrsStatus = KeyMasterGetFRSAndUDS (&BccParams);
-+    DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n", FrsStatus));
-+    ZeroMem (&BccParams, sizeof (BccParams));
++    VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
++    TK2 = GetTimerCountms ();
++    DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
 +
-+    if (!EFI_ERROR (KmStatus) && !EFI_ERROR (FrsStatus)) {
-+      QCOM_VERIFIEDBOOT_PROTOCOL *VbIntf = (Info != NULL) ? Info->VbIntf : NULL;
-+      EFI_STATUS                 MilestoneStatus;
++    {
++      BccParams_t BccParams;
++      EFI_STATUS  FrsStatus;
 +
-+      if (VbIntf == NULL) {
-+        if (EFI_ERROR (gBS->LocateProtocol (&gEfiQcomVerifiedBootProtocolGuid,
-+                                            NULL, (VOID **)&VbIntf))) {
-+          VbIntf = NULL;
++      ZeroMem (&BccParams, sizeof (BccParams));
++      BccParams.Mode = Data.IsUnlocked ? kDiceModeDebug : kDiceModeMaintenance;
++      FrsStatus = KeyMasterGetFRSAndUDS (&BccParams);
++      TK3 = GetTimerCountms ();
++      DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n", FrsStatus));
++      ZeroMem (&BccParams, sizeof (BccParams));
++
++      TK4 = TK3;
++      if (!EFI_ERROR (KmStatus) && !EFI_ERROR (FrsStatus)) {
++        QCOM_VERIFIEDBOOT_PROTOCOL *VbIntf = (Info != NULL) ? Info->VbIntf : NULL;
++        EFI_STATUS                 MilestoneStatus;
++
++        if (VbIntf == NULL) {
++          if (EFI_ERROR (gBS->LocateProtocol (&gEfiQcomVerifiedBootProtocolGuid,
++                                              NULL, (VOID **)&VbIntf))) {
++            VbIntf = NULL;
++          }
++        }
++        if ((VbIntf != NULL) && (VbIntf->VBSendMilestone != NULL)) {
++          MilestoneStatus = VbIntf->VBSendMilestone (VbIntf);
++          TK4 = GetTimerCountms ();
++          DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: VBSendMilestone -> %r\n", MilestoneStatus));
 +        }
 +      }
-+      if ((VbIntf != NULL) && (VbIntf->VBSendMilestone != NULL)) {
-+        MilestoneStatus = VbIntf->VBSendMilestone (VbIntf);
-+        DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: VBSendMilestone -> %r\n", MilestoneStatus));
-+      }
 +    }
++    DEBUG ((EFI_D_WARN, "[PABL-TIME] km=%lu vbh=%lu frs=%lu ms=%lu\n",
++            TK1 - TK0, TK2 - TK1, TK3 - TK2, TK4 - TK3));
 +  }
 +
 +  if (OemPkBuf != NULL) {
@@ -28520,7 +28992,7 @@
  
     if (!IsDynamicPartitionSupport () &&
          !IsRootCmdLineUpdated (Info)) {
-@@ -753,7 +1787,7 @@
+@@ -753,7 +1859,7 @@
  
    AsciiStrnCpyS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), "/",
                   AsciiStrLen ("/"));
@@ -28529,7 +29001,7 @@
    if (Info->MultiSlotBoot) {
      AsciiStrnCatS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), PnameAscii,
                     AsciiStrLen (PnameAscii) - (MAX_SLOT_SUFFIX_SZ - 1));
-@@ -1347,6 +2381,7 @@
+@@ -1347,6 +2453,7 @@
  
  
  STATIC EFI_STATUS
@@ -28537,7 +29009,7 @@
  LoadImageAndAuthVB2 (BootInfo *Info, BOOLEAN HibernationResume,
                          BOOLEAN SetRotAndBootStateAndVBH
  #ifndef USE_DUMMY_BCC
-@@ -1410,7 +2445,7 @@
+@@ -1410,7 +2517,7 @@
    UserData->IsMultiSlot = Info->MultiSlotBoot;
  
    if (Info->MultiSlotBoot) {
@@ -28546,7 +29018,63 @@
      if ((MAX_SLOT_SUFFIX_SZ + 1) > AsciiStrLen (PnameAscii)) {
        DEBUG ((EFI_D_ERROR, "ERROR: Can not determine slot suffix\n"));
        Status = EFI_INVALID_PARAMETER;
-@@ -2130,22 +3165,24 @@
+@@ -2084,20 +3191,23 @@
+   }
+ 
+   /* check early if recovery exists and has a kernel size */
+-  Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"recovery", &RecoveryHdr,
+-                                     &RecoveryHdrSz);
+-  if (Status != EFI_SUCCESS) {
+-    DEBUG ((EFI_D_VERBOSE,
+-            "Recovery partition doesn't exist; continue normal boot\n"));
+-  } else if (((boot_img_hdr *)(RecoveryHdr))->header_version >=
+-             BOOT_HEADER_VERSION_THREE &&
+-               !((boot_img_hdr *)(RecoveryHdr))->kernel_size) {
+-    DEBUG ((EFI_D_VERBOSE, "Recovery partition has no kernel\n"));
+-    SetRecoveryHasNoKernel ();
++  if (Info->BootIntoRecovery) {
++    Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"recovery", &RecoveryHdr,
++                                       &RecoveryHdrSz);
++    if (Status != EFI_SUCCESS) {
++      DEBUG ((EFI_D_VERBOSE,
++              "Recovery partition doesn't exist; continue normal boot\n"));
++    } else if (((boot_img_hdr *)(RecoveryHdr))->header_version >=
++               BOOT_HEADER_VERSION_THREE &&
++                 !((boot_img_hdr *)(RecoveryHdr))->kernel_size) {
++      DEBUG ((EFI_D_VERBOSE, "Recovery partition has no kernel\n"));
++      SetRecoveryHasNoKernel ();
++    }
+   }
+ 
+   /* HasBootInitRamdisk flag 0, if ini_boot partition is not present */
+   Info->HasBootInitRamdisk = false;
++  Info->InitBootImageSizeActual = 0U;
+ 
+   Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"init_boot",
+                                      &InitBootHdr,
+@@ -2106,13 +3216,15 @@
+   /* check early if init_boot exists */
+   if (!Status &&
+       InitBootHdrSz) {
+-
+-    if (((boot_img_hdr_v4 *)InitBootHdr)->header_version >=
+-          BOOT_HEADER_VERSION_FOUR &&
+-          ((boot_img_hdr_v4 *)InitBootHdr)->ramdisk_size) {
+-
++    boot_img_hdr_v4 *IbHdr = (boot_img_hdr_v4 *)InitBootHdr;
++    if (IbHdr->header_version >= BOOT_HEADER_VERSION_FOUR &&
++        IbHdr->ramdisk_size) {
++      UINT32 HdrAl = ROUND_TO_PAGE (IbHdr->header_size, BOOT_IMG_MAX_PAGE_SIZE - 1);
++      UINT32 RdAl  = ROUND_TO_PAGE (IbHdr->ramdisk_size, BOOT_IMG_MAX_PAGE_SIZE - 1);
+       Info->HasBootInitRamdisk = true;
+-
++      if (HdrAl && RdAl && (HdrAl <= MAX_UINT32 - RdAl)) {
++        Info->InitBootImageSizeActual = HdrAl + RdAl;
++      }
+     }
+   }
+ 
+@@ -2130,22 +3242,24 @@
    Info->PvmFwSizeActual = 0;
  
  #ifdef PVMFW_BCC
@@ -28585,7 +29113,7 @@
    }
  #endif
  
-@@ -2226,12 +3263,14 @@
+@@ -2226,12 +3340,14 @@
      Status = LoadImageAndAuthVB1 (Info);
      break;
    case AVB_2:

@@ -2,11 +2,11 @@
 #ifndef __FASTBOOT_VERSION_INFO_H__
 #define __FASTBOOT_VERSION_INFO_H__
 
-#define PABL_FB_VERSION_CODE     145U
-#define PABL_FB_VERSION_CODE_STR "145"
+#define PABL_FB_VERSION_CODE     146U
+#define PABL_FB_VERSION_CODE_STR "146"
 #define PABL_FB_VERSION_NAME     "v2.0.0"
-#define PABL_FB_GIT_SHA1         "282d1ab"
+#define PABL_FB_GIT_SHA1         "0b45598"
 #define PABL_FB_BUILD_DATE       "2026-12-19"
-#define PABL_FB_VERSION_STR      "v2.0.0 (#145, 282d1ab, 2026-12-19)"
+#define PABL_FB_VERSION_STR      "v2.0.0 (#146, 0b45598, 2026-12-19)"
 
 #endif /* __FASTBOOT_VERSION_INFO_H__ */

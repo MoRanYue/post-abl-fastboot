@@ -140,6 +140,9 @@ ApplyScreenLogDisplaySetting (
   IN BOOLEAN Enabled
   )
 {
+  if (Enabled) {
+    BackUpBootLogoBltBuffer ();
+  }
 #if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
   FbConSetScreenLogEnabled (Enabled);
 #else
@@ -492,7 +495,6 @@ ConsumePostAblOneShotAndInitCfg (
     mNoAvbOrangeModeCached = FALSE;
     PablI18nSetLanguage (PABL_UI_LANG_EN);
     mPostAblCfgLoaded = TRUE;
-    BackUpBootLogoBltBuffer ();
     ApplyScreenLogDisplaySetting (TRUE);
     if (OutOneShotAction != NULL) {
       *OutOneShotAction = POST_ABL_ONESHOT_NONE;
@@ -509,7 +511,6 @@ ConsumePostAblOneShotAndInitCfg (
   mNoAvbOrangeModeCached = NoAvbOrangeMode;
   PablI18nSetLanguage (UiLanguage);
   mPostAblCfgLoaded = TRUE;
-  BackUpBootLogoBltBuffer ();
   ApplyScreenLogDisplaySetting (ScreenLogDisplay);
 
   if (OneShotAction != POST_ABL_ONESHOT_NONE) {

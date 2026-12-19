@@ -123,6 +123,7 @@ STATIC CHAR8 *mStockAblBootConfig = NULL;
 STATIC UINT32 mStockAblBootConfigLen = 0;
 STATIC VOID *mStockAblFdtBlob = NULL;
 STATIC UINT32 mStockAblFdtSize = 0;
+STATIC UINT64 mStockAblFdtPreloadedAt = 0;
 STATIC UINT32 mStockAblInitrdPropLen = 8;
 
 STATIC BOOLEAN
@@ -406,6 +407,16 @@ GetStockAblFdtAddr (
   )
 {
   return mStockAblFdtAddr;
+}
+
+BOOLEAN
+HasStockAblFdt (
+  VOID
+  )
+{
+  return (mStockAblFdtBlob != NULL &&
+          mStockAblFdtSize > 0 &&
+          mStockAblFdtSize < DT_SIZE_2MB);
 }
 
 STATIC BOOLEAN
@@ -1617,6 +1628,7 @@ GZipPkgCheck (BootParamlist *BootParamlistPtr)
       return RETURN_OUT_OF_RESOURCES;
     }
     Kptr = (Kernel64Hdr *) BootParamlistPtr->KernelLoadAddr;
+    BootParamlistPtr->KernelLoadedBytes = OutLen;
     DEBUG ((EFI_D_INFO, "Decompressing kernel image total time: %lu ms\n",
                          GetTimerCountms () - DecompressStartTime));
   } else {
@@ -1653,6 +1665,7 @@ GZipPkgCheck (BootParamlist *BootParamlistPtr)
     }
     gBS->CopyMem ((VOID *)BootParamlistPtr->KernelLoadAddr, (VOID *)Kptr,
                  BootParamlistPtr->KernelSize);
+    BootParamlistPtr->KernelLoadedBytes = BootParamlistPtr->KernelSize;
   }
 
   if (Kptr->magic_64 != KERNEL64_HDR_MAGIC) {
@@ -2031,12 +2044,14 @@ ApplyStockAblFdt (
   INT32 ChosenOff;
   UINT64 RamdiskEnd = RamdiskStart + (UINT64)RamdiskSize;
 
-  if (mStockAblFdtBlob == NULL || mStockAblFdtSize == 0 ||
-      mStockAblFdtSize >= DT_SIZE_2MB || TargetFdt == NULL) {
+  if (!HasStockAblFdt () || TargetFdt == NULL) {
     return EFI_NOT_FOUND;
   }
 
-  CopyMem (TargetFdt, mStockAblFdtBlob, mStockAblFdtSize);
+  if (mStockAblFdtPreloadedAt != (UINT64)(UINTN)TargetFdt) {
+    CopyMem (TargetFdt, mStockAblFdtBlob, mStockAblFdtSize);
+  }
+  mStockAblFdtPreloadedAt = 0;
   Ret = fdt_open_into (TargetFdt, TargetFdt, DT_SIZE_2MB);
   if (Ret != 0) {
     DEBUG ((EFI_D_ERROR, "BootLinux: StockABL fdt_open_into failed: %d\n", Ret));
@@ -2245,10 +2260,29 @@ Lz4DecompressBlock (
       return FALSE;
     }
 
-    for (K = 0; K < MatchLen; K++) {
-      Dst[Out + K] = Dst[Out - Offset + K];
+    if (Offset >= MatchLen) {
+      CopyMem (Dst + Out, Dst + Out - Offset, MatchLen);
+      Out += MatchLen;
+    } else if (Offset >= 8U) {
+      UINTN Rem = MatchLen;
+      while (Rem >= 8U) {
+        CopyMem (Dst + Out, Dst + Out - Offset, 8U);
+        Out += 8U;
+        Rem -= 8U;
+      }
+      for (K = 0; K < Rem; K++) {
+        Dst[Out + K] = Dst[Out - Offset + K];
+      }
+      Out += Rem;
+    } else if (Offset == 1U) {
+      SetMem (Dst + Out, MatchLen, Dst[Out - 1U]);
+      Out += MatchLen;
+    } else {
+      for (K = 0; K < MatchLen; K++) {
+        Dst[Out + K] = Dst[Out - Offset + K];
+      }
+      Out += MatchLen;
     }
-    Out += MatchLen;
   }
 
   *OutLen = Out;
@@ -3084,6 +3118,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
   if (Info->HeaderVersion >= BOOT_HEADER_VERSION_THREE &&
       !Info->BootIntoRecovery &&
       ShouldStripFirstStageAvb (Info)) {
+    UINT64 TFl0 = GetTimerCountms (), TFl1 = TFl0, TIl1 = TFl0, TCp1;
     CHAR8 FstabPath[96];
     UINT8 *OrigFstab = NULL;
     UINTN OrigFstabLen = 0;
@@ -3098,6 +3133,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
           (UINTN)BootParamlistPtr->VendorRamdiskSize,
           FstabPath, sizeof (FstabPath),
           &OrigFstab, &OrigFstabLen)) {
+      TFl1 = GetTimerCountms ();
       if (StripAvbFromFstab (
             (CONST CHAR8 *)OrigFstab, OrigFstabLen,
             &PatchedFstab, &PatchedFstabLen,
@@ -3127,6 +3163,7 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
               (CONST UINT8 *)(RamdiskImageBuffer + BootParamlistPtr->RamdiskOffset),
               (UINTN)BootParamlistPtr->RamdiskSize,
               &InitCpioBuf, &InitCpioLen, &InitCpioAllocated)) {
+          TIl1 = GetTimerCountms ();
           CONST UINT8 *OrigInit = NULL;
           UINTN OrigInitSize = 0;
           CONST UINT8 *OrigRealInit = NULL;
@@ -3239,6 +3276,9 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
             DEBUG ((EFI_D_WARN,
                     "BootLinux: appended no-vbmeta CPIO overlay for %a (patched=%u emmc_skipped=%u mode=%a execv=%u oem_init=%u erofs=%uB cpio=%uB)\n",
                     FstabPath, PatchedLines, CommentedEmmc, InitHookMode, InitExecvHits, OemInitPatchHits, (UINT32)ErofsImgLen, (UINT32)CpioLen));
+            TCp1 = GetTimerCountms ();
+            DEBUG ((EFI_D_WARN, "[PABL-TIME] cpio: flz=%lu ilz=%lu rest=%lu\n",
+                    TFl1 - TFl0, TIl1 - TFl1, TCp1 - TIl1));
           } else {
             DEBUG ((EFI_D_ERROR,
                     "BootLinux: no room for CPIO overlay (%uB)\n",
@@ -3753,6 +3793,7 @@ BootLinux (BootInfo *Info)
   INT32 Fragment = 0;
   INT32 Node = 0;
 
+  UINT64 TBoot0 = GetTimerCountms (), TGz0, TGz1, TDtb1, TCmd1, TRd1, TLogo1;
   if (Info == NULL) {
     DEBUG ((EFI_D_ERROR, "BootLinux: invalid parameter Info\n"));
     return EFI_INVALID_PARAMETER;
@@ -3953,7 +3994,9 @@ BootLinux (BootInfo *Info)
           (UINT64)BootParamlistPtr.DeviceTreeLoadAddr));
 
   SetandGetLoadAddr (&BootParamlistPtr, LOAD_ADDR_NONE);
+  TGz0 = GetTimerCountms ();
   Status = GZipPkgCheck (&BootParamlistPtr);
+  TGz1 = GetTimerCountms ();
   if (Status != EFI_SUCCESS) {
     return Status;
   }
@@ -4018,7 +4061,15 @@ BootLinux (BootInfo *Info)
     BootDevImage = TRUE;
   }
 
-  Status = DTBImgCheckAndAppendDT (Info, &BootParamlistPtr);
+  if (HasStockAblFdt ()) {
+    CopyMem ((VOID *)BootParamlistPtr.DeviceTreeLoadAddr,
+             mStockAblFdtBlob, mStockAblFdtSize);
+    mStockAblFdtPreloadedAt = (UINT64)BootParamlistPtr.DeviceTreeLoadAddr;
+    Status = EFI_SUCCESS;
+  } else {
+    Status = DTBImgCheckAndAppendDT (Info, &BootParamlistPtr);
+  }
+  TDtb1 = GetTimerCountms ();
   if (Status != EFI_SUCCESS) {
     return Status;
   }
@@ -4056,6 +4107,7 @@ BootLinux (BootInfo *Info)
   Status = UpdateCmdLine (&BootParamlistPtr, FfbmStr, Recovery, FlashlessBoot,
                     AlarmBoot, Info->VBCmdLine, Info->HeaderVersion,
                     SilentBootMode);
+  TCmd1 = GetTimerCountms ();
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "Error updating cmdline. Device Error %r\n", Status));
     return Status;
@@ -4145,6 +4197,7 @@ BootLinux (BootInfo *Info)
   }
 
   Status = LoadAddrAndDTUpdate (Info, &BootParamlistPtr);
+  TRd1 = GetTimerCountms ();
   if (Status != EFI_SUCCESS &&
           BoardPlatformType () != EFI_PLATFORMINFO_TYPE_RUMI) {
        return Status;
@@ -4256,6 +4309,11 @@ BootLinux (BootInfo *Info)
       DisplayBootUpdateHintOverlay ();
     }
     FreeBootLogoBltBuffer ();
+    TLogo1 = GetTimerCountms ();
+    DEBUG ((EFI_D_WARN,
+            "[PABL-TIME] boot: gz=%lu dtb=%lu cmd=%lu rd=%lu logo=%lu tot=%lu\n",
+            TGz1 - TGz0, TDtb1 - TGz1, TCmd1 - TDtb1,
+            TRd1 - TCmd1, TLogo1 - TRd1, TLogo1 - TBoot0));
     /*Shut down UEFI boot services*/
     Status = ShutdownUefiBootServices ();
     if (EFI_ERROR (Status)) {
@@ -4310,19 +4368,34 @@ BootLinux (BootInfo *Info)
       ArmDisableAsynchronousAbort ();
 
       if (KernelEntry != 0 && KernelSizeReserved > 0) {
-        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelEntry,
-                                           (UINTN)KernelSizeReserved);
+        UINT64 KMax = (DtbAddr > KernelEntry) ? (DtbAddr - KernelEntry) : KernelSizeReserved;
+        UINT64 KFlush = BootParamlistPtr.KernelLoadedBytes
+                            ? (UINT64)BootParamlistPtr.KernelLoadedBytes
+                            : (UINT64)BootParamlistPtr.KernelSizeActual;
+        KFlush = (KFlush + 4095ULL) & ~4095ULL;
+        if (KFlush == 0 || KFlush > KMax) {
+          KFlush = KMax;
+        }
+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelEntry, (UINTN)KFlush);
       }
       if (BootParamlistPtr.RamdiskLoadAddr != 0 && RamdiskFlushSize > 0) {
         WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)BootParamlistPtr.RamdiskLoadAddr,
-                                           RamdiskFlushSize);
+                                           (RamdiskFlushSize + 4095U) & ~4095U);
       }
       if (DtbAddr != 0) {
-        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)DtbAddr, DT_SIZE_2MB);
+        UINTN DtFlush = (FdtSz > 0 && FdtSz < DT_SIZE_2MB)
+                            ? ((UINTN)(FdtSz + 4095U) & ~4095U)
+                            : DT_SIZE_2MB;
+        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)DtbAddr, DtFlush);
       }
       if (KernelLogArea.Address != 0 && KernelLogArea.Length > 0) {
-        WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelLogArea.Address,
-                                           (UINTN)KernelLogArea.Length);
+        if (IsRecordEarlyKlogEnabled () || KernelLogArea.Length < 0x120000ULL) {
+          WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)KernelLogArea.Address,
+                                             (UINTN)KernelLogArea.Length);
+        } else {
+          WriteBackInvalidateDataCacheRange ((VOID *)(UINTN)(KernelLogArea.Address + 0x100000ULL),
+                                             0x20000U);
+        }
       }
       WriteBackDataCacheRange ((VOID *)(UINTN)JumpToKernel64, 4096U);
       ArmInvalidateInstructionCache ();

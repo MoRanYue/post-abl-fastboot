@@ -78,6 +78,9 @@
 
 STATIC EFI_GRAPHICS_OUTPUT_PROTOCOL *GraphicsOutputProtocol;
 STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL *LogoBlt;
+STATIC EFI_GRAPHICS_OUTPUT_BLT_PIXEL *LogoBandBlt;
+STATIC UINT32 LogoBandY;
+STATIC UINT32 LogoBandHeight;
 STATIC EFI_HII_FONT_PROTOCOL *gHiiFont = NULL;
 
 STATIC CHAR16 *mFactorName[] = {
@@ -161,6 +164,97 @@ STATIC UINT32 GetResolutionHeight (VOID)
   return Height;
 }
 
+STATIC VOID FreeBootLogoBand (VOID)
+{
+  if (LogoBandBlt != NULL) {
+    FreePool (LogoBandBlt);
+    LogoBandBlt = NULL;
+  }
+  LogoBandY = 0U;
+  LogoBandHeight = 0U;
+}
+
+STATIC VOID RestoreBootLogoBand (VOID)
+{
+  EFI_STATUS Status;
+  UINT32 Width;
+  UINT32 Height;
+
+  if ((LogoBandBlt == NULL) || (LogoBandHeight == 0U)) {
+    return;
+  }
+
+  Width = GetResolutionWidth ();
+  Height = GetResolutionHeight ();
+  if (!Width || !Height || (LogoBandY >= Height)) {
+    FreeBootLogoBand ();
+    return;
+  }
+
+  Status = GraphicsOutputProtocol->Blt (
+      GraphicsOutputProtocol, LogoBandBlt, EfiBltBufferToVideo, 0, 0, 0,
+      LogoBandY, Width, LogoBandHeight,
+      Width * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  if (EFI_ERROR (Status)) {
+    FreeBootLogoBand ();
+  }
+}
+
+STATIC EFI_STATUS BackUpBootLogoBand (IN UINT32 BandY, IN UINT32 BandHeight)
+{
+  EFI_STATUS Status;
+  UINT32 Width;
+  UINT32 Height;
+  UINT64 BufferSize;
+
+  if (LogoBlt != NULL) {
+    return EFI_SUCCESS;
+  }
+  if (LogoBandBlt != NULL) {
+    if ((BandY >= LogoBandY) && (BandHeight <= LogoBandHeight) &&
+        ((BandY - LogoBandY) <= (LogoBandHeight - BandHeight))) {
+      return EFI_SUCCESS;
+    }
+    return BackUpBootLogoBltBuffer ();
+  }
+
+  Width = GetResolutionWidth ();
+  Height = GetResolutionHeight ();
+  if (!Width || !Height || (BandY >= Height) || (BandHeight == 0U)) {
+    return EFI_UNSUPPORTED;
+  }
+  if (BandHeight > (Height - BandY)) {
+    BandHeight = Height - BandY;
+  }
+
+  if (BandHeight > DivU64x64Remainder ((UINTN)~0, Width, NULL)) {
+    return EFI_UNSUPPORTED;
+  }
+  BufferSize = MultU64x64 (Width, BandHeight);
+  if (BufferSize >
+      DivU64x32 ((UINTN)~0, sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL))) {
+    return EFI_UNSUPPORTED;
+  }
+
+  LogoBandBlt = AllocatePool ((UINTN)BufferSize *
+                              sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  if (LogoBandBlt == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  Status = GraphicsOutputProtocol->Blt (
+      GraphicsOutputProtocol, LogoBandBlt, EfiBltVideoToBltBuffer, 0, BandY, 0,
+      0, Width, BandHeight, Width * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  if (EFI_ERROR (Status)) {
+    FreeBootLogoBand ();
+    return Status;
+  }
+
+  LogoBandY = BandY;
+  LogoBandHeight = BandHeight;
+  return EFI_SUCCESS;
+}
+
 EFI_STATUS BackUpBootLogoBltBuffer (VOID)
 {
   EFI_STATUS Status;
@@ -171,6 +265,11 @@ EFI_STATUS BackUpBootLogoBltBuffer (VOID)
   /* Return directly if it's already backed up the boot logo blt buffer */
   if (LogoBlt)
     return EFI_SUCCESS;
+
+  if (LogoBandBlt != NULL) {
+    RestoreBootLogoBand ();
+    FreeBootLogoBand ();
+  }
 
   Width = GetResolutionWidth ();
   Height = GetResolutionHeight ();
@@ -195,8 +294,8 @@ EFI_STATUS BackUpBootLogoBltBuffer (VOID)
     return EFI_UNSUPPORTED;
   }
 
-  LogoBlt = AllocateZeroPool ((UINTN)BufferSize *
-                              sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  LogoBlt = AllocatePool ((UINTN)BufferSize *
+                          sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
   if (LogoBlt == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
@@ -223,6 +322,9 @@ VOID RestoreBootLogoBitBuffer (VOID)
 
   /* Return directly if the boot logo bit buffer is null */
   if (!LogoBlt) {
+    if (LogoBandBlt != NULL) {
+      RestoreBootLogoBand ();
+    }
     return;
   }
 
@@ -255,6 +357,7 @@ VOID FreeBootLogoBltBuffer (VOID)
     FreePool (LogoBlt);
     LogoBlt = NULL;
   }
+  FreeBootLogoBand ();
 }
 
 STATIC UINT32 GetDisplayMode (VOID)
@@ -1228,6 +1331,16 @@ DrawCenteredBootBanner (IN CONST CHAR8 *Msg,
         NextIdx = i + 1U;
       }
       i = NextIdx;
+    }
+  }
+
+  if ((LogoBlt == NULL) && (RowCount > 0U) && (PosY < Height)) {
+    UINT64 BandH = MultU64x64 (RowCount, LineH);
+    if (BandH > (UINT64)(Height - PosY)) {
+      BandH = (UINT64)(Height - PosY);
+    }
+    if (BandH > 0ULL) {
+      BackUpBootLogoBand (PosY, (UINT32)BandH);
     }
   }
 

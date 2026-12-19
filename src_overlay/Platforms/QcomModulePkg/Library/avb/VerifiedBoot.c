@@ -207,7 +207,8 @@ AppendVBCommonCmdLine (BootInfo *Info)
 
 STATIC EFI_STATUS
 NoAVBLoadReqImage (BootInfo *Info, VOID **DtboImage,
-        UINT32 *DtboSize, CHAR16 *Pname, CHAR16 *RequestedPartition)
+        UINT32 *DtboSize, CHAR16 *Pname, CHAR16 *RequestedPartition,
+        UINT32 MaxReadSize)
 {
   EFI_STATUS Status = EFI_SUCCESS;
   Slot CurrentSlot = {{0}};
@@ -277,10 +278,16 @@ NoAVBLoadReqImage (BootInfo *Info, VOID **DtboImage,
   DEBUG ((EFI_D_VERBOSE, "VB: Trying to allocate memory "
                          "for DTBO: 0x%x\n", PartSize));
   *DtboSize = (UINT32) PartSize;
-  *DtboImage = AllocateZeroPool (PartSize);
+  if ((MaxReadSize > 0U) && ((UINT64)MaxReadSize < PartSize)) {
+    UINT32 Aligned = ROUND_TO_PAGE (MaxReadSize, ALIGNMENT_MASK_4KB);
+    if ((Aligned > 0U) && ((UINT64)Aligned <= PartSize)) {
+      *DtboSize = Aligned;
+    }
+  }
+  *DtboImage = AllocatePool (*DtboSize);
 
   if (*DtboImage == NULL) {
-    DEBUG ((EFI_D_ERROR, "VB: Unable to allocate memory for DTBO\n"));
+    DEBUG ((EFI_D_ERROR, "VB: Unable to allocate memory for %s\n", Pname));
     Status = EFI_OUT_OF_RESOURCES;
     goto out;
   }
@@ -388,7 +395,7 @@ LocateImageNoAuth (BootInfo *Info, UINT32 *PageSize)
   Load Partition Boot image if the boot image is v3
 **/
 STATIC EFI_STATUS
-NoAVBLoadPartitionImage (BootInfo *Info, CHAR16 *PartName)
+NoAVBLoadPartitionImage (BootInfo *Info, CHAR16 *PartName, UINT32 MaxReadSize)
 {
   EFI_STATUS Status;
   CHAR16 Pname[MAX_GPT_NAME_SIZE];
@@ -397,7 +404,7 @@ NoAVBLoadPartitionImage (BootInfo *Info, CHAR16 *PartName)
   Status = NoAVBLoadReqImage (Info,
            (VOID **)&(Info->Images[ImgIdx].ImageBuffer),
            (UINT32 *)&(Info->Images[ImgIdx].ImageSize),
-           Pname, PartName);
+           Pname, PartName, MaxReadSize);
   if (Status == EFI_NO_MEDIA) {
       DEBUG ((EFI_D_INFO, "No %s partition is found, Skipping\n", PartName));
       if (Info->Images[ImgIdx].ImageBuffer != NULL) {
@@ -469,6 +476,47 @@ LoadBootImageHeader (BootInfo *Info,
   return LoadImageHeader (Pname, BootImageHdrBuffer, BootImageHdrSize);
 }
 
+
+STATIC UINT32
+CalcVendorBootActualSize (CONST VOID *HdrBuf, UINT32 HdrVer)
+{
+  CONST vendor_boot_img_hdr_v3 *V3 = (CONST vendor_boot_img_hdr_v3 *)HdrBuf;
+  CONST vendor_boot_img_hdr_v4 *V4 = (CONST vendor_boot_img_hdr_v4 *)HdrBuf;
+  UINT32 Pg, Mask, Total, Part;
+
+  if (HdrBuf == NULL || HdrVer < BOOT_HEADER_VERSION_THREE) {
+    return 0U;
+  }
+  Pg = V3->page_size;
+  if (Pg == 0U || Pg > BOOT_IMG_MAX_PAGE_SIZE || (Pg & (Pg - 1U)) != 0U) {
+    return 0U;
+  }
+  Mask = Pg - 1U;
+  Total = Pg;
+  Part = ROUND_TO_PAGE (V3->vendor_ramdisk_size, Mask);
+  if ((V3->vendor_ramdisk_size && !Part) || (Total > MAX_UINT32 - Part)) {
+    return 0U;
+  }
+  Total += Part;
+  Part = ROUND_TO_PAGE (V3->dtb_size, Mask);
+  if ((V3->dtb_size && !Part) || (Total > MAX_UINT32 - Part)) {
+    return 0U;
+  }
+  Total += Part;
+  if (HdrVer >= BOOT_HEADER_VERSION_FOUR) {
+    Part = ROUND_TO_PAGE (V4->VendorRamdiskTableSize, Mask);
+    if ((V4->VendorRamdiskTableSize && !Part) || (Total > MAX_UINT32 - Part)) {
+      return 0U;
+    }
+    Total += Part;
+    Part = ROUND_TO_PAGE (V4->VendorBootconfigSize, Mask);
+    if ((V4->VendorBootconfigSize && !Part) || (Total > MAX_UINT32 - Part)) {
+      return 0U;
+    }
+    Total += Part;
+  }
+  return Total;
+}
 
 STATIC EFI_STATUS
 LoadBootImageNoAuth (BootInfo *Info, UINT32 *PageSize, BOOLEAN *FastbootPath)
@@ -583,7 +631,11 @@ LoadBootImageNoAuth (BootInfo *Info, UINT32 *PageSize, BOOLEAN *FastbootPath)
 
 SkipImageVerification:
   if (Info->HeaderVersion >= BOOT_HEADER_VERSION_THREE) {
-    Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"vendor_boot");
+    UINT64 TVb = GetTimerCountms ();
+    UINT32 VbActual = CalcVendorBootActualSize (VendorImageHdrBuffer,
+                                                Info->HeaderVersion);
+    Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"vendor_boot", VbActual);
+    DEBUG ((EFI_D_WARN, "[PABL-TIME] vb=%lu\n", GetTimerCountms () - TVb));
     if (Status != EFI_SUCCESS) {
         DEBUG ((EFI_D_ERROR,
                "ERROR: Failed to load vendor_boot Image : %r\n", Status));
@@ -592,7 +644,7 @@ SkipImageVerification:
 
     if (BootIntoRecovery &&
         IsRecoveryHasNoKernel ()) {
-      Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"recovery");
+      Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"recovery", 0U);
 
       if (Status != EFI_SUCCESS) {
         DEBUG ((EFI_D_ERROR,
@@ -604,7 +656,10 @@ SkipImageVerification:
 
   if ((Info->HasBootInitRamdisk) &&
      (Info->HeaderVersion >= BOOT_HEADER_VERSION_FOUR)) {
-    Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"init_boot");
+    UINT64 TIb = GetTimerCountms ();
+    Status = NoAVBLoadPartitionImage (Info, (CHAR16 *)L"init_boot",
+                                      Info->InitBootImageSizeActual);
+    DEBUG ((EFI_D_WARN, "[PABL-TIME] ib=%lu\n", GetTimerCountms () - TIb));
     if (Status != EFI_SUCCESS) {
         DEBUG ((EFI_D_ERROR,
                "ERROR: Failed to load init boot Image : %r\n", Status));
@@ -668,11 +723,18 @@ LoadImageNoAuth (BootInfo *Info)
     return Status;
   }
 
-  /*load dt overlay when avb is disabled*/
-  Status = NoAVBLoadReqImage (Info,
-                 (VOID **)&(Info->Images[*ImgIdx].ImageBuffer),
-                 (UINT32 *)&(Info->Images[*ImgIdx].ImageSize),
-                 Pname, (CHAR16 *)L"dtbo");
+  /*load dt overlay when avb is disabled (skip if StockABL FDT supersedes it)*/
+  if (!HasStockAblFdt ()) {
+    UINT64 TDtbo = GetTimerCountms ();
+    Status = NoAVBLoadReqImage (Info,
+                   (VOID **)&(Info->Images[*ImgIdx].ImageBuffer),
+                   (UINT32 *)&(Info->Images[*ImgIdx].ImageSize),
+                   Pname, (CHAR16 *)L"dtbo", 0U);
+    DEBUG ((EFI_D_WARN, "[PABL-TIME] dtbo=%lu\n", GetTimerCountms () - TDtbo));
+  } else {
+    DEBUG ((EFI_D_WARN, "[PABL-TIME] dtbo=0\n"));
+    return EFI_SUCCESS;
+  }
   if (Status == EFI_NO_MEDIA) {
       DEBUG ((EFI_D_INFO, "No dtbo partition is found, Skip dtbo\n"));
       if (Info->Images[*ImgIdx].ImageBuffer != NULL) {
@@ -1627,37 +1689,47 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: PkSha256=%a\n", PkHex));
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: RotSha256=%a\n", RotHex));
 
-  KmStatus = KeyMasterSetRotAndBootState (&Data);
-  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterSetRotAndBootState -> %r\n", KmStatus));
-
-  VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
-  DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
-
   {
-    BccParams_t BccParams;
-    EFI_STATUS  FrsStatus;
+    UINT64 TK0 = GetTimerCountms (), TK1, TK2, TK3, TK4;
+    KmStatus = KeyMasterSetRotAndBootState (&Data);
+    TK1 = GetTimerCountms ();
+    DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterSetRotAndBootState -> %r\n", KmStatus));
 
-    ZeroMem (&BccParams, sizeof (BccParams));
-    BccParams.Mode = Data.IsUnlocked ? kDiceModeDebug : kDiceModeMaintenance;
-    FrsStatus = KeyMasterGetFRSAndUDS (&BccParams);
-    DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n", FrsStatus));
-    ZeroMem (&BccParams, sizeof (BccParams));
+    VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
+    TK2 = GetTimerCountms ();
+    DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
 
-    if (!EFI_ERROR (KmStatus) && !EFI_ERROR (FrsStatus)) {
-      QCOM_VERIFIEDBOOT_PROTOCOL *VbIntf = (Info != NULL) ? Info->VbIntf : NULL;
-      EFI_STATUS                 MilestoneStatus;
+    {
+      BccParams_t BccParams;
+      EFI_STATUS  FrsStatus;
 
-      if (VbIntf == NULL) {
-        if (EFI_ERROR (gBS->LocateProtocol (&gEfiQcomVerifiedBootProtocolGuid,
-                                            NULL, (VOID **)&VbIntf))) {
-          VbIntf = NULL;
+      ZeroMem (&BccParams, sizeof (BccParams));
+      BccParams.Mode = Data.IsUnlocked ? kDiceModeDebug : kDiceModeMaintenance;
+      FrsStatus = KeyMasterGetFRSAndUDS (&BccParams);
+      TK3 = GetTimerCountms ();
+      DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n", FrsStatus));
+      ZeroMem (&BccParams, sizeof (BccParams));
+
+      TK4 = TK3;
+      if (!EFI_ERROR (KmStatus) && !EFI_ERROR (FrsStatus)) {
+        QCOM_VERIFIEDBOOT_PROTOCOL *VbIntf = (Info != NULL) ? Info->VbIntf : NULL;
+        EFI_STATUS                 MilestoneStatus;
+
+        if (VbIntf == NULL) {
+          if (EFI_ERROR (gBS->LocateProtocol (&gEfiQcomVerifiedBootProtocolGuid,
+                                              NULL, (VOID **)&VbIntf))) {
+            VbIntf = NULL;
+          }
+        }
+        if ((VbIntf != NULL) && (VbIntf->VBSendMilestone != NULL)) {
+          MilestoneStatus = VbIntf->VBSendMilestone (VbIntf);
+          TK4 = GetTimerCountms ();
+          DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: VBSendMilestone -> %r\n", MilestoneStatus));
         }
       }
-      if ((VbIntf != NULL) && (VbIntf->VBSendMilestone != NULL)) {
-        MilestoneStatus = VbIntf->VBSendMilestone (VbIntf);
-        DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: VBSendMilestone -> %r\n", MilestoneStatus));
-      }
     }
+    DEBUG ((EFI_D_WARN, "[PABL-TIME] km=%lu vbh=%lu frs=%lu ms=%lu\n",
+            TK1 - TK0, TK2 - TK1, TK3 - TK2, TK4 - TK3));
   }
 
   if (OemPkBuf != NULL) {
@@ -3119,20 +3191,23 @@ LoadImageAndAuth (BootInfo *Info, BOOLEAN HibernationResume,
   }
 
   /* check early if recovery exists and has a kernel size */
-  Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"recovery", &RecoveryHdr,
-                                     &RecoveryHdrSz);
-  if (Status != EFI_SUCCESS) {
-    DEBUG ((EFI_D_VERBOSE,
-            "Recovery partition doesn't exist; continue normal boot\n"));
-  } else if (((boot_img_hdr *)(RecoveryHdr))->header_version >=
-             BOOT_HEADER_VERSION_THREE &&
-               !((boot_img_hdr *)(RecoveryHdr))->kernel_size) {
-    DEBUG ((EFI_D_VERBOSE, "Recovery partition has no kernel\n"));
-    SetRecoveryHasNoKernel ();
+  if (Info->BootIntoRecovery) {
+    Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"recovery", &RecoveryHdr,
+                                       &RecoveryHdrSz);
+    if (Status != EFI_SUCCESS) {
+      DEBUG ((EFI_D_VERBOSE,
+              "Recovery partition doesn't exist; continue normal boot\n"));
+    } else if (((boot_img_hdr *)(RecoveryHdr))->header_version >=
+               BOOT_HEADER_VERSION_THREE &&
+                 !((boot_img_hdr *)(RecoveryHdr))->kernel_size) {
+      DEBUG ((EFI_D_VERBOSE, "Recovery partition has no kernel\n"));
+      SetRecoveryHasNoKernel ();
+    }
   }
 
   /* HasBootInitRamdisk flag 0, if ini_boot partition is not present */
   Info->HasBootInitRamdisk = false;
+  Info->InitBootImageSizeActual = 0U;
 
   Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"init_boot",
                                      &InitBootHdr,
@@ -3141,13 +3216,15 @@ LoadImageAndAuth (BootInfo *Info, BOOLEAN HibernationResume,
   /* check early if init_boot exists */
   if (!Status &&
       InitBootHdrSz) {
-
-    if (((boot_img_hdr_v4 *)InitBootHdr)->header_version >=
-          BOOT_HEADER_VERSION_FOUR &&
-          ((boot_img_hdr_v4 *)InitBootHdr)->ramdisk_size) {
-
+    boot_img_hdr_v4 *IbHdr = (boot_img_hdr_v4 *)InitBootHdr;
+    if (IbHdr->header_version >= BOOT_HEADER_VERSION_FOUR &&
+        IbHdr->ramdisk_size) {
+      UINT32 HdrAl = ROUND_TO_PAGE (IbHdr->header_size, BOOT_IMG_MAX_PAGE_SIZE - 1);
+      UINT32 RdAl  = ROUND_TO_PAGE (IbHdr->ramdisk_size, BOOT_IMG_MAX_PAGE_SIZE - 1);
       Info->HasBootInitRamdisk = true;
-
+      if (HdrAl && RdAl && (HdrAl <= MAX_UINT32 - RdAl)) {
+        Info->InitBootImageSizeActual = HdrAl + RdAl;
+      }
     }
   }
 

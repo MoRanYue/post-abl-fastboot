@@ -195,6 +195,7 @@ typedef struct BootInfo {
   BOOLEAN HasBootInitRamdisk;
   BOOLEAN HasPvmFw;
   UINT32 PvmFwSizeActual;
+  UINT32 InitBootImageSizeActual;
 } BootInfo;
 
 typedef struct BootLinuxParamlist {
@@ -247,6 +248,7 @@ typedef struct BootLinuxParamlist {
 
   //Kernel size rounded off based on the page size
   UINT32 KernelSizeActual;
+  UINT32 KernelLoadedBytes;
   UINT32 TotalRamdiskSize;
   UINT32 FinalBootConfigLen;
 
@@ -340,6 +342,7 @@ CONST CHAR8 *GetEffectiveVerifiedBootModeName (VOID);
 CONST CHAR8 *GetStockAblCmdLine (VOID);
 CONST CHAR8 *GetStockAblBootConfig (OUT UINT32 *Len OPTIONAL);
 UINT64 GetStockAblFdtAddr (VOID);
+BOOLEAN HasStockAblFdt (VOID);
 
 #define NO_AVB_ROT_SRC_MAX_LEN 32
 #define NO_AVB_MAX_OEM_PK_SIZE 2048
