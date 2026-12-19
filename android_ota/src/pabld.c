@@ -92,6 +92,7 @@ static size_t g_loop_count = 0;
 static int g_holes_ready = 0;
 static char g_lun4_dev[PATH_MAX] = {0};
 static pthread_mutex_t g_mig_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile sig_atomic_t g_mig_active = 0;
 static pthread_mutex_t g_ue_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_ue_cond;
 static int g_ue_cond_init = 0;
@@ -101,6 +102,8 @@ static int g_global_ue_mounted = 0;
 static int g_ue_hook_active = 0;
 #ifdef __ANDROID__
 static int g_ue_reinject_req = 0;
+static int g_daemon_force_reinject = 0;
+static char g_daemon_ue_service_hint[64] = {0};
 static char g_ue_service_name[64] = "update_engine";
 #endif
 static volatile sig_atomic_t g_running = 1;
@@ -2971,6 +2974,7 @@ static int restore_init_boot_shadow(int slot, int force, char *out_sha_hex, size
 static int handle_migrate(int target_slot, char *err, size_t err_sz)
 {
     pthread_mutex_lock(&g_mig_lock);
+    __atomic_store_n(&g_mig_active, 1, __ATOMIC_RELEASE);
     acquire_wakelock(1);
     reload_policy_fields_from_config();
 
@@ -2984,6 +2988,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
         log_msg("INFO", "setActiveBootSlot(%d) targets current active slot %s -> passthrough (reset/cancel)",
                 target_slot, slot_suffix(g_active_slot));
         acquire_wakelock(0);
+        __atomic_store_n(&g_mig_active, 0, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_mig_lock);
         return 0;
     }
@@ -3305,6 +3310,7 @@ static int handle_migrate(int target_slot, char *err, size_t err_sz)
     update_module_prop_description(slot_suffix(target_slot));
     log_msg("INFO", "=== MIGRATE -> %s SUCCEEDED ===", slot_suffix(target_slot));
     acquire_wakelock(0);
+    __atomic_store_n(&g_mig_active, 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_mig_lock);
     return 0;
 
@@ -3313,6 +3319,7 @@ fail:
     update_module_prop_description(NULL);
     log_msg("ERROR", "=== MIGRATE FAILED (fail-closed): %s ===", err);
     acquire_wakelock(0);
+    __atomic_store_n(&g_mig_active, 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_mig_lock);
     return -1;
 }
@@ -3396,6 +3403,194 @@ static int send_daemon_reload(char *reply_buf, size_t reply_sz)
     return (strncmp(t, "OK", 2) == 0) ? 0 : -1;
 }
 
+static int64_t posix_monotonic_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int read_trimmed_line_file(const char *path, char *out, size_t out_sz)
+{
+    if (!path || !out || out_sz == 0) return -1;
+    out[0] = '\0';
+    FILE *fp = fopen(path, "r");
+    if (!fp) return -1;
+    char buf[512];
+    if (!fgets(buf, sizeof(buf), fp)) {
+        fclose(fp);
+        return -1;
+    }
+    fclose(fp);
+    char *t = trim_ws(buf);
+    if (*t == '\0') return -1;
+    snprintf(out, out_sz, "%s", t);
+    return 0;
+}
+
+static int check_ota_completed_this_boot(const char *boot_id_path, const char *completed_path)
+{
+    const char *bid_p = (boot_id_path && boot_id_path[0]) ? boot_id_path : PABL_KERNEL_BOOT_ID_PATH;
+    const char *cmp_p = (completed_path && completed_path[0]) ? completed_path : PABL_UE_PREF_BOOT_ID_PATH;
+    char cur_id[128] = {0};
+    char done_id[128] = {0};
+    if (read_trimmed_line_file(bid_p, cur_id, sizeof(cur_id)) != 0) return 0;
+    if (read_trimmed_line_file(cmp_p, done_id, sizeof(done_id)) != 0) return 0;
+    return (strcmp(cur_id, done_id) == 0) ? 1 : 0;
+}
+
+static int check_proc_ue_busy(const char *proc_root, pid_t ue_pid, char *reason, size_t reason_sz)
+{
+    if (ue_pid <= 1) return 0;
+    const char *proot = (proc_root && proc_root[0]) ? proc_root : "/proc";
+
+    char fd_dir_path[PATH_MAX];
+    snprintf(fd_dir_path, sizeof(fd_dir_path), "%s/%d/fd", proot, (int)ue_pid);
+    DIR *dfd = opendir(fd_dir_path);
+    if (dfd) {
+        struct dirent *de;
+        while ((de = readdir(dfd)) != NULL) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+            char link_p[PATH_MAX];
+            int n = snprintf(link_p, sizeof(link_p), "%s/%s", fd_dir_path, de->d_name);
+            if (n < 0 || (size_t)n >= sizeof(link_p)) continue;
+            char tgt[PATH_MAX];
+            ssize_t rn = readlink(link_p, tgt, sizeof(tgt) - 1);
+            if (rn > 0) {
+                tgt[rn] = '\0';
+                if (strncmp(tgt, "/dev/block/", 11) == 0) {
+                    if (reason && reason_sz) {
+                        snprintf(reason, reason_sz, "ue_open_block_fd:%s", tgt);
+                    }
+                    closedir(dfd);
+                    return 1;
+                }
+            }
+        }
+        closedir(dfd);
+    }
+
+    char task_dir_path[PATH_MAX];
+    snprintf(task_dir_path, sizeof(task_dir_path), "%s/%d/task", proot, (int)ue_pid);
+    DIR *tdir = opendir(task_dir_path);
+    if (tdir) {
+        struct dirent *de;
+        while ((de = readdir(tdir)) != NULL) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+            char ch_path[PATH_MAX];
+            int n = snprintf(ch_path, sizeof(ch_path), "%s/%s/children", task_dir_path, de->d_name);
+            if (n < 0 || (size_t)n >= sizeof(ch_path)) continue;
+            int cfd = open(ch_path, O_RDONLY | O_CLOEXEC);
+            if (cfd < 0) continue;
+            char cbuf[256];
+            ssize_t rn = read(cfd, cbuf, sizeof(cbuf) - 1);
+            close(cfd);
+            if (rn > 0) {
+                cbuf[rn] = '\0';
+                for (ssize_t i = 0; i < rn; i++) {
+                    if (!isspace((unsigned char)cbuf[i])) {
+                        if (reason && reason_sz) {
+                            snprintf(reason, reason_sz, "ue_active_child");
+                        }
+                        closedir(tdir);
+                        return 1;
+                    }
+                }
+            }
+        }
+        closedir(tdir);
+    }
+
+    return 0;
+}
+
+static int check_dirty_gpt_holes_locked(char *reason, size_t reason_sz)
+{
+    for (size_t i = 0; i < g_loop_count; i++) {
+        shadow_loop_t *sl = &g_loops[i];
+        if (!sl->is_hole) continue;
+        if (sl->hole_index >= g_cfg.gpt_hole_count) continue;
+        const pabl_gpt_hole_def_t *h = &g_cfg.gpt_holes[sl->hole_index];
+        uint64_t byte_len = h->num_lbas * PABL_SECTOR_SIZE;
+
+        if (sl->loop_dev[0] != '\0') {
+            int lfd = open(sl->loop_dev, O_RDONLY | O_CLOEXEC);
+            if (lfd >= 0) {
+                (void)ioctl(lfd, BLKFLSBUF, 0);
+                close(lfd);
+            }
+        }
+        int bfd = open(sl->backing_path, O_RDONLY | O_CLOEXEC);
+        if (bfd < 0) {
+            if (reason && reason_sz) {
+                snprintf(reason, reason_sz, "dirty_gpt_hole:%s", sl->byname_name);
+            }
+            return 1;
+        }
+        uint8_t cur_sha[32];
+        int hrc = pabl_sha256_fd(bfd, 0, byte_len, cur_sha);
+        close(bfd);
+        if (hrc != 0 || memcmp(cur_sha, sl->init_sha256, 32) != 0) {
+            if (reason && reason_sz) {
+                snprintf(reason, reason_sz, "dirty_gpt_hole:%s", sl->byname_name);
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+#ifdef __ANDROID__
+static pid_t find_service_pid(const char *svc_name, const char *comm_fallback, int require_uid0);
+#endif
+
+static int evaluate_daemon_ota_busy(char *reason, size_t reason_sz)
+{
+    if (reason && reason_sz) reason[0] = '\0';
+
+    if (__atomic_load_n(&g_mig_active, __ATOMIC_ACQUIRE) != 0) {
+        if (reason && reason_sz) snprintf(reason, reason_sz, "migrate_in_progress");
+        return 1;
+    }
+    if (check_ota_completed_this_boot(NULL, NULL)) {
+        if (reason && reason_sz) snprintf(reason, reason_sz, "ota_completed_pending_reboot");
+        return 1;
+    }
+
+    if (pthread_mutex_trylock(&g_mig_lock) != 0) {
+        if (reason && reason_sz) snprintf(reason, reason_sz, "daemon_busy");
+        return 1;
+    }
+    int dirty = check_dirty_gpt_holes_locked(reason, reason_sz);
+    pthread_mutex_unlock(&g_mig_lock);
+    if (dirty) {
+        return 1;
+    }
+
+    pthread_mutex_lock(&g_ue_lock);
+    pid_t ue_pid = g_hooked_ue_pid;
+    pthread_mutex_unlock(&g_ue_lock);
+
+#ifdef __ANDROID__
+    if (ue_pid <= 1) {
+        static const char *const svcs[] = {
+            "update_engine",
+            "update_engine_resident",
+            "update_engine_lazy",
+        };
+        for (size_t i = 0; i < sizeof(svcs) / sizeof(svcs[0]); i++) {
+            ue_pid = find_service_pid(svcs[i], "update_engine", 1);
+            if (ue_pid > 1) break;
+        }
+    }
+#endif
+
+    if (check_proc_ue_busy("/proc", ue_pid, reason, reason_sz)) {
+        return 1;
+    }
+    return 0;
+}
+
 static void *client_thread(void *arg)
 {
     int cfd = (int)(intptr_t)arg;
@@ -3464,6 +3659,28 @@ static void *client_thread(void *arg)
             snprintf(resp, sizeof(resp), "OK reloaded loops=%zu\n", loops);
             (void)write(cfd, resp, strlen(resp));
         }
+    } else if (strcmp(cmd, "OTA_BUSY") == 0) {
+        char reason[256] = {0};
+        if (evaluate_daemon_ota_busy(reason, sizeof(reason))) {
+            char resp[320];
+            snprintf(resp, sizeof(resp), "BUSY %s\n", reason[0] ? reason : "busy");
+            (void)write(cfd, resp, strlen(resp));
+        } else {
+            const char *msg = "OK idle\n";
+            (void)write(cfd, msg, strlen(msg));
+        }
+    } else if (strcmp(cmd, "SHUTDOWN") == 0) {
+        const char *msg = "OK shutting_down\n";
+        (void)write(cfd, msg, strlen(msg));
+        g_running = 0;
+        pthread_mutex_lock(&g_ue_lock);
+        if (g_ue_cond_init) {
+            pthread_cond_broadcast(&g_ue_cond);
+        }
+        pthread_mutex_unlock(&g_ue_lock);
+        int lfd = g_listen_fd;
+        if (lfd >= 0) shutdown(lfd, SHUT_RDWR);
+        kill(getpid(), SIGTERM);
     } else if (strcmp(cmd, "PING") == 0) {
         const char *msg = "OK PONG\n";
         (void)write(cfd, msg, strlen(msg));
@@ -3854,6 +4071,20 @@ static int detect_ue_service_name(char *out_svc, size_t out_sz,
     const size_t n = sizeof(candidates) / sizeof(candidates[0]);
 
     for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1 && g_daemon_ue_service_hint[0] != '\0') {
+            char prop_key[96];
+            char val[PROP_VALUE_MAX] = {0};
+            snprintf(prop_key, sizeof(prop_key), "init.svc.%s", g_daemon_ue_service_hint);
+            if (read_prop_value(prop_key, val, sizeof(val)) == 0 && val[0] != '\0') {
+                if (out_svc && out_sz > 0) {
+                    snprintf(out_svc, out_sz, "%s", g_daemon_ue_service_hint);
+                }
+                if (out_state && state_sz > 0) {
+                    snprintf(out_state, state_sz, "%s", val);
+                }
+                return 1;
+            }
+        }
         for (size_t i = 0; i < n; i++) {
             char prop_key[96];
             char val[PROP_VALUE_MAX] = {0};
@@ -4048,7 +4279,7 @@ static void *ue_hook_manager_thread(void *arg)
         return NULL;
     }
 
-    int force_reinject = 0;
+    int force_reinject = g_daemon_force_reinject;
     while (g_running) {
         int hooked = 0;
         for (int attempt = 1; attempt <= 5 && g_running; attempt++) {
@@ -4142,8 +4373,36 @@ static void *ue_hook_manager_thread(void *arg)
 }
 #endif
 
-static int run_daemon(void)
+static int is_valid_ue_service_name(const char *s)
 {
+    if (!s || !s[0]) return 0;
+    return (strcmp(s, "update_engine") == 0 ||
+            strcmp(s, "update_engine_resident") == 0 ||
+            strcmp(s, "update_engine_lazy") == 0);
+}
+
+static int run_daemon(int argc, char **argv)
+{
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--force-reinject") == 0) {
+#ifdef __ANDROID__
+            g_daemon_force_reinject = 1;
+#endif
+        } else if (strcmp(argv[i], "--ue-service") == 0 && i + 1 < argc) {
+            const char *svc = argv[++i];
+            if (!is_valid_ue_service_name(svc)) {
+                fprintf(stderr, "daemon: invalid --ue-service '%s'\n", svc);
+                return 1;
+            }
+#ifdef __ANDROID__
+            snprintf(g_daemon_ue_service_hint, sizeof(g_daemon_ue_service_hint), "%s", svc);
+#endif
+        } else {
+            fprintf(stderr, "daemon: unknown option '%s'\n", argv[i]);
+            return 1;
+        }
+    }
+
     (void)chdir("/");
     ensure_dirs();
     load_config();
@@ -4201,6 +4460,13 @@ static int run_daemon(void)
     }
     chmod(PABL_SOCK_PATH, 0600);
     (void)lsetxattr(PABL_SOCK_PATH, "security.selinux", "u:object_r:device:s0", sizeof("u:object_r:device:s0"), 0);
+    {
+        int pfd = open(PABL_PID_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (pfd >= 0) {
+            dprintf(pfd, "%d\n", (int)getpid());
+            close(pfd);
+        }
+    }
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -4269,6 +4535,7 @@ static int run_daemon(void)
     g_listen_fd = -1;
     close(sfd);
     unlink(PABL_SOCK_PATH);
+    unlink(PABL_PID_PATH);
     pthread_mutex_lock(&g_ue_lock);
     ensure_global_ue_unmounted_locked();
     if (g_ue_cond_init) {
@@ -7541,23 +7808,378 @@ static int cmd_fetch_url(int argc, char **argv)
     return 0;
 }
 
+static int connect_unix_sock_with_timeout(const char *sock_path, int timeout_sec)
+{
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct timeval tv;
+    tv.tv_sec = timeout_sec;
+    tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    return fd;
+}
+
+static int verify_pid_is_pabld(pid_t pid, const char *proc_root)
+{
+    if (pid <= 1) return 0;
+    const char *proot = (proc_root && proc_root[0]) ? proc_root : "/proc";
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%d/comm", proot, (int)pid);
+    FILE *fp = fopen(path, "r");
+    if (fp) {
+        char buf[128] = {0};
+        if (fgets(buf, sizeof(buf), fp)) {
+            fclose(fp);
+            if (strstr(buf, "pabld") != NULL) return 1;
+        } else {
+            fclose(fp);
+        }
+    }
+    snprintf(path, sizeof(path), "%s/%d/cmdline", proot, (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        char buf[512];
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) {
+            for (ssize_t i = 0; i < n; i++) {
+                if (buf[i] == '\0') buf[i] = ' ';
+            }
+            buf[n] = '\0';
+            if (strstr(buf, "pabld") != NULL) return 1;
+        }
+    }
+    return 0;
+}
+
+static int cmd_ota_check(int argc, char **argv)
+{
+    const char *sock_path = PABL_SOCK_PATH;
+    const char *proc_root = "/proc";
+    const char *boot_id_file = PABL_KERNEL_BOOT_ID_PATH;
+    const char *completed_file = PABL_UE_PREF_BOOT_ID_PATH;
+    pid_t ue_pid = -1;
+    int no_daemon = 0;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--sock") == 0 && i + 1 < argc) {
+            sock_path = argv[++i];
+        } else if (strcmp(argv[i], "--ue-pid") == 0 && i + 1 < argc) {
+            char *endp = NULL;
+            errno = 0;
+            long v = strtol(argv[++i], &endp, 10);
+            if (errno != 0 || !endp || *endp != '\0' || v <= 0) {
+                fprintf(stderr, "ota-check: invalid --ue-pid\n");
+                return 1;
+            }
+            ue_pid = (pid_t)v;
+        } else if (strcmp(argv[i], "--proc-root") == 0 && i + 1 < argc) {
+            proc_root = argv[++i];
+        } else if (strcmp(argv[i], "--boot-id-file") == 0 && i + 1 < argc) {
+            boot_id_file = argv[++i];
+        } else if (strcmp(argv[i], "--completed-boot-id-file") == 0 && i + 1 < argc) {
+            completed_file = argv[++i];
+        } else if (strcmp(argv[i], "--no-daemon") == 0) {
+            no_daemon = 1;
+        } else {
+            fprintf(stderr, "ota-check: unknown option '%s'\n", argv[i]);
+            return 1;
+        }
+    }
+
+    if (check_ota_completed_this_boot(boot_id_file, completed_file)) {
+        printf("BUSY ota_completed_pending_reboot\n");
+        return 2;
+    }
+
+    if (!no_daemon) {
+        int fd = connect_unix_sock_with_timeout(sock_path, 5);
+        if (fd >= 0) {
+            if (write(fd, "OTA_BUSY\n", 9) == 9) {
+                char resp[384] = {0};
+                ssize_t n = read(fd, resp, sizeof(resp) - 1);
+                if (n > 0) {
+                    resp[n] = '\0';
+                    char *t = trim_ws(resp);
+                    if (strncmp(t, "BUSY ", 5) == 0) {
+                        close(fd);
+                        printf("%s\n", t);
+                        return 2;
+                    }
+                }
+            }
+            close(fd);
+        }
+    }
+
+#ifdef __ANDROID__
+    if (ue_pid <= 1) {
+        static const char *const svcs[] = {
+            "update_engine",
+            "update_engine_resident",
+            "update_engine_lazy",
+        };
+        for (size_t i = 0; i < sizeof(svcs) / sizeof(svcs[0]); i++) {
+            ue_pid = find_service_pid(svcs[i], "update_engine", 1);
+            if (ue_pid > 1) break;
+        }
+    }
+#endif
+
+    char reason[256] = {0};
+    if (check_proc_ue_busy(proc_root, ue_pid, reason, sizeof(reason))) {
+        printf("BUSY %s\n", reason);
+        return 2;
+    }
+
+    printf("OK idle\n");
+    return 0;
+}
+
+static int is_pid_exited(pid_t pid)
+{
+    if (pid <= 1) return 1;
+    if (kill(pid, 0) != 0 && errno == ESRCH) {
+        return 1;
+    }
+    char stat_path[64];
+    snprintf(stat_path, sizeof(stat_path), "/proc/%d/stat", (int)pid);
+    FILE *fp = fopen(stat_path, "r");
+    if (!fp) {
+        return (kill(pid, 0) != 0 && errno == ESRCH) ? 1 : 0;
+    }
+    char buf[512];
+    if (fgets(buf, sizeof(buf), fp)) {
+        fclose(fp);
+        char *rp = strrchr(buf, ')');
+        if (rp && rp[1] == ' ') {
+            char st = rp[2];
+            if (st == 'Z' || st == 'X' || st == 'x') {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    fclose(fp);
+    return 0;
+}
+
+static int cmd_stop_daemon(int argc, char **argv)
+{
+    const char *sock_path = PABL_SOCK_PATH;
+    const char *pid_file = PABL_PID_PATH;
+    int timeout_ms = 5000;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--sock") == 0 && i + 1 < argc) {
+            sock_path = argv[++i];
+        } else if (strcmp(argv[i], "--pid-file") == 0 && i + 1 < argc) {
+            pid_file = argv[++i];
+        } else if (strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
+            char *endp = NULL;
+            errno = 0;
+            long v = strtol(argv[++i], &endp, 10);
+            if (errno != 0 || !endp || *endp != '\0' || v < 100 || v > 30000) {
+                fprintf(stderr, "stop-daemon: invalid --timeout-ms (expected 100..30000)\n");
+                return 1;
+            }
+            timeout_ms = (int)v;
+        } else {
+            fprintf(stderr, "stop-daemon: unknown option '%s'\n", argv[i]);
+            return 1;
+        }
+    }
+
+    pid_t pid = -1;
+    int peer_verified = 0;
+    {
+        char pbuf[64] = {0};
+        if (read_trimmed_line_file(pid_file, pbuf, sizeof(pbuf)) == 0) {
+            long v = strtol(pbuf, NULL, 10);
+            if (v > 1) pid = (pid_t)v;
+        }
+    }
+
+    int sock_sent = 0;
+    int sock_err = ENOENT;
+    int fd = connect_unix_sock_with_timeout(sock_path, 2);
+    if (fd >= 0) {
+        struct ucred cred;
+        socklen_t clen = sizeof(cred);
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) == 0 && cred.pid > 1) {
+            pid = cred.pid;
+            peer_verified = 1;
+        }
+        if (write(fd, "SHUTDOWN\n", 9) == 9) {
+            char resp[256] = {0};
+            ssize_t n = read(fd, resp, sizeof(resp) - 1);
+            if (n > 0) {
+                resp[n] = '\0';
+                char *t = trim_ws(resp);
+                if (strncmp(t, "OK", 2) == 0) {
+                    sock_sent = 1;
+                }
+            }
+        }
+        close(fd);
+    } else {
+        sock_err = errno;
+    }
+
+    if (!sock_sent && pid > 1 && kill(pid, 0) == 0) {
+        if (peer_verified || verify_pid_is_pabld(pid, "/proc")) {
+            (void)kill(pid, SIGTERM);
+        } else {
+            fprintf(stderr, "stop-daemon: pid %d is not verified as pabld; refusing signal\n", (int)pid);
+            return 1;
+        }
+    }
+
+    if (pid <= 1) {
+        if (access(sock_path, F_OK) != 0 || sock_err == ENOENT || sock_err == ECONNREFUSED) {
+            unlink(pid_file);
+            unlink(sock_path);
+            printf("OK already_stopped\n");
+            return 0;
+        }
+        fprintf(stderr, "stop-daemon: daemon socket active but pid unknown\n");
+        return 1;
+    }
+
+    int dead = 0;
+    int64_t deadline = posix_monotonic_now_ms() + timeout_ms;
+    while (posix_monotonic_now_ms() < deadline) {
+        if (is_pid_exited(pid)) {
+            dead = 1;
+            break;
+        }
+        usleep(50000);
+    }
+
+    if (!dead && !is_pid_exited(pid)) {
+        if (peer_verified || verify_pid_is_pabld(pid, "/proc")) {
+            (void)kill(pid, SIGKILL);
+        }
+        int64_t kill_deadline = posix_monotonic_now_ms() + 1000;
+        while (posix_monotonic_now_ms() < kill_deadline) {
+            if (is_pid_exited(pid)) {
+                dead = 1;
+                break;
+            }
+            usleep(50000);
+        }
+    }
+
+    if (dead || is_pid_exited(pid)) {
+        unlink(sock_path);
+        unlink(pid_file);
+        printf("OK stopped pid=%d\n", (int)pid);
+        return 0;
+    }
+
+    fprintf(stderr, "stop-daemon: timed out waiting for pid %d to exit\n", (int)pid);
+    return 1;
+}
+
+static int cmd_wait_ready(int argc, char **argv)
+{
+    const char *sock_path = PABL_SOCK_PATH;
+    int timeout_ms = 10000;
+    int require_hook = 0;
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--sock") == 0 && i + 1 < argc) {
+            sock_path = argv[++i];
+        } else if (strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
+            char *endp = NULL;
+            errno = 0;
+            long v = strtol(argv[++i], &endp, 10);
+            if (errno != 0 || !endp || *endp != '\0' || v < 100 || v > 30000) {
+                fprintf(stderr, "wait-ready: invalid --timeout-ms (expected 100..30000)\n");
+                return 1;
+            }
+            timeout_ms = (int)v;
+        } else if (strcmp(argv[i], "--require-hook") == 0) {
+            require_hook = 1;
+        } else {
+            fprintf(stderr, "wait-ready: unknown option '%s'\n", argv[i]);
+            return 1;
+        }
+    }
+
+    char last[256] = "offline";
+    int64_t deadline = posix_monotonic_now_ms() + timeout_ms;
+    for (;;) {
+        int fd = connect_unix_sock_with_timeout(sock_path, 1);
+        if (fd >= 0) {
+            if (write(fd, "UE_STATUS\n", 10) == 10) {
+                char resp[256] = {0};
+                ssize_t n = read(fd, resp, sizeof(resp) - 1);
+                if (n > 0) {
+                    resp[n] = '\0';
+                    char *t = trim_ws(resp);
+                    snprintf(last, sizeof(last), "%s", t);
+                    int hooked = 0, pid = -1, gmnt = 0, holes_ready = -1;
+                    int parsed = sscanf(
+                        t,
+                        "OK hooked=%d pid=%d global_mount=%d holes_ready=%d",
+                        &hooked, &pid, &gmnt, &holes_ready);
+                    if (parsed >= 4 && holes_ready == 1 &&
+                        (!require_hook || (hooked == 1 && pid > 1))) {
+                        close(fd);
+                        printf("%s\n", t);
+                        return 0;
+                    }
+                }
+            }
+            close(fd);
+        } else {
+            snprintf(last, sizeof(last), "offline");
+        }
+
+        if (posix_monotonic_now_ms() >= deadline) {
+            break;
+        }
+        usleep(100000);
+    }
+
+    fprintf(stderr, "wait-ready: timed out after %d ms (last=%s)\n", timeout_ms, last);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr,
-                "Usage: %s <daemon|status|reload|capture-pinned [--force]|update-prop|clear-error|"
-                "verify-boot <path>|init-baseline ...|restore-init-boot [--force] [--no-reload]|"
-                "config-get [--json]|config-set ...|config-set-url <url>|webui-init [--json]|"
-                "update-hint-get|update-hint-set|update-hint-dismiss|update-hint-clear|"
-                "sync-rtc-anchor [--force]|reboot-pabl [--no-reboot] [--force]|"
-                "list-dir [--json] [--all] [path]|stage-b64 ...|flash-pabl <img_path>|"
-                "fetch-url <url> ...>\n",
+                "Usage: %s <daemon [--force-reinject] [--ue-service <svc>]|status|reload|"
+                "ota-check ...|stop-daemon ...|wait-ready ...|capture-pinned [--force]|"
+                "update-prop|clear-error|verify-boot <path>|init-baseline ...|"
+                "restore-init-boot [--force] [--no-reload]|config-get [--json]|config-set ...|"
+                "config-set-url <url>|webui-init [--json]|update-hint-get|update-hint-set|"
+                "update-hint-dismiss|update-hint-clear|sync-rtc-anchor [--force]|"
+                "reboot-pabl [--no-reboot] [--force]|list-dir [--json] [--all] [path]|"
+                "stage-b64 ...|flash-pabl <img_path>|fetch-url <url> ...>\n",
                 argv[0]);
         return 1;
     }
-    if (strcmp(argv[1], "daemon") == 0) return run_daemon();
+    if (strcmp(argv[1], "daemon") == 0) return run_daemon(argc, argv);
     if (strcmp(argv[1], "status") == 0) return cmd_status();
     if (strcmp(argv[1], "reload") == 0) return cmd_reload();
+    if (strcmp(argv[1], "ota-check") == 0) return cmd_ota_check(argc, argv);
+    if (strcmp(argv[1], "stop-daemon") == 0) return cmd_stop_daemon(argc, argv);
+    if (strcmp(argv[1], "wait-ready") == 0) return cmd_wait_ready(argc, argv);
     if (strcmp(argv[1], "capture-pinned") == 0) {
         int force = (argc >= 3 && strcmp(argv[2], "--force") == 0);
         return capture_pinned_from_active(force, 0);

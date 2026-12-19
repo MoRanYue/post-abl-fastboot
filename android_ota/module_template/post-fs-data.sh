@@ -24,6 +24,12 @@ if [ -f "$MODDIR/lib64/libpabl_ue_hook.so" ]; then
     chcon u:object_r:system_lib_file:s0 "$LIB64_LAYER/libpabl_ue_hook.so" 2>/dev/null || true
 fi
 
+ARCH_VER="$(sed -n 's/^archVer=//p' "$MODDIR/module.prop" 2>/dev/null | head -n 1 | tr -d '\r\n ')"
+if [ -n "$ARCH_VER" ]; then
+    printf '%s\n' "$ARCH_VER" >"$RUN_DIR/arch_ver"
+    chmod 0600 "$RUN_DIR/arch_ver"
+fi
+
 if [ -x "$MODDIR/bin/pabld" ]; then
     cp -f "$MODDIR/bin/pabld" "$RUN_DIR/pabld"
     chown 0:0 "$RUN_DIR/pabld"

@@ -7,6 +7,18 @@ set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm "$MODPATH/bin/pabld" 0 0 0755
 set_perm "$MODPATH/bin/pabl_ue_shim" 0 2000 0755 u:object_r:update_engine_exec:s0
 set_perm "$MODPATH/lib64/libpabl_ue_hook.so" 0 0 0644 u:object_r:system_lib_file:s0
+for _sh in hotinstall.sh post-fs-data.sh service.sh uninstall.sh; do
+    if [ -f "$MODPATH/$_sh" ]; then
+        set_perm "$MODPATH/$_sh" 0 0 0755
+    fi
+done
+
+OTA_CHECK_OUT="$("$MODPATH/bin/pabld" ota-check 2>&1)"
+OTA_CHECK_RC=$?
+if [ "$OTA_CHECK_RC" -eq 2 ]; then
+    ui_print "! Installation rejected: OTA is active or pending reboot ($OTA_CHECK_OUT)"
+    abort "Please finish/cancel the OTA and reboot before installing or updating PABL-FB OTA Bridge."
+fi
 
 mkdir -p /data/adb/pabl_ota/pinned \
          /data/adb/pabl_ota/stock/slot_a \
@@ -52,3 +64,53 @@ ui_print "- Data directory ready: /data/adb/pabl_ota"
 ui_print "- For immediate Incremental OTA on the current OS build, import genuine unmodified stock abl/xbl via:"
 ui_print "  pabld init-baseline --stock-abl <clean_abl.img> --stock-xbl <clean_xbl.img>"
 ui_print "- Do NOT dump replaced live partitions into stock/ (pabld refuses dirty baselines)."
+
+read_arch_ver() {
+    sed -n 's/^archVer=//p' "$1" 2>/dev/null | head -n 1 | tr -d '\r\n '
+}
+
+files_identical() {
+    [ -f "$1" ] && [ -f "$2" ] || return 1
+    if command -v cmp >/dev/null 2>&1; then
+        cmp -s "$1" "$2"
+        return $?
+    fi
+    if command -v sha256sum >/dev/null 2>&1; then
+        _h1="$(sha256sum "$1" 2>/dev/null | awk '{print $1}')"
+        _h2="$(sha256sum "$2" 2>/dev/null | awk '{print $1}')"
+        [ -n "$_h1" ] && [ "$_h1" = "$_h2" ]
+        return $?
+    fi
+    return 1
+}
+
+OLD_MODDIR="/data/adb/modules/pabl_ota_bridge"
+RUN_DIR="/dev/pabl_ota"
+HOT_REASON=""
+
+if [ "${KSU_HAS_HOT_INSTALL:-}" != "true" ]; then
+    HOT_REASON="manager does not support hot install"
+elif [ ! -f "$OLD_MODDIR/module.prop" ]; then
+    HOT_REASON="first installation"
+elif [ -e "$OLD_MODDIR/disable" ] || [ -e "$OLD_MODDIR/remove" ] || [ -e "$OLD_MODDIR/update" ]; then
+    HOT_REASON="module disabled, pending removal, or pending update"
+elif [ ! -S "$RUN_DIR/pabld.sock" ]; then
+    HOT_REASON="daemon not active in current boot"
+else
+    NEW_ARCH="$(read_arch_ver "$MODPATH/module.prop")"
+    OLD_ARCH="$(read_arch_ver "$OLD_MODDIR/module.prop")"
+    RUN_ARCH="$(tr -d '\r\n ' < "$RUN_DIR/arch_ver" 2>/dev/null || true)"
+    if [ -z "$NEW_ARCH" ] || [ "$NEW_ARCH" != "$OLD_ARCH" ] || [ "$NEW_ARCH" != "$RUN_ARCH" ]; then
+        HOT_REASON="archVer changed (running=$RUN_ARCH installed=$OLD_ARCH new=$NEW_ARCH)"
+    elif ! files_identical "$OLD_MODDIR/sepolicy.rule" "$MODPATH/sepolicy.rule"; then
+        HOT_REASON="sepolicy.rule changed"
+    fi
+fi
+
+if [ -z "$HOT_REASON" ]; then
+    ui_print "- Requesting KernelSU hot install (archVer=$NEW_ARCH, no reboot required)"
+    export MODULE_HOT_INSTALL_REQUEST=true
+    export MODULE_HOT_RUN_SCRIPT=hotinstall.sh
+else
+    ui_print "- Cold install selected (reboot required: $HOT_REASON)"
+fi

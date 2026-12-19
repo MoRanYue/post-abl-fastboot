@@ -92,7 +92,10 @@
 bash android_ota/build_module.sh
 ```
 
-构建产物输出至 `android_ota/output/pabl_ota_bridge.zip`，可通过 KernelSU 管理器直接刷入并重启生效。
+构建产物输出至 `android_ota/output/pabl_ota_bridge.zip`，可通过 KernelSU 管理器直接刷入。安装阶段采用两层判定：
+
+- OTA 忙碌门禁（拒绝一切安装）：`customize.sh` 在创建目录或运行 `capture-pinned` 前首先调用 `pabld ota-check`，当检测到正在执行 `MIGRATE`、本次开机已完成 OTA 等待重启（`/data/misc/update_engine/prefs/update-completed-on-boot-id` 等于 `/proc/sys/kernel/random/boot_id`）、存在未刷回的脏 GPT 洞，或 `update_engine` 正打开 `/dev/block/*` 设备 / 存在活跃子进程时，直接通过 `abort` 拒绝安装（不依赖可能跨重启残留的断点文件，避免 OTA 失败或取消后锁死升级）。
+- 条件热安装（免重启生效）：模块使用递增整数 `archVer`（位于 `module.prop` 与运行态 `/dev/pabl_ota/arch_ver`）标记架构兼容性。当管理器支持热安装（`KSU_HAS_HOT_INSTALL=true`）、非首次安装且模块未处于禁用/待卸载/待更新状态、当前开机 `/dev/pabl_ota/pabld.sock` 活跃、`archVer` 在运行态/已安装版/新包三者完全一致，且 `sepolicy.rule` 与已安装版本字节一致时，`customize.sh` 会请求 KernelSU 热安装并执行 `hotinstall.sh`：先停止旧 `pabld`（`stop-daemon`）并停止当前 `update_engine*` 服务以卸载旧私有 OverlayFS 与 `by-name` tmpfs，再原子替换 `/dev/pabl_ota/` 下的二进制与 `arch_ver`，后台拉起新 `pabld daemon --force-reinject` 并等待 `wait-ready --require-hook` 就绪后补跑 `update-prop` 与 `sync-rtc-anchor`；其余情况（首次安装、`archVer` 变更、`sepolicy.rule` 变更或管理器不支持热安装）自动回退为冷安装重启生效。
 
 ### 2. Day-0 部署顺序与基线管理
 
@@ -170,3 +173,7 @@ bash android_ota/build_module.sh
   - `pabld flash-pabl <img_path> [--sha256 <64hex>] [--slot auto|a|b|ab]`：校验并就地更新存在 PABL-FB 的槽位前段（刷前备份旧前段、写后全量回读 SHA-256 校验、校验 `PABT` 完整性，异常自动回滚），完成后自动更新 `/data/adb/pabl_ota/pinned/pabl_fb.img` 并清理过期 `src_boot.meta`。
   - `pabld fetch-url <url> <--out <path>|--stdout> [--sha256 <64hex>] [--min-size <bytes>] [--max-size <bytes>] [--timeout <sec>] [--ca-file <path>] [--ca-dir <dir>] [--no-curl] [--json]`：通过系统 `curl`（优先）或内置 HTTP/1.1 + `dlopen` TLS（Android BoringSSL / Linux OpenSSL）引擎执行无 CORS 限制的 HTTP/HTTPS 下载，支持重定向、代理环境变量及 Android 全局代理读取、流式大小上限控制、可选 64 位 SHA-256 校验与临时文件原子落盘。
   - `pabld sync-rtc-anchor [--force] [--misc-file <path>]`：读取当前硬件 RTC 原始计数（`/sys/class/rtc/rtc0/since_epoch` 或 `/dev/rtc0`）、系统 UTC 时间与本地时区偏移，将其写入 `misc+0x2100`（`PABL_RTC_ANCHOR`，与 `+0x2000` 更新提示互不干扰）。该操作会在 `service.sh` 检测到 `sys.boot_completed=1` 以及 `pabld` 收到关机/重启触发退出前自动执行；当未传 `--force` 且已有有效锚点的推算偏差不超过 60 秒且时区未变时自动跳过写入，以减少对 `misc` 闪存的无效擦写。
+  - `pabld ota-check [--sock <path>] [--ue-pid <pid>] [--proc-root <dir>] [--boot-id-file <path>] [--completed-boot-id-file <path>] [--no-daemon]`：检测当前是否存在进行中或待重启的 OTA（空闲返回 `0` 与 `OK idle`，忙碌返回 `2` 与 `BUSY <reason>`），供 `customize.sh` 安装门禁与排障使用。
+  - `pabld stop-daemon [--sock <path>] [--pid-file <path>] [--timeout-ms <ms>]`：向运行中的 `pabld` 发送 `SHUTDOWN`（不置位 `misc+0x1000` 一次性重启标志）并校验 PID 退出，供 `hotinstall.sh` 热切换使用。
+  - `pabld wait-ready [--sock <path>] [--timeout-ms <ms>] [--require-hook]`：轮询 `UE_STATUS` 直至影子设备（以及可选的 `update_engine` 钩子）就绪。
+  - `pabld daemon [--force-reinject] [--ue-service <svc>]`：启动守护进程；热安装时传入 `--force-reinject` 强制重新注入 `update_engine` 私有命名空间，并通过 `--ue-service` 指定已探测到的服务名（`update_engine` / `update_engine_resident` / `update_engine_lazy`）。

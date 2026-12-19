@@ -36,6 +36,10 @@ extern "C" {
 #define PABL_LIB64_HOOK_FILE        "/dev/pabl_ota/lib64_layer/libpabl_ue_hook.so"
 #define PABL_SYS_UE_PATH            "/system/bin/update_engine"
 #define PABL_LOOPS_STATE_PATH       "/dev/pabl_ota/loops.state"
+#define PABL_PID_PATH               "/dev/pabl_ota/pabld.pid"
+#define PABL_ARCH_VER_PATH          "/dev/pabl_ota/arch_ver"
+#define PABL_UE_PREF_BOOT_ID_PATH   "/data/misc/update_engine/prefs/update-completed-on-boot-id"
+#define PABL_KERNEL_BOOT_ID_PATH    "/proc/sys/kernel/random/boot_id"
 #define PABL_SRC_BOOT_META_PATH     "/data/adb/pabl_ota/work/src_boot.meta"
 #define PABL_HOOK_SO_PATH           "/system/lib64/libpabl_ue_hook.so"
 

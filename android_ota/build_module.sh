@@ -152,7 +152,7 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
 "$BUILD_DIR/test_misc_hint"
 "$BUILD_DIR/test_flash_pabl"
 "$BUILD_DIR/test_lun4_gpt"
-python3 - "$BUILD_DIR/pabld_host" "$STAGE_DIR/webroot" <<'PY'
+python3 - "$BUILD_DIR/pabld_host" "$STAGE_DIR/webroot" "$STAGE_DIR" <<'PY'
 import base64
 import glob
 import hashlib
@@ -160,13 +160,15 @@ import http.server
 import json
 import os
 import re
+import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
-pabld_host, webroot = sys.argv[1], sys.argv[2]
+pabld_host, webroot, stage_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 
 with tempfile.TemporaryDirectory() as td:
     cfg = os.path.join(td, "config.conf")
@@ -565,6 +567,187 @@ with tempfile.TemporaryDirectory() as td:
         httpsd.shutdown()
         httpsd.server_close()
 
+    # Verify ota-check, stop-daemon, wait-ready and hot-install metadata/scripts
+    def run_mock_unix_server(sock_path, responder):
+        if os.path.exists(sock_path):
+            os.unlink(sock_path)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(sock_path)
+        srv.listen(8)
+        srv.settimeout(0.1)
+        stop_ev = threading.Event()
+
+        def serve():
+            while not stop_ev.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    try:
+                        data = conn.recv(256).decode("utf-8", "replace").strip()
+                        reply = responder(data)
+                        if reply:
+                            conn.sendall(reply.encode("utf-8"))
+                    except OSError:
+                        pass
+
+        th = threading.Thread(target=serve, daemon=True)
+        th.start()
+        return stop_ev, th, srv
+
+    bid_file = os.path.join(td, "boot_id")
+    cmp_file = os.path.join(td, "completed_boot_id")
+    fake_proc = os.path.join(td, "fake_proc")
+    ue_pid = 4321
+    os.makedirs(os.path.join(fake_proc, str(ue_pid), "fd"), exist_ok=True)
+    os.makedirs(os.path.join(fake_proc, str(ue_pid), "task", "100"), exist_ok=True)
+    with open(bid_file, "w", encoding="utf-8") as f:
+        f.write("11111111-2222-3333-4444-555555555555\n")
+    with open(cmp_file, "w", encoding="utf-8") as f:
+        f.write("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
+
+    ota_sock = os.path.join(td, "ota.sock")
+    ota_reply = {"val": "OK idle\n"}
+    ev, th, srv = run_mock_unix_server(ota_sock, lambda req: ota_reply["val"] if req == "OTA_BUSY" else "ERR unknown\n")
+    try:
+        r_idle = subprocess.run([
+            pabld_host, "ota-check", "--sock", ota_sock,
+            "--ue-pid", str(ue_pid), "--proc-root", fake_proc,
+            "--boot-id-file", bid_file, "--completed-boot-id-file", cmp_file,
+        ], capture_output=True, text=True)
+        assert r_idle.returncode == 0 and "OK idle" in r_idle.stdout, (r_idle.returncode, r_idle.stdout, r_idle.stderr)
+
+        ota_reply["val"] = "BUSY migrate_in_progress\n"
+        r_mig = subprocess.run([
+            pabld_host, "ota-check", "--sock", ota_sock,
+            "--ue-pid", str(ue_pid), "--proc-root", fake_proc,
+            "--boot-id-file", bid_file, "--completed-boot-id-file", cmp_file,
+        ], capture_output=True, text=True)
+        assert r_mig.returncode == 2 and "migrate_in_progress" in r_mig.stdout, (r_mig.returncode, r_mig.stdout)
+
+        ota_reply["val"] = "BUSY dirty_gpt_hole:vbmeta_a\n"
+        r_hole = subprocess.run([
+            pabld_host, "ota-check", "--sock", ota_sock,
+            "--ue-pid", str(ue_pid), "--proc-root", fake_proc,
+            "--boot-id-file", bid_file, "--completed-boot-id-file", cmp_file,
+        ], capture_output=True, text=True)
+        assert r_hole.returncode == 2 and "dirty_gpt_hole:vbmeta_a" in r_hole.stdout, (r_hole.returncode, r_hole.stdout)
+
+        # Legacy daemon without OTA_BUSY returns ERR unknown command -> fall through to local checks (idle)
+        ota_reply["val"] = "ERR unknown command\n"
+        r_leg = subprocess.run([
+            pabld_host, "ota-check", "--sock", ota_sock,
+            "--ue-pid", str(ue_pid), "--proc-root", fake_proc,
+            "--boot-id-file", bid_file, "--completed-boot-id-file", cmp_file,
+        ], capture_output=True, text=True)
+        assert r_leg.returncode == 0 and "OK idle" in r_leg.stdout, (r_leg.returncode, r_leg.stdout)
+    finally:
+        ev.set()
+        srv.close()
+        th.join(timeout=2)
+
+    # Completed-this-boot (--no-daemon)
+    with open(cmp_file, "w", encoding="utf-8") as f:
+        f.write("11111111-2222-3333-4444-555555555555\n")
+    r_done = subprocess.run([
+        pabld_host, "ota-check", "--no-daemon",
+        "--ue-pid", str(ue_pid), "--proc-root", fake_proc,
+        "--boot-id-file", bid_file, "--completed-boot-id-file", cmp_file,
+    ], capture_output=True, text=True)
+    assert r_done.returncode == 2 and "ota_completed_pending_reboot" in r_done.stdout, (r_done.returncode, r_done.stdout)
+
+    # Restore mismatched boot_id, test open block FD
+    with open(cmp_file, "w", encoding="utf-8") as f:
+        f.write("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
+    fd5 = os.path.join(fake_proc, str(ue_pid), "fd", "5")
+    os.symlink("/dev/block/loop9", fd5)
+    r_fd = subprocess.run([
+        pabld_host, "ota-check", "--no-daemon",
+        "--ue-pid", str(ue_pid), "--proc-root", fake_proc,
+        "--boot-id-file", bid_file, "--completed-boot-id-file", cmp_file,
+    ], capture_output=True, text=True)
+    assert r_fd.returncode == 2 and "ue_open_block_fd:/dev/block/loop9" in r_fd.stdout, (r_fd.returncode, r_fd.stdout)
+    os.unlink(fd5)
+
+    # Test active child process
+    children_f = os.path.join(fake_proc, str(ue_pid), "task", "100", "children")
+    with open(children_f, "w", encoding="utf-8") as f:
+        f.write("201 \n")
+    r_ch = subprocess.run([
+        pabld_host, "ota-check", "--no-daemon",
+        "--ue-pid", str(ue_pid), "--proc-root", fake_proc,
+        "--boot-id-file", bid_file, "--completed-boot-id-file", cmp_file,
+    ], capture_output=True, text=True)
+    assert r_ch.returncode == 2 and "ue_active_child" in r_ch.stdout, (r_ch.returncode, r_ch.stdout)
+    os.unlink(children_f)
+
+    # Test wait-ready (ready and timeout when hook missing)
+    wr_sock = os.path.join(td, "wr.sock")
+    wr_reply = {"val": "OK hooked=1 pid=4321 global_mount=0 holes_ready=1 loops=5 lun4=/dev/block/sde\n"}
+    ev, th, srv = run_mock_unix_server(wr_sock, lambda req: wr_reply["val"] if req == "UE_STATUS" else "ERR\n")
+    try:
+        r_wr_ok = subprocess.run([
+            pabld_host, "wait-ready", "--sock", wr_sock, "--require-hook", "--timeout-ms", "2000",
+        ], capture_output=True, text=True)
+        assert r_wr_ok.returncode == 0 and "hooked=1" in r_wr_ok.stdout, (r_wr_ok.returncode, r_wr_ok.stdout, r_wr_ok.stderr)
+
+        wr_reply["val"] = "OK hooked=0 pid=-1 global_mount=0 holes_ready=1 loops=5 lun4=/dev/block/sde\n"
+        r_wr_to = subprocess.run([
+            pabld_host, "wait-ready", "--sock", wr_sock, "--require-hook", "--timeout-ms", "300",
+        ], capture_output=True, text=True)
+        assert r_wr_to.returncode == 1, (r_wr_to.returncode, r_wr_to.stdout, r_wr_to.stderr)
+    finally:
+        ev.set()
+        srv.close()
+        th.join(timeout=2)
+
+    # Test stop-daemon (already stopped + active mock child daemon exiting on SHUTDOWN)
+    sd_sock = os.path.join(td, "sd.sock")
+    sd_pid_file = os.path.join(td, "sd.pid")
+    r_sd0 = subprocess.run([
+        pabld_host, "stop-daemon", "--sock", sd_sock, "--pid-file", sd_pid_file,
+    ], capture_output=True, text=True)
+    assert r_sd0.returncode == 0 and "already_stopped" in r_sd0.stdout, (r_sd0.returncode, r_sd0.stdout, r_sd0.stderr)
+
+    mock_daemon_code = (
+        "import os, socket, sys\n"
+        "sock_p, pid_p = sys.argv[1], sys.argv[2]\n"
+        "if os.path.exists(sock_p): os.unlink(sock_p)\n"
+        "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+        "s.bind(sock_p); s.listen(2)\n"
+        "with open(pid_p, 'w') as f: f.write(f'{os.getpid()}\\n')\n"
+        "c, _ = s.accept()\n"
+        "req = c.recv(64).decode().strip()\n"
+        "if req == 'SHUTDOWN': c.sendall(b'OK shutting_down\\n')\n"
+        "c.close(); s.close()\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", mock_daemon_code, sd_sock, sd_pid_file])
+    for _ in range(50):
+        if os.path.exists(sd_sock) and os.path.exists(sd_pid_file):
+            break
+        time.sleep(0.02)
+    assert os.path.exists(sd_sock) and os.path.exists(sd_pid_file), "mock daemon did not start"
+    r_sd1 = subprocess.run([
+        pabld_host, "stop-daemon", "--sock", sd_sock, "--pid-file", sd_pid_file, "--timeout-ms", "3000",
+    ], capture_output=True, text=True)
+    assert r_sd1.returncode == 0 and f"pid={proc.pid}" in r_sd1.stdout, (r_sd1.returncode, r_sd1.stdout, r_sd1.stderr)
+    proc.wait(timeout=3)
+    assert not os.path.exists(sd_sock) and not os.path.exists(sd_pid_file)
+
+# Verify module.prop archVer & shell syntax for all module scripts
+mod_prop = open(os.path.join(stage_dir, "module.prop"), encoding="utf-8").read()
+assert re.search(r"^archVer=[1-9][0-9]*$", mod_prop, re.M), f"Missing or invalid archVer in module.prop:\n{mod_prop}"
+for sh_name in ("customize.sh", "hotinstall.sh", "post-fs-data.sh", "service.sh", "uninstall.sh"):
+    sh_path = os.path.join(stage_dir, sh_name)
+    assert os.path.isfile(sh_path), f"Missing module script: {sh_name}"
+    subprocess.run(["sh", "-n", sh_path], check=True)
+cust_txt = open(os.path.join(stage_dir, "customize.sh"), encoding="utf-8").read()
+for req_tok in ("ota-check", "MODULE_HOT_INSTALL_REQUEST=true", "MODULE_HOT_RUN_SCRIPT=hotinstall.sh", "KSU_HAS_HOT_INSTALL"):
+    assert req_tok in cust_txt, f"Missing '{req_tok}' in customize.sh"
+
 def load_locale(path):
     txt = open(path, encoding="utf-8").read()
     m = re.search(r"register\([^,]+,\s*(\{.*\})\s*\)\s*;?", txt, re.S)
@@ -618,7 +801,7 @@ for lang, bundle in (("en", en), ("zh-CN", zh)):
         for term in forbidden_locale_terms:
             assert term not in val, f"Technical detail '{term}' leaked in {lang}[{key}]: {val}"
 
-print(f"test_config_policy & i18n_parity & webui_init & list_dir & fetch_url: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
+print(f"test_config_policy & i18n_parity & webui_init & list_dir & fetch_url & hot_install: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
 PY
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."
@@ -633,7 +816,8 @@ if [[ -e "$STAGE_DIR/system" ]]; then
 fi
 
 chmod 0755 "$STAGE_DIR/bin/pabld" "$STAGE_DIR/bin/pabl_ue_shim" \
-    "$STAGE_DIR/post-fs-data.sh" "$STAGE_DIR/service.sh" "$STAGE_DIR/customize.sh" "$STAGE_DIR/uninstall.sh"
+    "$STAGE_DIR/hotinstall.sh" "$STAGE_DIR/post-fs-data.sh" "$STAGE_DIR/service.sh" \
+    "$STAGE_DIR/customize.sh" "$STAGE_DIR/uninstall.sh"
 chmod 0644 "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/module.prop" "$STAGE_DIR/sepolicy.rule"
 find "$STAGE_DIR/webroot" -type d -exec chmod 0755 {} +
 find "$STAGE_DIR/webroot" -type f -exec chmod 0644 {} +
@@ -660,6 +844,7 @@ with zipfile.ZipFile(out, 'r') as zf:
         'bin/pabld',
         'bin/pabl_ue_shim',
         'lib64/libpabl_ue_hook.so',
+        'hotinstall.sh',
         'webroot/index.html',
         'webroot/i18n.js',
         'webroot/locales/en.js',
@@ -671,6 +856,11 @@ with zipfile.ZipFile(out, 'r') as zf:
     missing = required - set(names)
     if missing:
         print('ERROR: missing required entries in zip:', sorted(missing), file=sys.stderr)
+        sys.exit(1)
+    prop_txt = zf.read('module.prop').decode('utf-8')
+    import re as _re
+    if not _re.search(r'^archVer=[1-9][0-9]*$', prop_txt, _re.M):
+        print('ERROR: missing valid archVer in packaged module.prop', file=sys.stderr)
         sys.exit(1)
 print('Created', out, os.path.getsize(out), 'bytes (verified zero system/ entries)')
 ")
