@@ -163,7 +163,8 @@ python scripts\verify_rebuilt_images.py --device-spec sm8475/xiaomi-mayfly
 - `CDSP Secure Heap`：`0x80C00000`（`0x04600000`，`MEM_RES` / `Reserv`）
 - `FD Reserved I`：`0xA7000000`（`0x00400000`，`XBLCore.te` 由 `WaipioSecFinder` 解析 `SchedIntf`=`0xA703B920`、`SecDtb`=`0xA703B0C8`）
 - `Display Reserved`：`0xB8000000`（`0x02B00000`）
-- `Kernel Log`：`0xF3000000`（`0x00200000`，`MEM_RES` / `Reserv` / `WRITE_BACK_XN`）
+- `TZApps Reserved`：`0xEA000000`（`0x0A600000`，覆写原厂 `uefiplat.cfg` 静态下限 `0x07400000` 以覆盖实机 XBL `RAM Partitions` 排除的完整 `0xEA000000..0xF4600000` 166 MiB TZApps/XPU 空洞；同时将 `HYP`、`CDSP Secure Heap`、`VM PIL`、`TZ QTEE`、`HYP Reserved` 等 `no-map` 区域统一标记为 `UNCACHED_UNBUFFERED_XN` 避免推测预取）
+- `Kernel Log`：`0xF7E00000`（`0x00200000`，位于实机 XBL 开放的 `0xF4600000..0x100000000` 可用 DDR 内，避免落入 `0xEA000000..0xF4600000` TZApps 空洞导致 `InitializeSharedUartBuffers()` 早期 Stage-2/XPU 异常）
 - `DXE Heap`：`0xF8000000`（`0x07C00000`）
 - `UEFI FD`：`0xFFC00000`（`0x00400000`）
 

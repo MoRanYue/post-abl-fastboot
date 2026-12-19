@@ -102,7 +102,8 @@
       {"name": "FD Reserved I", "addr": "0xA7000000", "length": "0x00400000"},
       {"name": "UEFI Stack", "addr": "0xA760D000", "length": "0x00040000"},
       {"name": "Display Reserved", "addr": "0xB8000000", "length": "0x02B00000"},
-      {"name": "Kernel Log", "addr": "0xF3000000", "length": "0x00200000"},
+      {"name": "TZApps Reserved", "addr": "0xEA000000", "length": "0x0A600000"},
+      {"name": "Kernel Log", "addr": "0xF7E00000", "length": "0x00200000"},
       {"name": "DXE Heap", "addr": "0xF8000000", "length": "0x07C00000"},
       {"name": "UEFI FD", "addr": "0xFFC00000", "length": "0x00400000"}
     ],

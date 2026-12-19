@@ -6,21 +6,21 @@
 static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     /* Name                 Address      Length      HobOption      ResourceAttribute  ArmAttributes
                                                                     ResourceType       MemoryType */
-    /* DDR Regions aligned to mayfly uefiplat.cfg and Cape SoC /reserved-memory */
-    { "HYP",                0x80000000,  0x00600000, AddMem,        MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
+    /* DDR Regions aligned to mayfly uefiplat.cfg, live XBL RAM Partitions, and Cape SoC /reserved-memory */
+    { "HYP",                0x80000000,  0x00600000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     { "DT BLOB",            0x80600000,  0x00040000, AddMem,        MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
     { "XBL RAMDUMP",        0x80640000,  0x001C0000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     { "AOP",                0x80800000,  0x000A0000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
-    { "TME/UEFI Log",       0x808A0000,  0x00060000, AddMem,        MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
+    { "TME/UEFI Log",       0x808A0000,  0x00060000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     { "SMEM",               0x80900000,  0x00200000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     { "CUCP",               0x80B00000,  0x00100000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     /* Cape SoC no-map cdsp_secure_heap_region@80c00000..0x85200000 */
-    { "CDSP Secure Heap",   0x80C00000,  0x04600000, AddMem,        MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
+    { "CDSP Secure Heap",   0x80C00000,  0x04600000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     { "PIL Reserved",       0x85200000,  0x1C200000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     { "Display Demura",     0xA1400000,  0x02B00000, AddMem,        MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN },
     { "RAM Partition",      0xA3F00000,  0x02100000, AddMem,        SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
     { "DBI Dump",           0xA6000000,  0x00F00000, NoHob,         MMAP_IO, INITIALIZED, Conv,   UNCACHED_UNBUFFERED_XN },
-    { "Global SYNC",        0xA6F00000,  0x00100000, AddMem,        SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
+    { "Global SYNC",        0xA6F00000,  0x00100000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     { "FD Reserved I",      0xA7000000,  0x00400000, AddMem,        SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK },
     { "FD Reserved II",     0xA7400000,  0x00200000, AddMem,        SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK },
     { "CPU Vectors",        0xA7600000,  0x00001000, AddMem,        SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK },
@@ -37,17 +37,17 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     { "RAM Partition",      0xBAB00000,  0x00500000, AddMem,        SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
     { "OEM VM",             0xBB000000,  0x05000000, AddMem,        SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
     { "MTE Reserved",       0xC0000000,  0x20000000, AddDynamicMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
-    { "VM PIL",             0xE0000000,  0x05700000, AddMem,        SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
+    { "VM PIL",             0xE0000000,  0x05700000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     { "RAM Partition",      0xE5700000,  0x03100000, AddMem,        SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
     { "TZ STATS",           0xE8800000,  0x01000000, AddDynamicMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
-    { "TZ QTEE",            0xE9800000,  0x00800000, AddMem,        SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
-    { "TZApps Reserved",    0xEA000000,  0x07400000, AddDynamicMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
-    { "RAM Partition",      0xF1400000,  0x01C00000, AddMem,        SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN },
-    { "Kernel Log",         0xF3000000,  0x00200000, AddMem,        MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
-    { "RAM Partition",      0xF3200000,  0x04E00000, AddMem,        SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN },
+    { "TZ QTEE",            0xE9800000,  0x00800000, AddMem,        MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
+    /* Live XBL RAM Partitions exclude 0xEA000000..0xF4600000 (166 MiB TZApps/XPU hole) */
+    { "TZApps Reserved",    0xEA000000,  0x0A600000, AddDynamicMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
+    { "RAM Partition",      0xF4600000,  0x03800000, AddMem,        SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN },
+    { "Kernel Log",         0xF7E00000,  0x00200000, AddMem,        MEM_RES, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
     { "DXE Heap",           0xF8000000,  0x07C00000, AddMem,        SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN },
     { "UEFI FD",            0xFFC00000,  0x00400000, AddMem,        SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK },
-    { "HYP Reserved",       0x830000000, 0x10000000, AddDynamicMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
+    { "HYP Reserved",       0x830000000, 0x10000000, AddDynamicMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
 
     /* Other memory regions */
     { "IMEM Base",          0x14680000,  0x0002A000, NoHob,         MMAP_IO, INITIALIZED, Conv,   NS_DEVICE },
