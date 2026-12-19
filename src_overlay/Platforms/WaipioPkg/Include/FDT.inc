@@ -1,0 +1,4 @@
+FILE FREEFORM = 25462CDA-221F-47DF-AC1D-259CFAA4E326 {
+    SECTION RAW = $(PACKAGE_NAME)/Device/$(TARGET_DEVICE)/DeviceTreeBlob/Android/android-$(FDT)
+    SECTION UI = "FirmwareDeviceTree"
+}

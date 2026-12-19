@@ -2,12 +2,13 @@
 
 [返回 README](../../README.md) | [平台适配与底层补丁](../platform-adaptation.md) | [新设备适配完整指南](new-device-guide.md)
 
-本文档汇总高通平台小米设备的 PABL-FB 适配要点，以及已建档机型 Xiaomi 15 Pro（`sm8750/xiaomi-haotian`）与 Xiaomi 15（`sm8750/xiaomi-dada`）的硬件规格、内存窗口、Post-ABL DXE 兼容性补丁细节、OTA 三洞映射与验证清单。
+本文档汇总高通平台小米设备的 PABL-FB 适配要点，以及已建档机型 Xiaomi 15 Pro（`sm8750/xiaomi-haotian`）、Xiaomi 15（`sm8750/xiaomi-dada`）与 Xiaomi 12S（`sm8475/xiaomi-mayfly`）的硬件规格、内存窗口、Post-ABL DXE 兼容性补丁细节、OTA 映射与验证清单。
 
 ## 已建档机型
 
 - `sm8750/xiaomi-haotian`（Xiaomi 15 Pro / `haotian` / 内部代号 `O2`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS3.0.3.0.WOBCNXM`（Android 16）提取固件构建并在 HyperOS 4（`OS4.0.5.0.XOBCN`）真机上完成实测验证。已通过 PABL-FB 启动、NO_AVB 内核引导（集成 `OemPlatformLibXiaomi` 厂商扩展）、FBE 用户数据解密，以及在保留用户数据的前提下自由切换有 PABL 与无 PABL 状态。具备 `1440x3200` LTPO CMD 模式屏幕适配、`HWFence Shmem` 内存隔离、8 个 Post-ABL DXE 二进制补丁（含 `EXFG` 只读 I2C 外置电量计支持）与 BootImg v4 输出。
 - `sm8750/xiaomi-dada`（Xiaomi 15 / `dada` / 内部代号 `O3`，SM8750 / `PakalaPkg`）：基于 HyperOS 4 `OS4.0.5.0.XOCCNXM`（Android 17）提取固件构建并通过编译与静态校验（待实机验证）。具备 `1200x2670` LTPO CMD 模式屏幕适配（`Panel_O3_*` 与 `sprconfig_o3_*`）、`HWFence Shmem` 内存隔离、针对 `OS4.0.5.0.XOCCNXM` 驱动重新定位的 8 个 Post-ABL DXE 补丁、`OemPlatformLibXiaomi`、`android_ota` `dada` 三洞预设与 BootImg v4 输出。
+- `sm8475/xiaomi-mayfly`（Xiaomi 12S / `mayfly` / 内部代号 `L3S`，SM8475 / Cape / `WaipioPkg`）：基于 `FACTORY-MAYFLY-22.06.22_12.0` 工厂固件提取构建并通过编译与静态校验（待实机验证）。这是项目首台不支持 NO_AVB（`PcdPablNoAvbSupported = FALSE`）且无 `DATAEXT`、`init_boot`、`pvmfw` 分区的机型，强制锁定开启 AVB2 透传模式，用于引导无 AVB 签名的宽容内核及 DSU 测试。具备 `1080x2400` AMOLED CMD 模式屏幕适配、原生 `FontDxe`、无 `EXFG` 原生只读 SPMI 电量采样、6 个 Post-ABL DXE 二进制补丁与 BootImg v4 输出。
 
 ## 硬件与固件基线对比
 
@@ -133,4 +134,73 @@ bash scripts/build.sh --device sm8750/xiaomi-dada
 ```powershell
 python scripts\verify_rebuilt_images.py --device-spec sm8750/xiaomi-haotian
 python scripts\verify_rebuilt_images.py --device-spec sm8750/xiaomi-dada
+python scripts\verify_rebuilt_images.py --device-spec sm8475/xiaomi-mayfly
 ```
+
+## Xiaomi 12S（`sm8475/xiaomi-mayfly` / `L3S`）专项说明
+
+`sm8475/xiaomi-mayfly` 基于 Qualcomm SM8475（Cape，复用 `WaipioPkg` / `Sm8450` 基座）与工厂固件 `FACTORY-MAYFLY-22.06.22_12.0` 适配，与 `PakalaPkg`（SM8750）机型存在以下关键差异：
+
+### 硬件与分区差异
+
+| 项目 | Xiaomi 12S（`mayfly` / `L3S`） |
+| --- | --- |
+| 机型 / 零售型号 | `mayfly` / `2206123SC`（CN） |
+| SoC / 平台包 | Qualcomm SM8475（Cape）/ `WaipioPkg`（`Sm8450` 基座，`silicon_seed_from: "git_checkout"`） |
+| 显示面板与控制台 | `1080x2400` AMOLED DSC CMD（`Panel_L3s_42_02_0a_amoled_dsc_cmd.xml`），`135` 列 x `126` 行 |
+| 引导与系统分区 | LUN4 `boot_a/b`（192 MiB）、`vendor_boot_a/b`（96 MiB）、`recovery_a/b`（100 MiB）、`dtbo_a/b`（24 MiB）、`vbmeta_a/b`；LUN0 `misc`（4 MiB）、`logfs`（8 MiB）、`devinfo`（16 MiB）、`vbmeta_system_a/b` |
+| 缺失分区 | 无 `dataext`、无 `init_boot_a/b`、无 `pvmfw_a/b`（Android 12 GKI 2.0 BootImg v4，ramdisk 位于 `boot.img` 内） |
+| 固件包结构 | `uefi.elf` 内层 FV 采用 GZIP 压缩（GUID `1d301fe9-be79-4353-91c2-d23bc959ae0c`），原生包含 `FontDxe` |
+| 电量计与看门狗 | 无 `EXFG` 驱动，`PmicDxe` 原生通过只读 SPMI 读取电池电压；`QcomWDogDxe` 使用 SCM/SMC ID（非 Gunyah），故 `PcdBootHwWdogGuard = FALSE` |
+| BootImg 与输出 | BootImg v4（`pagesize=4096`，`os_version=12.0.0`，`os_patch_level=2022-05-01`），`uefi_mayfly_nosb_v4.img` |
+
+### 关键内存映射与栈地址覆写
+
+上游 `Silicon/QC/Sm8450/QcomPkg/QcomPkg.dsc.inc` 默认将 `PcdPrePiStackBase` 设为 `0x80C00000`，该地址与 `mayfly` Cape SoC 设备树中的 `no-map` 区域 `cdsp_secure_heap_region@80c00000..0x85200000` 直接冲突。`WaipioPkg/Device/xiaomi-mayfly/PcdsFixedAtBuild.dsc.inc` 在引入 `QcomPkg.dsc.inc` 之后将栈覆写回原厂 `uefiplat.cfg` 布局：
+
+- `PcdPrePiStackBase = 0xA760D000`，`PcdPrePiStackSize = 0x00040000`
+- `CDSP Secure Heap`：`0x80C00000`（`0x04600000`，`MEM_RES` / `Reserv`）
+- `FD Reserved I`：`0xA7000000`（`0x00400000`，`XBLCore.te` 由 `WaipioSecFinder` 解析 `SchedIntf`=`0xA703B920`、`SecDtb`=`0xA703B0C8`）
+- `Display Reserved`：`0xB8000000`（`0x02B00000`）
+- `Kernel Log`：`0xF3000000`（`0x00200000`，`MEM_RES` / `Reserv` / `WRITE_THROUGH_XN`）
+- `DXE Heap`：`0xF8000000`（`0x07C00000`）
+- `UEFI FD`：`0xFFC00000`（`0x00400000`）
+
+### 强制 AVB2 透传模式（`!NO_AVB`）与无签名宽容内核 / DSU 引导
+
+`mayfly` 不支持移除 `vbmeta_a`，且测试场景为引导无 AVB 签名的宽容内核与 DSU，因此启用了 `PcdPablNoAvbSupported = FALSE`（`oem_profile.supports_no_avb: false`）：
+
+- AVB2 透传默认且强制锁定开启，主菜单隐藏切换项，`fastboot oem avb2-passthrough 0` 会被拒绝。
+- `NO_AVB` 路径被硬阻断（`LoadImageAndAuth()` 返回 `EFI_SECURITY_VIOLATION`），`fastboot oem noavb-orange 1` 会被拒绝，`ShouldStripFirstStageAvb()` 恒为 `FALSE`。
+- `LoadImageAvb2Passthrough()` 通过 `LoadImageNoAuth()` 加载尾随或 `fastboot boot` 传入的无签名 `boot.img`、`vendor_boot` 与 `dtbo`，跳过 KeyMint/SPU/FRS/Milestone 二次注入，并原样合并透传原厂 ABL 的 FDT、cmdline 与 bootconfig，保留 `boot.img` cmdline 中的宽容参数以兼容 DSU 测试。
+- `fastboot getvar noavb-supported` 返回 `no`。
+
+### Xiaomi 12S（`mayfly` / `FACTORY-MAYFLY-22.06.22_12.0`）DXE 补丁偏移（共 6 个驱动）
+
+不加载 `GlinkDxe` 与 `DisplayDxe`；SM8475 `ClockDxe.efi` 无 CESTA 忙等循环，无需补丁；所有 12 处补丁已通过 `.reloc` 冲突校验（零冲突）：
+
+- `SPMIDxe.efi`（`@0x01554 -> 00008052c0035fd6`、`@0x02E80 -> 00008052c0035fd6`）：拦截 `ReadModifyWriteLongByte` 写路径并跳过 SPMI 通道二次初始化循环。
+- `QcomWDogDxe.efi`（`@0x02340 -> 00008052c0035fd6`）：跳过 Post-ABL 二次看门狗初始化。
+- `UFSDxe.efi`（`@0x09970 -> 210080d20e050094`、`@0x0F8FC -> e00313aa01008052dbfcff9705000014`、`@0x168EC -> 00008052c0035fd6`）：保留原厂 ABL UFS 控制器状态并跳过 `ExitBootServices` 去初始化。
+- `UsbConfigDxe.efi`（`@0x03FDC -> 96000014`、`@0x05328 -> 0e000014`）：跳过二次 HAL IOMMU 配置及 `ExitBootServices` 时的 USB0 停止/分离。
+- `PmicDxe.efi`（`@0x0E2D4 -> 00008052c0035fd6`、`@0x1AF34 -> 00008052c0035fd6`）：跳过 `pm_post_pmic_initialization` 并拦截 SPMI 长写包装函数（无需 `EXFG` 跳板）。
+- `QcomChargerDxeLA.efi`（`@0x0D5B8 -> e0031faa`、`@0x0D5BC -> 22038052`）：跳过 `BATT_THERM` ADC 读取并固定返回 `25` °C。
+
+> [!CAUTION]
+> **由于 `QcomChargerDxeLA.efi` 的 `BATT_THERM` 温度采样已被补丁替换为恒定返回 `25` °C，Post-ABL UEFI / Fastboot 运行期间软件层无法感知真实电池温度，UEFI 阶段的软件过温与低温充电保护处于失效状态。严禁在高温、低温、散热不良或无人值守状态下长时间停留在 Post-ABL UEFI / Fastboot 界面连接电源或充电，否则可能因电池异常发热引发鼓包、热失控起火、永久损坏硬件甚至造成人身伤害事故。**
+
+### 构建与待测项
+
+```bash
+bash scripts/build.sh --device sm8475/xiaomi-mayfly --clean
+```
+
+```powershell
+fastboot boot output/target/product/sm8475/xiaomi-mayfly/nosb_debug/images/uefi_mayfly_nosb_v4.img
+```
+
+待实机验证项目：
+
+- 真机 `fastboot boot` 内存引导与 `Panel_L3s_42_02_0a_amoled_dsc_cmd.xml`（`1080x2400`）亮屏及菜单排版。
+- AVB2 透传模式下无签名宽容内核与 DSU 引导、原厂 ABL `bootconfig` 与 cmdline 合并结果。
+- `PmicDxe` 原生只读 SPMI 电压上报精度、`ButtonsDxe`（`Vol Up + Vol Down`）按键响应、`UFS` / `USB` 热插拔稳定性及 `PM_PON_SOFT_SPARE(0x7148)` 定向重启标志兼容性。

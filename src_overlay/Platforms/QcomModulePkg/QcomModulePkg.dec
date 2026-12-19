@@ -200,3 +200,4 @@
   gQcomTokenSpaceGuid.PcdOemLenovoHasBoardIdDxe|FALSE|BOOLEAN|0x00015012
   gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn|FALSE|BOOLEAN|0x00015013
   gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei|FALSE|BOOLEAN|0x00015014
+  gQcomTokenSpaceGuid.PcdPablNoAvbSupported|TRUE|BOOLEAN|0x00015015

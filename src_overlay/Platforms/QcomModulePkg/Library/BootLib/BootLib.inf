@@ -161,6 +161,7 @@
 	gAndromedaPkgTokenSpaceGuid.PcdSmbiosSystemModel
 	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
 	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
+	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
 
 [Depex]
 	TRUE

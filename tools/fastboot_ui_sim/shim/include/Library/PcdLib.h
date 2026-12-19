@@ -18,6 +18,7 @@ BOOLEAN SimGetPcdBool_PcdOemLenovoHasBoardIdDxe (VOID);
 BOOLEAN SimGetPcdBool_PcdOemLenovoHasBlUnlockSn (VOID);
 BOOLEAN SimGetPcdBool_PcdOemReportWifiOnlyNoImei (VOID);
 BOOLEAN SimGetPcdBool_PcdBootHwWdogGuard (VOID);
+BOOLEAN SimGetPcdBool_PcdPablNoAvbSupported (VOID);
 
 #define FixedPcdGetPtr(Token)  SimGetPcdPtr_##Token()
 #define FixedPcdGetBool(Token) SimGetPcdBool_##Token()

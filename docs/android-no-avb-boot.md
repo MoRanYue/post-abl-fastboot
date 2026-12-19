@@ -91,6 +91,14 @@
   - 由于原厂 ABL 已锁定 RPMB，透传模式下 `oem clearindex`、`oem toggle-region` 与 `RPMB Operations` 写操作不可用。
   - 若原厂 `vbmeta_a` 通过链式分区引用 `boot` 且未附带 `com.android.build.boot.os_version`，原厂 ABL 会回退读取 PABL-FB 镜像头的 `os_version` / `os_patch_level`（目前设备配置默认值低于 Android 15/16/17 正式版本），以及在 `libavb` 中可能受物理 `boot` 末尾缺失 `AVBf` 影响；真机使用前需先核验 `StockABL bootconfig` 日志与目标机型的镜像头版本基线。
 
+### 仅 AVB2 透传机型（`PcdPablNoAvbSupported = FALSE`）
+
+对于无法移除 `vbmeta_a` 的机型（如 `sm8475/xiaomi-mayfly`），可在设备 `PcdsFixedAtBuild.dsc.inc` 中设置 `gQcomTokenSpaceGuid.PcdPablNoAvbSupported|FALSE`（对应设备 JSON 中 `oem_profile.supports_no_avb: false`）：
+
+- `fastboot getvar noavb-supported` 返回 `no`；`IsAvb2PassthroughEnabled()` 恒返回 `TRUE`，主菜单隐藏 AVB2 透传与 NO_AVB ORANGE 切换项，`fastboot oem avb2-passthrough 0` 与 `fastboot oem noavb-orange 1` 均会被拒绝。
+- `NO_AVB` 引导路径被硬阻断（返回 `EFI_SECURITY_VIOLATION`，`vb-mode` 报告 `noavb-unsupported`），`ShouldStripFirstStageAvb()` 恒返回 `FALSE`。
+- 透传模式下仍会通过 `LoadImageNoAuth()` 加载无 AVB 签名的宽容内核并合并透传 `StockABL` 的 FDT、cmdline 与 `bootconfig`，可用于 DSU 测试；且 LTO 会自动裁剪未引用的 NO_AVB KeyMint 与一阶段 `avb` 剥离代码。
+
 ### NO_AVB 真实 ORANGE 模式（`noavb-orange`，缺失 `vbmeta_a` 且已解锁）
 
 - 适用条件与双重硬门控：仅当同时满足 `GetAVBVersion() == NO_AVB`、`IsUnlocked() == TRUE` 且 `DevInfoSource` 为 `rpmb` 或 `devinfo-part` 时，主菜单和 `oem noavb-orange 1` 才允许开启。`ProvisionKeyMintForNoAvb()` 与 `BootLinux.c` 在启动注入点再次校验 `IsUnlocked()`；已锁定（`GREEN`）设备始终强制走 `GREEN / Locked` 路径，绝不传入非 `GREEN` 颜色。

@@ -87,6 +87,7 @@
 	DebugPrintErrorLevelLib
 	FdtLib
 	MemoryAllocationLib
+	PcdLib
 
 
 [Guids]
@@ -107,6 +108,7 @@
 [FixedPcd]
 	gQcomTokenSpaceGuid.EnableMdtpSupport
 	gQcomTokenSpaceGuid.AllowEio
+	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
 
 [Depex]
 	TRUE

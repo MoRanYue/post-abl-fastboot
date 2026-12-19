@@ -93,6 +93,7 @@
 #include "Bootconfig.h"
 #include <ufdt_overlay.h>
 #include <Library/OemPlatformLib.h>
+#include <Library/PcdLib.h>
 #include "NoAvbPreInitBlob.h"
 
 extern BOOLEAN
@@ -2114,6 +2115,10 @@ ShouldStripFirstStageAvb (
   CHAR16 BootName[MAX_GPT_NAME_SIZE];
 
   if (Info == NULL) {
+    return FALSE;
+  }
+
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
     return FALSE;
   }
 

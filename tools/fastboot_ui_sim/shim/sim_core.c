@@ -89,6 +89,7 @@ typedef struct {
   BOOLEAN          HasBlUnlockSn;
   BOOLEAN          WifiOnlyNoImei;
   BOOLEAN          BootHwWdogGuard;
+  BOOLEAN          SupportsNoAvb;
 
   CHAR8            BannerModel[64];
   CHAR8            AblProduct[64];
@@ -627,6 +628,7 @@ BOOLEAN SimGetPcdBool_PcdOemLenovoHasBoardIdDxe (VOID) { return gCfg.HasBoardIdD
 BOOLEAN SimGetPcdBool_PcdOemLenovoHasBlUnlockSn (VOID) { return gCfg.HasBlUnlockSn; }
 BOOLEAN SimGetPcdBool_PcdOemReportWifiOnlyNoImei (VOID) { return gCfg.WifiOnlyNoImei; }
 BOOLEAN SimGetPcdBool_PcdBootHwWdogGuard (VOID) { return gCfg.BootHwWdogGuard; }
+BOOLEAN SimGetPcdBool_PcdPablNoAvbSupported (VOID) { return gCfg.SupportsNoAvb; }
 
 /* =========================================================================
  * Graphics Output Protocol & HII Font Protocol (Exact EDK2 8x19 Glyphs)
@@ -1385,6 +1387,9 @@ BOOLEAN HasStockAblVerifiedBootHandoff (VOID) { return gCfg.Avb2Mode; }
 BOOLEAN IsAvb2ModeDetected (VOID) { return gCfg.Avb2Mode; }
 BOOLEAN IsAvb2PassthroughActive (VOID) { return gCfg.Avb2Mode && IsAvb2PassthroughEnabled (); }
 BOOLEAN IsNoAvbRealOrangeEligible (VOID) {
+  if (!gCfg.SupportsNoAvb) {
+    return FALSE;
+  }
   return !gCfg.Avb2Mode && gCfg.IsUnlocked &&
          (gCfg.DeviceInfoSource == DEVICE_INFO_SOURCE_RPMB ||
           gCfg.DeviceInfoSource == DEVICE_INFO_SOURCE_DEVINFO_PART);
@@ -1395,6 +1400,9 @@ BOOLEAN IsNoAvbRealOrangeActive (VOID) {
 CONST CHAR8 *GetEffectiveVerifiedBootModeName (VOID) {
   if (gCfg.Avb2Mode) {
     return IsAvb2PassthroughEnabled () ? "avb2-passthrough" : "avb2-blocked";
+  }
+  if (!gCfg.SupportsNoAvb) {
+    return "noavb-unsupported";
   }
   return IsNoAvbRealOrangeActive () ? "noavb-orange" : "noavb-green";
 }
@@ -1796,6 +1804,7 @@ static void InitDefaultConfig (UINT32 W, UINT32 H, const char *FbPath) {
   gCfg.HasBlUnlockSn = TRUE;
   gCfg.WifiOnlyNoImei = TRUE;
   gCfg.BootHwWdogGuard = FALSE;
+  gCfg.SupportsNoAvb = TRUE;
 
   snprintf (gCfg.BannerModel, sizeof (gCfg.BannerModel), "TB522FU");
   snprintf (gCfg.AblProduct, sizeof (gCfg.AblProduct), "mojito");
@@ -1861,6 +1870,12 @@ static void SetConfigKV (const char *Key, const char *Val) {
   else if (strcmp (Key, "has_bl_unlock_sn") == 0) gCfg.HasBlUnlockSn = ParseBoolVal (Val);
   else if (strcmp (Key, "wifi_only_no_imei") == 0) gCfg.WifiOnlyNoImei = ParseBoolVal (Val);
   else if (strcmp (Key, "boot_hw_wdog_guard") == 0) gCfg.BootHwWdogGuard = ParseBoolVal (Val);
+  else if (strcmp (Key, "supports_no_avb") == 0) {
+    gCfg.SupportsNoAvb = ParseBoolVal (Val);
+    if (!gCfg.SupportsNoAvb) {
+      gCfg.Avb2Mode = TRUE;
+    }
+  }
   else if (strcmp (Key, "banner_model") == 0) snprintf (gCfg.BannerModel, sizeof (gCfg.BannerModel), "%s", Val);
   else if (strcmp (Key, "abl_product") == 0) snprintf (gCfg.AblProduct, sizeof (gCfg.AblProduct), "%s", Val);
   else if (strcmp (Key, "hw_platform") == 0) snprintf (gCfg.HwPlatform, sizeof (gCfg.HwPlatform), "%s", Val);

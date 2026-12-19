@@ -849,13 +849,14 @@
  
  [Protocols]
  	gEfiSimpleTextInputExProtocolGuid
-@@ -158,7 +179,8 @@
+@@ -158,7 +179,9 @@
  	gQcomRngProtocolGuid
  
  [FixedPcd]
 -        gQcomTokenSpaceGuid.EnableMdtpSupport
 +	gQcomTokenSpaceGuid.EnableMdtpSupport
 +	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
++	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
  
  [Depex]
  	TRUE
@@ -2754,7 +2755,7 @@
  	gChargerExProtocolGuid
  	gEfiLimitsProtocolGuid
  	gEfiQcomVerifiedBootProtocolGuid
-@@ -219,7 +156,11 @@
+@@ -219,7 +156,12 @@
  	gQcomTokenSpaceGuid.EnableNewNodeSearchFuc
  	gQcomTokenSpaceGuid.EnableDdrRegion
  	gQcomTokenSpaceGuid.EnableUpdateRankChannel
@@ -2764,6 +2765,7 @@
 +	gAndromedaPkgTokenSpaceGuid.PcdSmbiosSystemModel
 +	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
 +	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
++	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
  
  [Depex]
  	TRUE
@@ -2786,11 +2788,12 @@
  #include "BootStats.h"
  #include "UpdateDeviceTree.h"
  #include "Board.h"
-@@ -87,6 +92,14 @@
+@@ -87,6 +92,15 @@
  #include "libfdt.h"
  #include "Bootconfig.h"
  #include <ufdt_overlay.h>
 +#include <Library/OemPlatformLib.h>
++#include <Library/PcdLib.h>
 +#include "NoAvbPreInitBlob.h"
 +
 +extern BOOLEAN
@@ -2801,7 +2804,7 @@
  
  #ifndef DISABLE_KERNEL_PROTOCOL
  #include <Protocol/EFIKernelInterface.h>
-@@ -103,6 +116,651 @@
+@@ -103,6 +117,651 @@
  UINT32 NumUpdPartitions;
  BOOLEAN UpdRamPartitionsAvail = FALSE;
  
@@ -3453,7 +3456,7 @@
  STATIC VOID
  SetLinuxBootCpu (UINT32 BootCpu)
  {
-@@ -173,6 +831,11 @@
+@@ -173,6 +832,11 @@
    EFI_STATUS Status;
    EFI_STATUS SizeStatus;
    UINTN DataSize = 0;
@@ -3465,7 +3468,7 @@
  
    DataSize = sizeof (*KernelLoadAddr);
    Status = gRT->GetVariable ((CHAR16 *)L"KernelBaseAddr", &gQcomTokenSpaceGuid,
-@@ -182,8 +845,34 @@
+@@ -182,8 +846,34 @@
    SizeStatus = gRT->GetVariable ((CHAR16 *)L"KernelSize", &gQcomTokenSpaceGuid,
                                NULL, &DataSize, KernelSizeReserved);
  
@@ -3502,7 +3505,7 @@
  }
  
  #ifdef ENABLE_EARLY_SERVICES
-@@ -319,13 +1008,22 @@
+@@ -319,13 +1009,22 @@
       and DT maximum supported size. This allows best possible utilization
       of buffer for kernel relocation and take care of dynamic change in size
       of ramdisk. Add pagesize as a buffer space */
@@ -3532,7 +3535,7 @@
    BootParamlistPtr->DeviceTreeLoadAddr = (BootParamlistPtr->RamdiskLoadAddr -
                                            (DT_SIZE_2MB +
                                            BootParamlistPtr->PageSize));
-@@ -444,7 +1142,7 @@
+@@ -444,7 +1143,7 @@
      }
    }
  
@@ -3541,7 +3544,7 @@
    PartitionNameLen = AsciiStrLen (PartitionNameAscii);
    if (Info->MultiSlotBoot)
      PartitionNameLen -= (MAX_SLOT_SUFFIX_SZ - 1);
-@@ -930,6 +1628,7 @@
+@@ -930,6 +1629,7 @@
        return RETURN_OUT_OF_RESOURCES;
      }
      Kptr = (Kernel64Hdr *) BootParamlistPtr->KernelLoadAddr;
@@ -3549,7 +3552,7 @@
      DEBUG ((EFI_D_INFO, "Decompressing kernel image total time: %lu ms\n",
                           GetTimerCountms () - DecompressStartTime));
    } else {
-@@ -966,6 +1665,7 @@
+@@ -966,6 +1666,7 @@
      }
      gBS->CopyMem ((VOID *)BootParamlistPtr->KernelLoadAddr, (VOID *)Kptr,
                   BootParamlistPtr->KernelSize);
@@ -3557,7 +3560,7 @@
    }
  
    if (Kptr->magic_64 != KERNEL64_HDR_MAGIC) {
-@@ -1196,6 +1896,1136 @@
+@@ -1196,6 +1897,1140 @@
  }
  #endif
  
@@ -3779,6 +3782,10 @@
 +  CHAR16 BootName[MAX_GPT_NAME_SIZE];
 +
 +  if (Info == NULL) {
++    return FALSE;
++  }
++
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
 +    return FALSE;
 +  }
 +
@@ -4694,7 +4701,7 @@
  STATIC EFI_STATUS
  LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
  {
-@@ -1285,6 +3115,197 @@
+@@ -1285,6 +3120,197 @@
  
    RamdiskLoadAddr +=BootParamlistPtr->RamdiskSize;
  
@@ -4892,7 +4899,7 @@
  #ifdef PVMFW_BCC
    PvmFwLoadAddr = BootParamlistPtr->PvmFwLoadAddr;
  
-@@ -1351,20 +3372,140 @@
+@@ -1351,20 +3377,140 @@
          VDtbSizePageAligned+
          VRamdiskTablesizePageAligned);
  
@@ -5047,7 +5054,7 @@
      }
  
      if (End == 0) {
-@@ -1374,13 +3515,25 @@
+@@ -1374,13 +3520,25 @@
        TotalRamdiskSize += BootParamlistPtr->VendorBootconfigSize;
      }
    }
@@ -5079,7 +5086,7 @@
    }
  
    return EFI_SUCCESS;
-@@ -1552,6 +3705,54 @@
+@@ -1552,6 +3710,54 @@
    return EFI_SUCCESS;
  }
  
@@ -5134,7 +5141,7 @@
  EFI_STATUS
  BootLinux (BootInfo *Info)
  {
-@@ -1571,14 +3772,15 @@
+@@ -1571,14 +3777,15 @@
    /*Boot Image header information variables*/
    CHAR8 FfbmStr[FFBM_MODE_BUF_SIZE] = {'\0'};
    BOOLEAN IsModeSwitch = FALSE;
@@ -5152,7 +5159,7 @@
    VOID *StackBase = NULL;
    VOID **StackCurrent = NULL;
  #endif
-@@ -1591,6 +3793,7 @@
+@@ -1591,6 +3798,7 @@
    INT32 Fragment = 0;
    INT32 Node = 0;
  
@@ -5160,7 +5167,7 @@
    if (Info == NULL) {
      DEBUG ((EFI_D_ERROR, "BootLinux: invalid parameter Info\n"));
      return EFI_INVALID_PARAMETER;
-@@ -1782,8 +3985,18 @@
+@@ -1782,8 +3990,18 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
@@ -5179,7 +5186,7 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
-@@ -1835,11 +4048,28 @@
+@@ -1835,11 +4053,28 @@
        (EFI_D_VERBOSE, "Device Tree Load Address: 0x%x\n",
                               BootParamlistPtr.DeviceTreeLoadAddr));
  
@@ -5209,7 +5216,7 @@
    if (Status != EFI_SUCCESS) {
      return Status;
    }
-@@ -1877,23 +4107,110 @@
+@@ -1877,23 +4112,110 @@
    Status = UpdateCmdLine (&BootParamlistPtr, FfbmStr, Recovery, FlashlessBoot,
                      AlarmBoot, Info->VBCmdLine, Info->HeaderVersion,
                      SilentBootMode);
@@ -5322,7 +5329,7 @@
    if (BootParamlistPtr.BootingWith32BitKernel &&
        sizeof (UINTN) != 4) {
      Status = gBS->LocateProtocol (&gQcomScmModeSwithProtocolGuid, NULL,
-@@ -1908,24 +4225,35 @@
+@@ -1908,24 +4230,35 @@
  
    if ((Status != EFI_SUCCESS) ||
        (KernIntf == NULL)) {
@@ -5372,7 +5379,7 @@
    }
  #endif
  
-@@ -1933,58 +4261,160 @@
+@@ -1933,58 +4266,160 @@
      SetLinuxBootCpu (BootCpuId);
    }
  
@@ -8362,7 +8369,7 @@
    FreePool (FastbootLineInfo);
    FastbootLineInfo = NULL;
  
-@@ -318,124 +790,644 @@
+@@ -318,124 +790,646 @@
    return Status;
  }
  
@@ -8402,18 +8409,20 @@
 +    Count++;
 +  }
 +
-+  if (IsAvb2ModeDetected ()) {
-+    PopulateMenuItemFromSpec (
-+        &mFastbootMainOptions[Count],
-+        IsAvb2PassthroughEnabled () ? &mFastbootMainSpecAvb2PtOn
-+                                   : &mFastbootMainSpecAvb2PtOff);
-+    Count++;
-+  } else if (IsNoAvbRealOrangeEligible ()) {
-+    PopulateMenuItemFromSpec (
-+        &mFastbootMainOptions[Count],
-+        IsNoAvbOrangeModeEnabled () ? &mFastbootMainSpecNoAvbOrangeOn
-+                                    : &mFastbootMainSpecNoAvbOrangeOff);
-+    Count++;
++  if (FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    if (IsAvb2ModeDetected ()) {
++      PopulateMenuItemFromSpec (
++          &mFastbootMainOptions[Count],
++          IsAvb2PassthroughEnabled () ? &mFastbootMainSpecAvb2PtOn
++                                     : &mFastbootMainSpecAvb2PtOff);
++      Count++;
++    } else if (IsNoAvbRealOrangeEligible ()) {
++      PopulateMenuItemFromSpec (
++          &mFastbootMainOptions[Count],
++          IsNoAvbOrangeModeEnabled () ? &mFastbootMainSpecNoAvbOrangeOn
++                                      : &mFastbootMainSpecNoAvbOrangeOff);
++      Count++;
++    }
 +  }
 +
 +  mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAIN].OptionCount = Count;
@@ -9078,7 +9087,7 @@
  {
    EFI_STATUS Status;
    OPTION_MENU_INFO *OptionMenuInfo;
-@@ -443,9 +1435,13 @@
+@@ -443,9 +1437,13 @@
    if (IsEnableDisplayMenuFlagSupported ()) {
      OptionMenuInfo = &gMenuInfo;
      DrawMenuInit ();
@@ -9093,7 +9102,7 @@
      if (Status != EFI_SUCCESS) {
        DEBUG ((EFI_D_ERROR, "Unable to show fastboot menu on screen: %r\n",
                Status));
-@@ -454,7 +1450,41 @@
+@@ -454,7 +1452,41 @@
  
      MenuKeysDetectionInit (OptionMenuInfo);
      DEBUG ((EFI_D_VERBOSE, "Creating fastboot menu keys detect event\n"));
@@ -9144,12 +9153,12 @@
 +#ifndef __FASTBOOT_VERSION_INFO_H__
 +#define __FASTBOOT_VERSION_INFO_H__
 +
-+#define PABL_FB_VERSION_CODE     146U
-+#define PABL_FB_VERSION_CODE_STR "146"
++#define PABL_FB_VERSION_CODE     150U
++#define PABL_FB_VERSION_CODE_STR "150"
 +#define PABL_FB_VERSION_NAME     "v2.0.0"
-+#define PABL_FB_GIT_SHA1         "0b45598"
++#define PABL_FB_GIT_SHA1         "97e18e7"
 +#define PABL_FB_BUILD_DATE       "2026-12-19"
-+#define PABL_FB_VERSION_STR      "v2.0.0 (#146, 0b45598, 2026-12-19)"
++#define PABL_FB_VERSION_STR      "v2.0.0 (#150, 97e18e7, 2026-12-19)"
 +
 +#endif /* __FASTBOOT_VERSION_INFO_H__ */
 --- a/QcomModulePkg/Library/BootLib/LinuxLoaderLib.c
@@ -10506,7 +10515,7 @@
  #include <Library/Recovery.h>
  #include <Library/ShutdownServices.h>
  #include <Library/UefiBootServicesTableLib.h>
-@@ -79,12 +89,1183 @@
+@@ -79,12 +89,1199 @@
  #include <Library/BootLinux.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/Board.h>
@@ -10660,7 +10669,7 @@
 +    *OutBootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
 +  }
 +  if (OutAvb2Passthrough != NULL) {
-+    *OutAvb2Passthrough = FALSE;
++    *OutAvb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported);
 +  }
 +  if (OutNoAvbOrangeMode != NULL) {
 +    *OutNoAvbOrangeMode = FALSE;
@@ -10732,10 +10741,14 @@
 +                           : POST_ABL_BOOT_WDOG_DEFAULT;
 +  }
 +  if (OutAvb2Passthrough != NULL) {
-+    *OutAvb2Passthrough = (Cfg.Avb2Passthrough != 0U);
++    *OutAvb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported)
++                              ? TRUE
++                              : (Cfg.Avb2Passthrough != 0U);
 +  }
 +  if (OutNoAvbOrangeMode != NULL) {
-+    *OutNoAvbOrangeMode = (Cfg.NoAvbOrangeMode != 0U);
++    *OutNoAvbOrangeMode = !FixedPcdGetBool (PcdPablNoAvbSupported)
++                              ? FALSE
++                              : (Cfg.NoAvbOrangeMode != 0U);
 +  }
 +  return EFI_SUCCESS;
 +}
@@ -10895,7 +10908,7 @@
 +  BOOLEAN    RecordEarlyKlog = FALSE;
 +  UINT8      UiLanguage = PABL_UI_LANG_EN;
 +  UINT8      BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
-+  BOOLEAN    Avb2Passthrough = FALSE;
++  BOOLEAN    Avb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported);
 +  BOOLEAN    NoAvbOrangeMode = FALSE;
 +
 +  Status = ReadPostAblMiscCfg (&PrimaryBootTarget,
@@ -10912,7 +10925,7 @@
 +    mRecordEarlyKlogCached = FALSE;
 +    mUiLanguageCached = PABL_UI_LANG_EN;
 +    mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
-+    mAvb2PassthroughCached = FALSE;
++    mAvb2PassthroughCached = !FixedPcdGetBool (PcdPablNoAvbSupported);
 +    mNoAvbOrangeModeCached = FALSE;
 +    PablI18nSetLanguage (PABL_UI_LANG_EN);
 +    mPostAblCfgLoaded = TRUE;
@@ -10965,7 +10978,7 @@
 +    BOOLEAN RecordEarlyKlog = FALSE;
 +    UINT8   UiLanguage = PABL_UI_LANG_EN;
 +    UINT8   BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
-+    BOOLEAN Avb2Passthrough = FALSE;
++    BOOLEAN Avb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported);
 +    BOOLEAN NoAvbOrangeMode = FALSE;
 +    if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget,
 +                                         NULL,
@@ -10988,7 +11001,7 @@
 +      mRecordEarlyKlogCached = FALSE;
 +      mUiLanguageCached = PABL_UI_LANG_EN;
 +      mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
-+      mAvb2PassthroughCached = FALSE;
++      mAvb2PassthroughCached = !FixedPcdGetBool (PcdPablNoAvbSupported);
 +      mNoAvbOrangeModeCached = FALSE;
 +    }
 +    PablI18nSetLanguage (mUiLanguageCached);
@@ -11079,12 +11092,18 @@
 +
 +BOOLEAN IsAvb2PassthroughEnabled (VOID)
 +{
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    return TRUE;
++  }
 +  EnsurePostAblMiscCfgLoaded ();
 +  return mAvb2PassthroughCached;
 +}
 +
 +BOOLEAN IsNoAvbOrangeModeEnabled (VOID)
 +{
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    return FALSE;
++  }
 +  EnsurePostAblMiscCfgLoaded ();
 +  return mNoAvbOrangeModeCached;
 +}
@@ -11237,6 +11256,9 @@
 +  IN BOOLEAN Enabled
 +  )
 +{
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported) && !Enabled) {
++    return EFI_UNSUPPORTED;
++  }
 +  EFI_STATUS Status;
 +  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
 +  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
@@ -11263,6 +11285,9 @@
 +  IN BOOLEAN Enabled
 +  )
 +{
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported) && Enabled) {
++    return EFI_UNSUPPORTED;
++  }
 +  EFI_STATUS Status;
 +  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
 +  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
@@ -11690,7 +11715,7 @@
  
  typedef VOID (*Keys_Action_Func) (OPTION_MENU_INFO *gMsgInfo);
  
-@@ -137,6 +1318,187 @@
+@@ -137,6 +1334,195 @@
  }
  
  STATIC VOID
@@ -11836,6 +11861,10 @@
 +  EFI_STATUS Status;
 +  BOOLEAN    TargetEnable;
 +
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    return;
++  }
++
 +  if (!IsAvb2ModeDetected ()) {
 +    DEBUG ((EFI_D_WARN,
 +            "[Fastboot] AVB2 Passthrough unavailable: vbmeta absent (NO_AVB)\n"));
@@ -11858,6 +11887,10 @@
 +  EFI_STATUS Status;
 +  BOOLEAN    TargetEnable;
 +
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    return;
++  }
++
 +  if (!IsNoAvbRealOrangeEligible ()) {
 +    DEBUG ((EFI_D_WARN,
 +            "[Fastboot] NO_AVB ORANGE unavailable (requires NO_AVB + unlocked + valid DeviceInfo)\n"));
@@ -11878,7 +11911,7 @@
  UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
  {
    CHAR8 FfbmPageBuffer[FFBM_MODE_BUF_SIZE] = "";
-@@ -144,6 +1506,168 @@
+@@ -144,6 +1530,168 @@
    EFI_GUID Ptype = gEfiMiscPartitionGuid;
    MemCardType CardType = UNKNOWN;
  
@@ -12047,7 +12080,7 @@
    /* Clear the screen */
    gST->ConOut->ClearScreen (gST->ConOut);
  
-@@ -154,13 +1678,37 @@
+@@ -154,13 +1702,37 @@
      if (MsgInfo->Info.MenuType == DISPLAY_MENU_UNLOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK ||
          MsgInfo->Info.MenuType == DISPLAY_MENU_LOCK_CRITICAL ||
@@ -12089,7 +12122,7 @@
      break;
    case POWEROFF:
      ShutdownDevice ();
-@@ -168,6 +1716,12 @@
+@@ -168,6 +1740,12 @@
    case FASTBOOT:
      RebootDevice (FASTBOOT_MODE);
      break;
@@ -12102,7 +12135,7 @@
    case CONTINUE:
      /* Continue boot, no need to detect the keys'status */
      ExitMenuKeysDetection ();
-@@ -202,6 +1756,21 @@
+@@ -202,6 +1780,21 @@
      DEBUG ((EFI_D_WARN,
            "Reset unbootable slots failed enter fastboot mode\n"));
      break;
@@ -12124,7 +12157,7 @@
    }
  }
  
-@@ -313,6 +1882,10 @@
+@@ -313,6 +1906,10 @@
    case DISPLAY_MENU_UNLOCK_CRITICAL:
    case DISPLAY_MENU_LOCK:
    case DISPLAY_MENU_LOCK_CRITICAL:
@@ -12135,7 +12168,7 @@
    case DISPLAY_MENU_FASTBOOT:
      if (OptionIndex < MenuInfo->Info.OptionNum) {
        OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
-@@ -366,6 +1939,22 @@
+@@ -366,6 +1963,22 @@
              {
                  MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
              },
@@ -12158,7 +12191,7 @@
  };
  
  /* Start key detection timer
-@@ -420,6 +2009,16 @@
+@@ -420,6 +2033,16 @@
      goto Exit;
    }
  
@@ -12175,7 +12208,7 @@
    /* Initialize the key press start time when the key is pressed or released */
    if (LastKey != CurrentKey)
      KeyPressStartTime = GetTimerCountms ();
-@@ -449,6 +2048,9 @@
+@@ -449,6 +2072,9 @@
      default:
        break;
      }
@@ -12185,7 +12218,7 @@
      KeyPressStartTime = GetTimerCountms ();
    }
  
-@@ -475,6 +2077,7 @@
+@@ -475,6 +2101,7 @@
  
    if (IsEnableDisplayMenuFlagSupported ()) {
      StartTimer = GetTimerCountms ();
@@ -18112,7 +18145,7 @@
  STATIC FASTBOOT_VAR *Varlist;
  STATIC BOOLEAN Finished = FALSE;
  STATIC CHAR8 StrSerialNum[MAX_RSP_SIZE];
-@@ -162,6 +180,25 @@
+@@ -162,6 +180,26 @@
  STATIC CHAR8 LogicalBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 EraseBlkSizeStr[MAX_RSP_SIZE];
  STATIC CHAR8 MaxDownloadSizeStr[MAX_RSP_SIZE];
@@ -18124,6 +18157,7 @@
 +STATIC CHAR8 UiLangVarStr[8] = "en";
 +STATIC CHAR8 Avb2PassthroughVarStr[8] = "no";
 +STATIC CHAR8 NoAvbOrangeVarStr[8] = "no";
++STATIC CHAR8 NoAvbSupportedVarStr[8] = "yes";
 +STATIC CHAR8 VbModeVarStr[24] = "noavb-green";
 +STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
 +STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
@@ -18138,7 +18172,7 @@
  STATIC CHAR8 SnapshotMergeState[MAX_RSP_SIZE];
  
  struct GetVarSlotInfo {
-@@ -229,13 +266,58 @@
+@@ -229,13 +267,58 @@
  
  STATIC FASTBOOT_CMD *cmdlist;
  STATIC UINT32 IsAllowUnlock;
@@ -18197,7 +18231,7 @@
  
  #define NAND_PAGES_PER_BLOCK 64
  
-@@ -351,8 +433,8 @@
+@@ -351,8 +434,8 @@
    if (Reason == NULL)
      Reason = "";
  
@@ -18208,7 +18242,7 @@
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
        ENDPOINT_OUT, AsciiStrLen (GetFastbootDeviceData ()->gTxBuffer),
        GetFastbootDeviceData ()->gTxBuffer);
-@@ -465,8 +547,8 @@
+@@ -465,8 +548,8 @@
    GetPartitionCount (&PartitionCount);
    /*Scan through partition entries, populate the attributes*/
    for (i = 0, j = 0; i < PartitionCount && j < SlotCount; i++) {
@@ -18219,7 +18253,7 @@
  
      if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
        Suffix = PartitionNameAscii + AsciiStrLen ("boot_");
-@@ -514,7 +596,7 @@
+@@ -514,7 +597,7 @@
      }
    }
    FastbootPublishVar ("has-slot:boot", "yes");
@@ -18228,7 +18262,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -546,8 +628,8 @@
+@@ -546,8 +629,8 @@
    if (!InitialPopulate) {
      /*Traverse through partition entries,count matching slots with boot */
      for (i = 0; i < PartitionCount; i++) {
@@ -18239,7 +18273,7 @@
        if (!(AsciiStrnCmp (PartitionNameAscii, "boot", AsciiStrLen ("boot")))) {
          SlotCount++;
          Suffix = PartitionNameAscii + AsciiStrLen ("boot");
-@@ -701,7 +783,11 @@
+@@ -701,7 +784,11 @@
    UINT32 *FillBuf = NULL;
    UINT32 FillVal;
    EFI_STATUS Status = EFI_SUCCESS;
@@ -18252,7 +18286,7 @@
  
    if (sparse_header == NULL ||
        chunk_header == NULL ||
-@@ -717,40 +803,54 @@
+@@ -717,40 +804,54 @@
      return EFI_INVALID_PARAMETER;
    }
  
@@ -18323,7 +18357,7 @@
           SparseImgData->PartitionSize) {
        DEBUG ((EFI_D_ERROR, "Chunk data size for fill type "
                              "exceeds partition size\n"));
-@@ -764,23 +864,23 @@
+@@ -764,23 +865,23 @@
      Status = WriteToDisk (SparseImgData->BlockIo,
                            SparseImgData->Handle,
                            (VOID *)FillBuf,
@@ -18355,7 +18389,7 @@
  }
  
  STATIC EFI_STATUS
-@@ -1037,7 +1137,7 @@
+@@ -1037,7 +1138,7 @@
    INT32 Index;
    CHAR16 PartName[MAX_GPT_NAME_SIZE];
    CHAR8 SlotSuffixAscii[MAX_SLOT_SUFFIX_SZ];
@@ -18364,7 +18398,7 @@
  
    StrnCpyS (PartName, StrLen ((CONST CHAR16 *)L"boot") + 1,
              (CONST CHAR16 *)L"boot", StrLen ((CONST CHAR16 *)L"boot"));
-@@ -1096,7 +1196,7 @@
+@@ -1096,7 +1197,7 @@
      return Status;
    }
  
@@ -18373,7 +18407,7 @@
    Status = Ubi->UbiFlasherOpen (VolumeNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1251,7 +1351,7 @@
+@@ -1251,7 +1352,7 @@
      return Status;
    }
  
@@ -18382,7 +18416,7 @@
    Status = Ubi->UbiFlasherOpen (PartitionNameAscii,
                                  &UbiFlasherHandle,
                                  &UbiPageSize,
-@@ -1360,7 +1460,7 @@
+@@ -1360,7 +1461,7 @@
        DEBUG ((EFI_D_ERROR, "ptn_name string not terminated properly\n"));
        return EFI_INVALID_PARAMETER;
      }
@@ -18391,7 +18425,7 @@
  
      if (!IsUnlockCritical () &&
          IsCriticalPartition (PartitionNameFromMeta)) {
-@@ -1411,10 +1511,16 @@
+@@ -1411,10 +1512,16 @@
      return Status;
    }
  
@@ -18411,7 +18445,7 @@
  }
  
  INT32 __attribute__ ( (no_sanitize ("safe-stack")))
-@@ -1475,10 +1581,7 @@
+@@ -1475,10 +1582,7 @@
  STATIC VOID
  CmdDownload (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
  {
@@ -18423,7 +18457,7 @@
    CHAR8 *NumBytesString = (CHAR8 *)arg;
  
    /* Argument is 8-character ASCII string hex representation of number of
-@@ -1509,17 +1612,9 @@
+@@ -1509,17 +1613,9 @@
      return;
    }
  
@@ -18443,7 +18477,7 @@
  
    if (IsUseMThreadParallel ()) {
      KernIntf->Lock->AcquireLock (LockDownload);
-@@ -1528,9 +1623,8 @@
+@@ -1528,9 +1624,8 @@
    mState = ExpectDataState;
    mBytesReceivedSoFar = 0;
    GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -18455,7 +18489,7 @@
  }
  
  #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
-@@ -1540,6 +1634,7 @@
+@@ -1540,6 +1635,7 @@
  {
  }
  
@@ -18463,7 +18497,7 @@
  STATIC VOID
  UsbTimerHandler (IN EFI_EVENT Event, IN VOID *Context)
  {
-@@ -1565,6 +1660,7 @@
+@@ -1565,6 +1661,7 @@
  
    return Status;
  }
@@ -18471,7 +18505,7 @@
  
  STATIC VOID StopUsbTimer (VOID)
  {
-@@ -1673,6 +1769,10 @@
+@@ -1673,6 +1770,10 @@
        return TRUE;
    }
  
@@ -18482,7 +18516,7 @@
    return FALSE;
  }
  
-@@ -1779,29 +1879,212 @@
+@@ -1779,29 +1880,212 @@
  }
  
  
@@ -18701,12 +18735,13 @@
  
    ExchangeFlashAndUsbDataBuf ();
    if (mFlashDataBuffer == NULL) {
-@@ -1814,20 +2097,11 @@
+@@ -1814,20 +2098,11 @@
      FastbootFail ("Invalid partition name");
      return;
    }
 -  AsciiStrToUnicodeStr (arg, PartitionName);
--
++  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
+ 
 -  if ((GetAVBVersion () == AVB_LE) ||
 -      ((GetAVBVersion () != AVB_LE) &&
 -      (TargetBuildVariantUser ()))) {
@@ -18714,8 +18749,7 @@
 -      FastbootFail ("Flashing is not allowed in Lock State");
 -      return;
 -    }
-+  AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
- 
+-
 -    if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
 -      FastbootFail ("Flashing is not allowed for Critical Partitions\n");
 -      return;
@@ -18726,7 +18760,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -1860,6 +2134,10 @@
+@@ -1860,6 +2135,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -18737,7 +18771,7 @@
      DEBUG ((EFI_D_INFO, "flashing avb_custom_key\n"));
      Status = StoreUserKey (data, sz);
      if (Status != EFI_SUCCESS) {
-@@ -1870,6 +2148,225 @@
+@@ -1870,6 +2149,225 @@
      return;
    }
  
@@ -18963,7 +18997,7 @@
    /* Find the lun number from input string */
    Token = StrStr (PartitionName, L":");
  
-@@ -1919,13 +2416,44 @@
+@@ -1919,13 +2417,44 @@
                          mFlashDataBuffer, mFlashNumDataBytes);
      }
      else {
@@ -19009,7 +19043,7 @@
          FastbootOkay ("");
          goto out;
        }
-@@ -1934,125 +2462,57 @@
+@@ -1934,125 +2463,57 @@
      goto out;
    }
  
@@ -19178,7 +19212,7 @@
      }
    }
  
-@@ -2089,21 +2549,12 @@
+@@ -2089,21 +2550,12 @@
      FastbootFail ("Invalid partition name");
      return;
    }
@@ -19204,7 +19238,7 @@
    }
  
    if (IsDynamicPartitionSupport ()) {
-@@ -2136,6 +2587,10 @@
+@@ -2136,6 +2588,10 @@
  
    /* Handle virtual partition avb_custom_key */
    if (!StrnCmp (PartitionName, L"avb_custom_key", StrLen (L"avb_custom_key"))) {
@@ -19215,7 +19249,7 @@
      DEBUG ((EFI_D_INFO, "erasing avb_custom_key\n"));
      Status = EraseUserKey ();
      if (Status != EFI_SUCCESS) {
-@@ -2146,6 +2601,107 @@
+@@ -2146,6 +2602,107 @@
      return;
    }
  
@@ -19323,7 +19357,7 @@
    /* In A/B to have backward compatibility user can still give fastboot flash
     * boot/system/modem etc
     * based on current slot Suffix try to look for "partition"_a/b if not found
-@@ -2168,6 +2724,18 @@
+@@ -2168,6 +2725,18 @@
      if (MultiSlotBoot && HasSlot &&
          !(StrnCmp (PartitionName, L"boot", StrLen (L"boot"))))
        FastbootUpdateAttr (SlotSuffix);
@@ -19342,7 +19376,7 @@
      FastbootOkay ("");
    }
  }
-@@ -2193,11 +2761,6 @@
+@@ -2193,11 +2762,6 @@
    Slot NewSlot = {{0}};
    EFI_STATUS Status;
  
@@ -19354,7 +19388,7 @@
    if (!MultiSlotBoot) {
      FastbootFail ("This Command not supported");
      return;
-@@ -2224,12 +2787,12 @@
+@@ -2224,12 +2788,12 @@
        return;
      }
      if (!AsciiStrStr (InputSlot, "_")) {
@@ -19369,7 +19403,7 @@
      }
  
      if ((AsciiStrLen (InputSlot) == MAX_SLOT_SUFFIX_SZ - 2) ||
-@@ -2259,7 +2822,7 @@
+@@ -2259,7 +2823,7 @@
    }
  
    // Updating fbvar `current-slot'
@@ -19378,7 +19412,7 @@
  
    /* Here CurrentSlotFB will only have value of "_a" or "_b".*/
    SKIP_FIRSTCHAR_IN_SLOT_SUFFIX (CurrentSlotFB);
-@@ -2279,6 +2842,9 @@
+@@ -2279,6 +2843,9 @@
    } while (!SlotVarUpdateComplete);
  
    UpdatePartitionAttributes (PARTITION_ALL);
@@ -19388,7 +19422,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -2335,7 +2901,7 @@
+@@ -2335,7 +2902,7 @@
  {
    UINT64 RemainingBytes = mNumDataBytes - mBytesReceivedSoFar;
    UINT32 PageSize = 0;
@@ -19397,7 +19431,7 @@
  
    /* Protocol doesn't say anything about sending extra data so just ignore it.*/
    if (Size > RemainingBytes) {
-@@ -2354,10 +2920,10 @@
+@@ -2354,10 +2921,10 @@
       * buffer which it's not zero initialized, its content might leak
       */
      GetPageSize (&PageSize);
@@ -19411,7 +19445,7 @@
      }
      mState = ExpectCmdState;
  
-@@ -2372,7 +2938,7 @@
+@@ -2372,7 +2939,7 @@
      }
    } else {
      GetFastbootDeviceData ()->UsbDeviceProtocol->Send (
@@ -19420,7 +19454,7 @@
      DEBUG ((EFI_D_VERBOSE, "AcceptData: Send %d\n", GetXfrSize ()));
    }
  }
-@@ -2400,10 +2966,331 @@
+@@ -2400,10 +2967,333 @@
    Finished = TRUE;
  }
  
@@ -19616,6 +19650,8 @@
 +                IsAvb2PassthroughEnabled () ? "yes" : "no");
 +  AsciiStrCpyS (NoAvbOrangeVarStr, sizeof (NoAvbOrangeVarStr),
 +                IsNoAvbOrangeModeEnabled () ? "yes" : "no");
++  AsciiStrCpyS (NoAvbSupportedVarStr, sizeof (NoAvbSupportedVarStr),
++                FixedPcdGetBool (PcdPablNoAvbSupported) ? "yes" : "no");
 +  AsciiStrCpyS (VbModeVarStr, sizeof (VbModeVarStr),
 +                GetEffectiveVerifiedBootModeName ());
 +}
@@ -19753,7 +19789,7 @@
  }
  
  /* This function must be called to deallocate the USB buffers, as well
-@@ -2413,17 +3300,22 @@
+@@ -2413,17 +3303,22 @@
  FastbootCmdsUnInit (VOID)
  {
    EFI_STATUS Status;
@@ -19779,7 +19815,7 @@
    return EFI_SUCCESS;
  }
  
-@@ -2601,6 +3493,11 @@
+@@ -2601,6 +3496,11 @@
    mDataBuffer = NULL;
    mUsbDataBuffer = NULL;
    mFlashDataBuffer = NULL;
@@ -19791,7 +19827,7 @@
  
    DEBUG ((EFI_D_INFO, "Fastboot: Initializing...\n"));
  
-@@ -2759,11 +3656,6 @@
+@@ -2759,11 +3659,6 @@
        FastbootOkay ("");
        return;
      } else if (!AsciiStrnCmp (Command, "cancel", AsciiStrLen ("cancel"))) {
@@ -19803,7 +19839,7 @@
        Status = SetSnapshotMergeStatus (CANCELLED);
        if (Status != EFI_SUCCESS) {
          FastbootFail ("Failed to update snapshot state to cancel");
-@@ -2774,6 +3666,8 @@
+@@ -2774,6 +3669,8 @@
        AsciiSPrint (SnapshotMergeState,
                      AsciiStrLen (VabSnapshotMergeStatus[NONE_MERGE_STATUS]) + 1,
                      "%a", VabSnapshotMergeStatus[NONE_MERGE_STATUS]);
@@ -19812,7 +19848,7 @@
        FastbootOkay ("");
        return;
      }
-@@ -2785,31 +3679,38 @@
+@@ -2785,31 +3682,38 @@
  STATIC VOID
  CmdContinue (IN CONST CHAR8 *Arg, IN VOID *Data, IN UINT32 Size)
  {
@@ -19871,7 +19907,7 @@
  }
  
  STATIC VOID UpdateGetVarVariable (VOID)
-@@ -2826,37 +3727,72 @@
+@@ -2826,37 +3730,72 @@
                 IsChargingScreenEnable ());
    AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                 IsChargingScreenEnable ());
@@ -19952,7 +19988,7 @@
      FastbootInfo (GetVarAll);
      /* Wait for the transfer to complete */
      WaitForTransferComplete ();
-@@ -2872,8 +3808,10 @@
+@@ -2872,8 +3811,10 @@
    FASTBOOT_VAR *Var;
    Slot CurrentSlot;
    CHAR16 PartNameUniStr[MAX_GPT_NAME_SIZE];
@@ -19964,7 +20000,7 @@
  
    UpdateGetVarVariable ();
  
-@@ -2882,8 +3820,16 @@
+@@ -2882,8 +3823,16 @@
      return;
    }
  
@@ -19982,7 +20018,7 @@
      if (Token) {
        Token = Token + AsciiStrLen (":");
        if (AsciiStrLen (Token) >= ARRAY_SIZE (PartNameUniStr)) {
-@@ -2891,26 +3837,131 @@
+@@ -2891,26 +3840,131 @@
          return;
        }
  
@@ -20121,7 +20157,7 @@
    FastbootFail ("GetVar Variable Not found");
  }
  
-@@ -2942,11 +3993,6 @@
+@@ -2942,11 +3996,6 @@
        return;
      }
    }
@@ -20133,7 +20169,7 @@
    if (Size < sizeof (boot_img_hdr)) {
      FastbootFail ("Invalid Boot image Header");
      return;
-@@ -2958,6 +4004,10 @@
+@@ -2958,6 +4007,10 @@
      HdrV3->cmdline[BOOT_ARGS_SIZE + BOOT_EXTRA_ARGS_SIZE - 1] = '\0';
    }
  
@@ -20144,7 +20180,7 @@
    SetBootDevImage ();
  
    Info.Images[0].ImageBuffer = Data;
-@@ -2999,20 +4049,1324 @@
+@@ -2999,20 +4052,1334 @@
      goto out;
    }
  
@@ -21305,6 +21341,11 @@
 +    return;
 +  }
 +
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported) && !TargetEnable) {
++    FastbootFail ("AVB2 Passthrough cannot be disabled (NO_AVB unsupported)");
++    return;
++  }
++
 +  if (TargetEnable && !IsAvb2ModeDetected ()) {
 +    FastbootFail ("AVB2 not detected (vbmeta absent)");
 +    return;
@@ -21372,6 +21413,11 @@
 +    TargetEnable = TRUE;
 +  } else {
 +    FastbootFail ("Usage: fastboot oem noavb-orange [0|1]");
++    return;
++  }
++
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported) && TargetEnable) {
++    FastbootFail ("NO_AVB unsupported on this device");
 +    return;
 +  }
 +
@@ -21470,7 +21516,7 @@
  STATIC VOID
  CmdRebootBootloader (CONST CHAR8 *arg, VOID *data, UINT32 sz)
  {
-@@ -3024,6 +5378,290 @@
+@@ -3024,6 +5391,290 @@
    FastbootFail ("Failed to reboot");
  }
  
@@ -21761,7 +21807,7 @@
  #if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
       defined(ENABLE_UPDATE_PARTITIONS_CMDS))
  STATIC UINT8
-@@ -3071,6 +5709,9 @@
+@@ -3071,6 +5722,9 @@
    }
  
    /* If State is TRUE that means set the unlock to true */
@@ -21771,7 +21817,7 @@
    if (State && !IsAllowUnlock) {
      FastbootFail ("Flashing Unlock is not allowed\n");
      return;
-@@ -3454,10 +6095,16 @@
+@@ -3454,10 +6108,16 @@
  {
    CHAR8 UnlockAbilityInfo[MAX_RSP_SIZE];
  
@@ -21788,7 +21834,7 @@
    FastbootOkay ("");
  }
  #endif
-@@ -3528,6 +6175,10 @@
+@@ -3528,6 +6188,10 @@
                 IsChargingScreenEnable () ? "true" : "false");
    FastbootInfo (DeviceInfo);
    WaitForTransferComplete ();
@@ -21799,7 +21845,7 @@
  
    if (IsHibernationEnabled ()) {
      AsciiSPrint (DeviceInfo, sizeof (DeviceInfo), "Erase swap on restore: %a",
-@@ -3742,7 +6393,7 @@
+@@ -3742,7 +6406,7 @@
    /* By default copy raw to response */
    AsciiStrnCpyS (PartType, MAX_GET_VAR_NAME_SIZE,
                    RAW_FS_STR, AsciiStrLen (RAW_FS_STR));
@@ -21808,7 +21854,7 @@
  
    /* Mark partition type for hard-coded partitions only */
    for (LoopCounter = 0; LoopCounter < ARRAY_SIZE (part_info); LoopCounter++) {
-@@ -3795,7 +6446,7 @@
+@@ -3795,7 +6459,7 @@
      return EFI_BAD_BUFFER_SIZE;
    }
  
@@ -21817,7 +21863,7 @@
    return EFI_SUCCESS;
  
  }
-@@ -3826,15 +6477,25 @@
+@@ -3826,15 +6490,25 @@
      if (PartitionNameUniCode[0] == '\0') {
        continue;
      }
@@ -21848,7 +21894,7 @@
                              PublishedPartInfo[PtnLoopCount].part_name,
                              AsciiStrLen (
                                PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3849,10 +6510,12 @@
+@@ -3849,10 +6523,12 @@
  
      /* Fill partition type variable and response string */
      AsciiStrnCpyS (PublishedPartInfo[PtnLoopCount].getvar_type_str,
@@ -21864,7 +21910,7 @@
                                PublishedPartInfo[PtnLoopCount].part_name,
                                AsciiStrLen (
                                  PublishedPartInfo[PtnLoopCount].part_name));
-@@ -3921,6 +6584,102 @@
+@@ -3921,6 +6597,102 @@
    return Status;
  }
  
@@ -21967,7 +22013,7 @@
  /* Registers all Stock commands, Publishes all stock variables
   * and partitiion sizes. base and size are the respective parameters
   * to the Fastboot Buffer used to store the downloaded image for flashing
-@@ -3986,6 +6745,26 @@
+@@ -3986,6 +6758,26 @@
        {"oem set-hw-fence-value", CmdOemSetHwFenceValue},
        {"oem set-gpu-preemption", CmdOemSetGpuPreemptionValue},
        {"oem device-info", CmdOemDevinfo},
@@ -21994,7 +22040,7 @@
  #if HIBERNATION_SUPPORT_NO_AES
        {"oem golden-snapshot", CmdGoldenSnapshot},
  #endif
-@@ -3994,6 +6773,7 @@
+@@ -3994,6 +6786,7 @@
        {"reboot-bootloader", CmdRebootBootloader},
        {"getvar:", CmdGetVar},
        {"download:", CmdDownload},
@@ -22002,7 +22048,7 @@
        {"oem audio-framework", CmdOemAudioFrameWork},
    };
  
-@@ -4008,14 +6788,68 @@
+@@ -4008,14 +6801,69 @@
    AsciiSPrint (MaxDownloadSizeStr,
                    sizeof (MaxDownloadSizeStr), "%ld", MaxDownLoadSize);
    FastbootPublishVar ("max-download-size", MaxDownloadSizeStr);
@@ -22023,6 +22069,7 @@
 +  RefreshVbModeVars ();
 +  FastbootPublishVar ("avb2-passthrough", Avb2PassthroughVarStr);
 +  FastbootPublishVar ("noavb-orange", NoAvbOrangeVarStr);
++  FastbootPublishVar ("noavb-supported", NoAvbSupportedVarStr);
 +  FastbootPublishVar ("vb-mode", VbModeVarStr);
 +  RefreshTrailingBootVars ();
 +  FastbootPublishVar ("trailing-boot", TrailingBootVarStr);
@@ -22075,7 +22122,7 @@
    FastbootPublishVar ("secure", IsSecureBootEnabled () ? "yes" : "no");
    if (MultiSlotBoot) {
      /*Find ActiveSlot, bydefault _a will be the active slot
-@@ -4050,6 +6884,8 @@
+@@ -4050,6 +6898,8 @@
    GetDevInfo (&DevInfoPtr);
    FastbootPublishVar ("version-bootloader", DevInfoPtr->bootloader_version);
    FastbootPublishVar ("version-baseband", DevInfoPtr->radio_version);
@@ -22084,7 +22131,7 @@
    BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
    AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                 BatteryVoltage);
-@@ -4080,6 +6916,8 @@
+@@ -4080,6 +6930,8 @@
    for (i = 1; i < FastbootCmdCnt; i++)
      FastbootRegister (cmd_list[i].name, cmd_list[i].cb);
  
@@ -22093,7 +22140,7 @@
    if (IsDynamicPartitionSupport ()) {
      FastbootRegister ("reboot-recovery", CmdRebootRecovery);
      FastbootRegister ("reboot-fastboot", CmdRebootFastboot);
-@@ -4126,3 +6964,9 @@
+@@ -4126,3 +6978,9 @@
  {
    return mState;
  }
@@ -22230,11 +22277,12 @@
  
  [Protocols]
    gEfiSimpleTextInProtocolGuid
-@@ -182,3 +141,7 @@
+@@ -182,3 +141,8 @@
    gQcomTokenSpaceGuid.EnableBatteryVoltageCheck
    gQcomTokenSpaceGuid.EnableMultiThreadFlash
    gQcomTokenSpaceGuid.EnableDisplayMenu
 +  gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei
++  gQcomTokenSpaceGuid.PcdPablNoAvbSupported
 +  gAndromedaPkgTokenSpaceGuid.PcdABLProduct
 +  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
 +  gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
@@ -27495,7 +27543,19 @@
  
  [Packages]
  	ArmPkg/ArmPkg.dec
-@@ -116,4 +110,3 @@
+@@ -93,6 +87,7 @@
+ 	DebugPrintErrorLevelLib
+ 	FdtLib
+ 	MemoryAllocationLib
++	PcdLib
+ 
+ 
+ [Guids]
+@@ -113,7 +108,7 @@
+ [FixedPcd]
+ 	gQcomTokenSpaceGuid.EnableMdtpSupport
+ 	gQcomTokenSpaceGuid.AllowEio
++	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
  
  [Depex]
  	TRUE
@@ -27664,17 +27724,18 @@
    }
 --- a/QcomModulePkg/Library/avb/VerifiedBoot.c
 +++ b/QcomModulePkg/Library/avb/VerifiedBoot.c
-@@ -39,7 +39,9 @@
+@@ -39,7 +39,10 @@
  #include "KeymasterClient.h"
  #include "libavb/libavb.h"
  #include <FastbootLib/FastbootCmds.h>
 +#include <Library/FastbootMenu.h>
  #include <Library/MenuKeysDetection.h>
++#include <Library/PcdLib.h>
 +#include <Library/TrailingBoot.h>
  #include <Library/VerifiedBootMenu.h>
  #include <Library/LEOEMCertificate.h>
  #include "AvbPopulateBccParams.h"
-@@ -94,33 +96,26 @@
+@@ -94,33 +97,26 @@
    AvbSlotVerifyData *SlotData;
  } VB2Data;
  
@@ -27715,7 +27776,7 @@
  
  UINT32
  GetAVBVersion ()
-@@ -142,6 +137,46 @@
+@@ -142,6 +138,54 @@
    return (GetAVBVersion () > NO_AVB);
  }
  
@@ -27734,7 +27795,12 @@
 +BOOLEAN
 +IsNoAvbRealOrangeEligible (VOID)
 +{
-+  DEVICE_INFO_SOURCE Src = GetDeviceInfoSource ();
++  DEVICE_INFO_SOURCE Src;
++
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    return FALSE;
++  }
++  Src = GetDeviceInfoSource ();
 +  return (GetAVBVersion () == NO_AVB) &&
 +         IsUnlocked () &&
 +         ((Src == DEVICE_INFO_SOURCE_RPMB) ||
@@ -27753,6 +27819,9 @@
 +  if (IsAvb2ModeDetected ()) {
 +    return IsAvb2PassthroughEnabled () ? "avb2-passthrough" : "avb2-blocked";
 +  }
++  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++    return "noavb-unsupported";
++  }
 +  if (IsNoAvbRealOrangeActive ()) {
 +    return "noavb-orange";
 +  }
@@ -27762,7 +27831,7 @@
  STATIC EFI_STATUS
  AppendVBCmdLine (BootInfo *Info, CONST CHAR8 *Src)
  {
-@@ -172,7 +207,8 @@
+@@ -172,7 +216,8 @@
  
  STATIC EFI_STATUS
  NoAVBLoadReqImage (BootInfo *Info, VOID **DtboImage,
@@ -27772,7 +27841,7 @@
  {
    EFI_STATUS Status = EFI_SUCCESS;
    Slot CurrentSlot = {{0}};
-@@ -219,7 +255,7 @@
+@@ -219,7 +264,7 @@
      Status = EFI_OUT_OF_RESOURCES;
      goto out;
    }
@@ -27781,7 +27850,7 @@
  
    AvbStatus = Ops->get_size_of_partition (Ops,
                                            AsciiPname,
-@@ -242,10 +278,16 @@
+@@ -242,10 +287,16 @@
    DEBUG ((EFI_D_VERBOSE, "VB: Trying to allocate memory "
                           "for DTBO: 0x%x\n", PartSize));
    *DtboSize = (UINT32) PartSize;
@@ -27800,7 +27869,7 @@
      Status = EFI_OUT_OF_RESOURCES;
      goto out;
    }
-@@ -345,7 +387,7 @@
+@@ -345,7 +396,7 @@
  
    /* Flow ahead searches for Images.Name to find "boot" so we make it as "boot"
     * as if we loaded from the boot partition */
@@ -27809,7 +27878,7 @@
    return Status;
  }
  
-@@ -353,7 +395,7 @@
+@@ -353,7 +404,7 @@
    Load Partition Boot image if the boot image is v3
  **/
  STATIC EFI_STATUS
@@ -27818,7 +27887,7 @@
  {
    EFI_STATUS Status;
    CHAR16 Pname[MAX_GPT_NAME_SIZE];
-@@ -362,7 +404,7 @@
+@@ -362,7 +413,7 @@
    Status = NoAVBLoadReqImage (Info,
             (VOID **)&(Info->Images[ImgIdx].ImageBuffer),
             (UINT32 *)&(Info->Images[ImgIdx].ImageSize),
@@ -27827,7 +27896,7 @@
    if (Status == EFI_NO_MEDIA) {
        DEBUG ((EFI_D_INFO, "No %s partition is found, Skipping\n", PartName));
        if (Info->Images[ImgIdx].ImageBuffer != NULL) {
-@@ -385,7 +427,7 @@
+@@ -385,7 +436,7 @@
      goto Err;
    }
  
@@ -27836,7 +27905,7 @@
    Info-> NumLoadedImages++;
  
    return EFI_SUCCESS;
-@@ -435,6 +477,47 @@
+@@ -435,6 +486,47 @@
  }
  
  
@@ -27884,7 +27953,7 @@
  STATIC EFI_STATUS
  LoadBootImageNoAuth (BootInfo *Info, UINT32 *PageSize, BOOLEAN *FastbootPath)
  {
-@@ -469,6 +552,9 @@
+@@ -469,6 +561,9 @@
    if (BootImageLoaded) {
      ImageHdrBuffer = Info->Images[0].ImageBuffer;
      ImageHdrSize = BOOT_IMG_MAX_PAGE_SIZE;
@@ -27894,7 +27963,7 @@
    } else {
      Status = LoadImageHeader (Info->Pname, &ImageHdrBuffer, &ImageHdrSize);
      if (Status != EFI_SUCCESS ||
-@@ -537,7 +623,7 @@
+@@ -537,7 +632,7 @@
        Status = EFI_OUT_OF_RESOURCES;
        goto ErrImg;
      }
@@ -27903,7 +27972,7 @@
      Info->NumLoadedImages = 1;
    }
  
-@@ -545,7 +631,11 @@
+@@ -545,7 +640,11 @@
  
  SkipImageVerification:
    if (Info->HeaderVersion >= BOOT_HEADER_VERSION_THREE) {
@@ -27916,7 +27985,7 @@
      if (Status != EFI_SUCCESS) {
          DEBUG ((EFI_D_ERROR,
                 "ERROR: Failed to load vendor_boot Image : %r\n", Status));
-@@ -554,7 +644,7 @@
+@@ -554,7 +653,7 @@
  
      if (BootIntoRecovery &&
          IsRecoveryHasNoKernel ()) {
@@ -27925,7 +27994,7 @@
  
        if (Status != EFI_SUCCESS) {
          DEBUG ((EFI_D_ERROR,
-@@ -566,7 +656,10 @@
+@@ -566,7 +665,10 @@
  
    if ((Info->HasBootInitRamdisk) &&
       (Info->HeaderVersion >= BOOT_HEADER_VERSION_FOUR)) {
@@ -27937,7 +28006,7 @@
      if (Status != EFI_SUCCESS) {
          DEBUG ((EFI_D_ERROR,
                 "ERROR: Failed to load init boot Image : %r\n", Status));
-@@ -630,11 +723,18 @@
+@@ -630,11 +732,18 @@
      return Status;
    }
  
@@ -27961,7 +28030,7 @@
    if (Status == EFI_NO_MEDIA) {
        DEBUG ((EFI_D_INFO, "No dtbo partition is found, Skip dtbo\n"));
        if (Info->Images[*ImgIdx].ImageBuffer != NULL) {
-@@ -653,7 +753,7 @@
+@@ -653,7 +762,7 @@
        goto Err;
      }
  
@@ -27970,7 +28039,7 @@
      ++(*ImgIdx);
    }
  
-@@ -694,15 +794,1021 @@
+@@ -694,15 +803,1021 @@
    return Status;
  }
  
@@ -28992,7 +29061,7 @@
  
     if (!IsDynamicPartitionSupport () &&
          !IsRootCmdLineUpdated (Info)) {
-@@ -753,7 +1859,7 @@
+@@ -753,7 +1868,7 @@
  
    AsciiStrnCpyS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), "/",
                   AsciiStrLen ("/"));
@@ -29001,7 +29070,7 @@
    if (Info->MultiSlotBoot) {
      AsciiStrnCatS (StrPnameAscii, ARRAY_SIZE (StrPnameAscii), PnameAscii,
                     AsciiStrLen (PnameAscii) - (MAX_SLOT_SUFFIX_SZ - 1));
-@@ -1347,6 +2453,7 @@
+@@ -1347,6 +2462,7 @@
  
  
  STATIC EFI_STATUS
@@ -29009,7 +29078,7 @@
  LoadImageAndAuthVB2 (BootInfo *Info, BOOLEAN HibernationResume,
                          BOOLEAN SetRotAndBootStateAndVBH
  #ifndef USE_DUMMY_BCC
-@@ -1410,7 +2517,7 @@
+@@ -1410,7 +2526,7 @@
    UserData->IsMultiSlot = Info->MultiSlotBoot;
  
    if (Info->MultiSlotBoot) {
@@ -29018,7 +29087,7 @@
      if ((MAX_SLOT_SUFFIX_SZ + 1) > AsciiStrLen (PnameAscii)) {
        DEBUG ((EFI_D_ERROR, "ERROR: Can not determine slot suffix\n"));
        Status = EFI_INVALID_PARAMETER;
-@@ -2084,20 +3191,23 @@
+@@ -2084,20 +3200,23 @@
    }
  
    /* check early if recovery exists and has a kernel size */
@@ -29052,7 +29121,7 @@
  
    Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"init_boot",
                                       &InitBootHdr,
-@@ -2106,13 +3216,15 @@
+@@ -2106,13 +3225,15 @@
    /* check early if init_boot exists */
    if (!Status &&
        InitBootHdrSz) {
@@ -29074,7 +29143,7 @@
      }
    }
  
-@@ -2130,22 +3242,24 @@
+@@ -2130,22 +3251,24 @@
    Info->PvmFwSizeActual = 0;
  
  #ifdef PVMFW_BCC
@@ -29113,7 +29182,19 @@
    }
  #endif
  
-@@ -2226,12 +3340,14 @@
+@@ -2220,18 +3343,26 @@
+   /* Load and Authenticate */
+   switch (AVBVersion) {
+   case NO_AVB:
++    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
++      DEBUG ((EFI_D_ERROR,
++              "NO_AVB boot blocked: device requires AVB2 Passthrough (vbmeta missing).\n"));
++      Print (L"NO_AVB boot blocked: device requires AVB2 Passthrough\r\n");
++      return EFI_SECURITY_VIOLATION;
++    }
+     return LoadImageNoAuthWrapper (Info);
+     break;
+   case AVB_1:
      Status = LoadImageAndAuthVB1 (Info);
      break;
    case AVB_2:
@@ -29288,7 +29369,7 @@
    # Qseecom Protocol
    gQcomQseecomProtocolGuid =            { 0xa74862ce, 0x680f, 0x4fe1, { 0xa3, 0x11, 0xdf, 0x41, 0xf4, 0x3, 0x3, 0x91 } }
    # Mdtp Protocol
-@@ -182,3 +195,8 @@
+@@ -182,3 +195,9 @@
    gQcomTokenSpaceGuid.EnableDdrRegion|TRUE|BOOLEAN|0x0001500D
    gQcomTokenSpaceGuid.EnableUpdateRankChannel|FALSE|BOOLEAN|0x0001500E
    gQcomTokenSpaceGuid.EnableForceBootAlternateSlot|TRUE|BOOLEAN|0x0001500F
@@ -29297,6 +29378,7 @@
 +  gQcomTokenSpaceGuid.PcdOemLenovoHasBoardIdDxe|FALSE|BOOLEAN|0x00015012
 +  gQcomTokenSpaceGuid.PcdOemLenovoHasBlUnlockSn|FALSE|BOOLEAN|0x00015013
 +  gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei|FALSE|BOOLEAN|0x00015014
++  gQcomTokenSpaceGuid.PcdPablNoAvbSupported|TRUE|BOOLEAN|0x00015015
 --- a/QcomModulePkg/Resources/pabl_i18n.json
 +++ b/QcomModulePkg/Resources/pabl_i18n.json
 @@ -0,0 +1,641 @@

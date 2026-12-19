@@ -181,6 +181,7 @@
 [FixedPcd]
 	gQcomTokenSpaceGuid.EnableMdtpSupport
 	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
+	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
 
 [Depex]
 	TRUE

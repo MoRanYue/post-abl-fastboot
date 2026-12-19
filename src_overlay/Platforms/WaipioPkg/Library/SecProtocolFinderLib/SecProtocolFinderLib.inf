@@ -1,0 +1,31 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = WaipioSecProtocolFinderLib
+  FILE_GUID                      = 4C7E3B12-9A65-4D8F-B231-6F0E5C8A7D49
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = SecProtocolFinderLib
+
+[Sources]
+  SecProtocolFinderLib.c
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
+  QcomPkg/QcomPkg.dec
+  AndromedaPkg/AndromedaPkg.dec
+  WaipioPkg/WaipioPkg.dec
+
+[Guids]
+  gEfiSchedIntfGuid
+  gEfiSecDtbGuid
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryMapHelperLib
+  ConfigurationMapHelperLib
+  CacheMaintenanceLib

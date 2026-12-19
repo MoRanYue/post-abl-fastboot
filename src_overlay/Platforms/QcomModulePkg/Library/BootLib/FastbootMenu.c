@@ -820,18 +820,20 @@ InitFastbootMainPage (VOID)
     Count++;
   }
 
-  if (IsAvb2ModeDetected ()) {
-    PopulateMenuItemFromSpec (
-        &mFastbootMainOptions[Count],
-        IsAvb2PassthroughEnabled () ? &mFastbootMainSpecAvb2PtOn
-                                   : &mFastbootMainSpecAvb2PtOff);
-    Count++;
-  } else if (IsNoAvbRealOrangeEligible ()) {
-    PopulateMenuItemFromSpec (
-        &mFastbootMainOptions[Count],
-        IsNoAvbOrangeModeEnabled () ? &mFastbootMainSpecNoAvbOrangeOn
-                                    : &mFastbootMainSpecNoAvbOrangeOff);
-    Count++;
+  if (FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    if (IsAvb2ModeDetected ()) {
+      PopulateMenuItemFromSpec (
+          &mFastbootMainOptions[Count],
+          IsAvb2PassthroughEnabled () ? &mFastbootMainSpecAvb2PtOn
+                                     : &mFastbootMainSpecAvb2PtOff);
+      Count++;
+    } else if (IsNoAvbRealOrangeEligible ()) {
+      PopulateMenuItemFromSpec (
+          &mFastbootMainOptions[Count],
+          IsNoAvbOrangeModeEnabled () ? &mFastbootMainSpecNoAvbOrangeOn
+                                      : &mFastbootMainSpecNoAvbOrangeOff);
+      Count++;
+    }
   }
 
   mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAIN].OptionCount = Count;

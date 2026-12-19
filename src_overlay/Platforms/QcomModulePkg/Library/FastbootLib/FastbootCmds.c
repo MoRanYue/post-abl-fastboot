@@ -188,6 +188,7 @@ STATIC CHAR8 BootWdogVarStr[24] = "off (default)";
 STATIC CHAR8 UiLangVarStr[8] = "en";
 STATIC CHAR8 Avb2PassthroughVarStr[8] = "no";
 STATIC CHAR8 NoAvbOrangeVarStr[8] = "no";
+STATIC CHAR8 NoAvbSupportedVarStr[8] = "yes";
 STATIC CHAR8 VbModeVarStr[24] = "noavb-green";
 STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
 STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
@@ -3158,6 +3159,8 @@ RefreshVbModeVars (VOID)
                 IsAvb2PassthroughEnabled () ? "yes" : "no");
   AsciiStrCpyS (NoAvbOrangeVarStr, sizeof (NoAvbOrangeVarStr),
                 IsNoAvbOrangeModeEnabled () ? "yes" : "no");
+  AsciiStrCpyS (NoAvbSupportedVarStr, sizeof (NoAvbSupportedVarStr),
+                FixedPcdGetBool (PcdPablNoAvbSupported) ? "yes" : "no");
   AsciiStrCpyS (VbModeVarStr, sizeof (VbModeVarStr),
                 GetEffectiveVerifiedBootModeName ());
 }
@@ -5205,6 +5208,11 @@ CmdOemAvb2Passthrough (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     return;
   }
 
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported) && !TargetEnable) {
+    FastbootFail ("AVB2 Passthrough cannot be disabled (NO_AVB unsupported)");
+    return;
+  }
+
   if (TargetEnable && !IsAvb2ModeDetected ()) {
     FastbootFail ("AVB2 not detected (vbmeta absent)");
     return;
@@ -5272,6 +5280,11 @@ CmdOemNoAvbOrange (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
     TargetEnable = TRUE;
   } else {
     FastbootFail ("Usage: fastboot oem noavb-orange [0|1]");
+    return;
+  }
+
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported) && TargetEnable) {
+    FastbootFail ("NO_AVB unsupported on this device");
     return;
   }
 
@@ -6805,6 +6818,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   RefreshVbModeVars ();
   FastbootPublishVar ("avb2-passthrough", Avb2PassthroughVarStr);
   FastbootPublishVar ("noavb-orange", NoAvbOrangeVarStr);
+  FastbootPublishVar ("noavb-supported", NoAvbSupportedVarStr);
   FastbootPublishVar ("vb-mode", VbModeVarStr);
   RefreshTrailingBootVars ();
   FastbootPublishVar ("trailing-boot", TrailingBootVarStr);

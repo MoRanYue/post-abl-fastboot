@@ -142,6 +142,7 @@
   gQcomTokenSpaceGuid.EnableMultiThreadFlash
   gQcomTokenSpaceGuid.EnableDisplayMenu
   gQcomTokenSpaceGuid.PcdOemReportWifiOnlyNoImei
+  gQcomTokenSpaceGuid.PcdPablNoAvbSupported
   gAndromedaPkgTokenSpaceGuid.PcdABLProduct
   gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
   gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs

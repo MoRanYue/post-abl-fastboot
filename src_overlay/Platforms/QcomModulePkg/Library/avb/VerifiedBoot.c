@@ -41,6 +41,7 @@
 #include <FastbootLib/FastbootCmds.h>
 #include <Library/FastbootMenu.h>
 #include <Library/MenuKeysDetection.h>
+#include <Library/PcdLib.h>
 #include <Library/TrailingBoot.h>
 #include <Library/VerifiedBootMenu.h>
 #include <Library/LEOEMCertificate.h>
@@ -152,7 +153,12 @@ IsAvb2PassthroughActive (VOID)
 BOOLEAN
 IsNoAvbRealOrangeEligible (VOID)
 {
-  DEVICE_INFO_SOURCE Src = GetDeviceInfoSource ();
+  DEVICE_INFO_SOURCE Src;
+
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    return FALSE;
+  }
+  Src = GetDeviceInfoSource ();
   return (GetAVBVersion () == NO_AVB) &&
          IsUnlocked () &&
          ((Src == DEVICE_INFO_SOURCE_RPMB) ||
@@ -170,6 +176,9 @@ GetEffectiveVerifiedBootModeName (VOID)
 {
   if (IsAvb2ModeDetected ()) {
     return IsAvb2PassthroughEnabled () ? "avb2-passthrough" : "avb2-blocked";
+  }
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    return "noavb-unsupported";
   }
   if (IsNoAvbRealOrangeActive ()) {
     return "noavb-orange";
@@ -3334,6 +3343,12 @@ get_ptn_name:
   /* Load and Authenticate */
   switch (AVBVersion) {
   case NO_AVB:
+    if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+      DEBUG ((EFI_D_ERROR,
+              "NO_AVB boot blocked: device requires AVB2 Passthrough (vbmeta missing).\n"));
+      Print (L"NO_AVB boot blocked: device requires AVB2 Passthrough\r\n");
+      return EFI_SECURITY_VIOLATION;
+    }
     return LoadImageNoAuthWrapper (Info);
     break;
   case AVB_1:

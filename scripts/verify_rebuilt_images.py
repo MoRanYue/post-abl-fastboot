@@ -664,11 +664,6 @@ def verify_universal_core(
         b"oem-rot-frs\x00",
         b"frs_devinfo: %a",
         b"OEM RoT PASS\x00",
-        b"NoAVB KeyMint: PkSha256=%a\n\x00",
-        b"NoAVB KeyMint: RotSha256=%a\n\x00",
-        b"NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n",
-        b"NoAVB KeyMint: VBSendMilestone -> %r\n",
-        b"KeyMasterGetFRSAndUDS: Get FRSAndUDS err",
         "vbmeta_system_a".encode("utf-16le"),
         b"ErasePartition: zeroed head=0x%lx tail=0x%lx (part=0x%lx)\n\x00",
         b"ErasePartition: head zero-wipe failed: %r\n\x00",
@@ -689,7 +684,6 @@ def verify_universal_core(
         b"avb2-passthrough\x00",
         b"noavb-orange\x00",
         b"vb-mode\x00",
-        b"AVB2 boot blocked: AVB2 Passthrough is OFF",
         b"AVB2 Passthrough: loaded",
         b"ShutdownUefiBootServices: HW WDOG guard disarmed",
         b"LinuxLoader: HW WDOG guard disarmed for Fastboot UI",
@@ -742,14 +736,6 @@ def verify_universal_core(
         b"BootLinux: using StockABL bootconfig",
         b"GetSocDtb: selected DtbIdx=",
         b"GetBoardDtb: selected DtboIdx=",
-        b"androidboot.verifiedbootstate=green",
-        b"androidboot.vbmeta.device_state=locked",
-        b"androidboot.vbmeta.digest=",
-        b"pabl.erofs\x00",
-        b"init.pabl\x00",
-        b"/data/s2\x00",
-        b"pabl-init: bound /vendor/etc/fstab.qcom",
-        b"ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)",
         b"trailing-boot\x00",
         b"primary-boot-os\x00",
         b"has-slot:kernel_boot\x00",
@@ -787,9 +773,26 @@ def verify_universal_core(
         "PABL-FB 正在运行 - 若卡屏超过 30 秒，请长按电源键 + 音量减强制重启".encode("utf-8") + b"\x00",
         b"BootExecutingBanner:",
         b"Avoid flashing between 00:00 and 06:00!",
-        b"androidboot.verifiedbootstate=green\x00",
-        b"androidboot.verifiedbootstate=orange\x00",
     ]
+    supports_no_avb = bool(cfg["oem_profile"].get("supports_no_avb", True))
+    if supports_no_avb:
+        core_ll_strings.extend([
+            b"NoAVB KeyMint: PkSha256=%a\n\x00",
+            b"NoAVB KeyMint: RotSha256=%a\n\x00",
+            b"NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n",
+            b"NoAVB KeyMint: VBSendMilestone -> %r\n",
+            b"KeyMasterGetFRSAndUDS: Get FRSAndUDS err",
+            b"AVB2 boot blocked: AVB2 Passthrough is OFF",
+            b"androidboot.verifiedbootstate=green\x00",
+            b"androidboot.verifiedbootstate=orange\x00",
+            b"androidboot.vbmeta.device_state=locked",
+            b"androidboot.vbmeta.digest=",
+            b"pabl.erofs\x00",
+            b"init.pabl\x00",
+            b"/data/s2\x00",
+            b"pabl-init: bound /vendor/etc/fstab.qcom",
+            b"ShouldStripFirstStageAvb: %s exists but vbmeta_a absent (StockABL NO_AVB)",
+        ])
     if banner_model:
         core_ll_strings.append(banner_model.encode("ascii") + b"\x00")
     if abl_product:
@@ -1010,6 +1013,23 @@ def verify_oem_capabilities(img_path: Path, cfg: dict, ll_pe: bytes) -> None:
             f"{img_path.name}: LinuxLoader unexpectedly leaked Xiaomi NO_AVB init patch"
         )
 
+    assert b"noavb-supported\x00" in ll_pe, (
+        f"{img_path.name}: LinuxLoader missing 'noavb-supported' fastboot variable"
+    )
+    supports_no_avb = bool(oem.get("supports_no_avb", True))
+    if not supports_no_avb:
+        for s in [
+            b"NO_AVB boot blocked: device requires AVB2 Passthrough",
+            b"AVB2 Passthrough cannot be disabled (NO_AVB unsupported)",
+            b"NO_AVB unsupported on this device",
+        ]:
+            assert s in ll_pe, (
+                f"{img_path.name}: LinuxLoader missing !NO_AVB guard string {s!r}"
+            )
+        assert b"androidboot.verifiedbootstate=green\x00" not in ll_pe, (
+            f"{img_path.name}: LinuxLoader leaked NO_AVB verifiedbootstate=green when supports_no_avb=false"
+        )
+
     assert b"KeyPress:%u, FastbootHotkey:%u, BootReason:%u, SilentBoot:%u" in ll_pe, (
         f"{img_path.name}: LinuxLoader missing FastbootHotkey dispatch log"
     )
@@ -1157,9 +1177,15 @@ def inspect_target_image(img_path: Path, cfg: dict) -> dict:
             prev_idx = cur_idx
 
     for drv_name, patches in (vcfg.get("dxe_binary_patches") or {}).items():
-        drv_inf = overlay_dir / "Binaries" / "QcomPkg" / "Drivers" / drv_name / f"{drv_name}.inf"
+        drv_dir = overlay_dir / "Binaries" / "QcomPkg" / "Drivers" / drv_name
+        drv_inf = drv_dir / f"{drv_name}.inf"
+        if not drv_inf.exists() and drv_dir.is_dir():
+            drv_inf = next(drv_dir.glob("*.inf"), drv_inf)
         if not drv_inf.exists():
-            drv_inf = dxe_ref_dir / "Binaries" / "QcomPkg" / "Drivers" / drv_name / f"{drv_name}.inf"
+            ref_dir = dxe_ref_dir / "Binaries" / "QcomPkg" / "Drivers" / drv_name
+            drv_inf = ref_dir / f"{drv_name}.inf"
+            if not drv_inf.exists() and ref_dir.is_dir():
+                drv_inf = next(ref_dir.glob("*.inf"), drv_inf)
         inf_txt = drv_inf.read_text(encoding="utf-8")
         m_guid = re.search(r"FILE_GUID\s*=\s*([0-9A-Fa-f-]+)", inf_txt)
         assert m_guid is not None, f"Cannot find {drv_name} FILE_GUID"

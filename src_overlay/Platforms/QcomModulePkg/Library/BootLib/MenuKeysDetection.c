@@ -239,7 +239,7 @@ ReadPostAblMiscCfg (
     *OutBootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
   }
   if (OutAvb2Passthrough != NULL) {
-    *OutAvb2Passthrough = FALSE;
+    *OutAvb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported);
   }
   if (OutNoAvbOrangeMode != NULL) {
     *OutNoAvbOrangeMode = FALSE;
@@ -311,10 +311,14 @@ ReadPostAblMiscCfg (
                            : POST_ABL_BOOT_WDOG_DEFAULT;
   }
   if (OutAvb2Passthrough != NULL) {
-    *OutAvb2Passthrough = (Cfg.Avb2Passthrough != 0U);
+    *OutAvb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported)
+                              ? TRUE
+                              : (Cfg.Avb2Passthrough != 0U);
   }
   if (OutNoAvbOrangeMode != NULL) {
-    *OutNoAvbOrangeMode = (Cfg.NoAvbOrangeMode != 0U);
+    *OutNoAvbOrangeMode = !FixedPcdGetBool (PcdPablNoAvbSupported)
+                              ? FALSE
+                              : (Cfg.NoAvbOrangeMode != 0U);
   }
   return EFI_SUCCESS;
 }
@@ -474,7 +478,7 @@ ConsumePostAblOneShotAndInitCfg (
   BOOLEAN    RecordEarlyKlog = FALSE;
   UINT8      UiLanguage = PABL_UI_LANG_EN;
   UINT8      BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
-  BOOLEAN    Avb2Passthrough = FALSE;
+  BOOLEAN    Avb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported);
   BOOLEAN    NoAvbOrangeMode = FALSE;
 
   Status = ReadPostAblMiscCfg (&PrimaryBootTarget,
@@ -491,7 +495,7 @@ ConsumePostAblOneShotAndInitCfg (
     mRecordEarlyKlogCached = FALSE;
     mUiLanguageCached = PABL_UI_LANG_EN;
     mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
-    mAvb2PassthroughCached = FALSE;
+    mAvb2PassthroughCached = !FixedPcdGetBool (PcdPablNoAvbSupported);
     mNoAvbOrangeModeCached = FALSE;
     PablI18nSetLanguage (PABL_UI_LANG_EN);
     mPostAblCfgLoaded = TRUE;
@@ -544,7 +548,7 @@ EnsurePostAblMiscCfgLoaded (VOID)
     BOOLEAN RecordEarlyKlog = FALSE;
     UINT8   UiLanguage = PABL_UI_LANG_EN;
     UINT8   BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
-    BOOLEAN Avb2Passthrough = FALSE;
+    BOOLEAN Avb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported);
     BOOLEAN NoAvbOrangeMode = FALSE;
     if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget,
                                          NULL,
@@ -567,7 +571,7 @@ EnsurePostAblMiscCfgLoaded (VOID)
       mRecordEarlyKlogCached = FALSE;
       mUiLanguageCached = PABL_UI_LANG_EN;
       mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
-      mAvb2PassthroughCached = FALSE;
+      mAvb2PassthroughCached = !FixedPcdGetBool (PcdPablNoAvbSupported);
       mNoAvbOrangeModeCached = FALSE;
     }
     PablI18nSetLanguage (mUiLanguageCached);
@@ -658,12 +662,18 @@ BOOLEAN IsBootHwWdogEnabled (VOID)
 
 BOOLEAN IsAvb2PassthroughEnabled (VOID)
 {
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    return TRUE;
+  }
   EnsurePostAblMiscCfgLoaded ();
   return mAvb2PassthroughCached;
 }
 
 BOOLEAN IsNoAvbOrangeModeEnabled (VOID)
 {
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    return FALSE;
+  }
   EnsurePostAblMiscCfgLoaded ();
   return mNoAvbOrangeModeCached;
 }
@@ -816,6 +826,9 @@ SetAvb2PassthroughEnabled (
   IN BOOLEAN Enabled
   )
 {
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported) && !Enabled) {
+    return EFI_UNSUPPORTED;
+  }
   EFI_STATUS Status;
   UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
   BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
@@ -842,6 +855,9 @@ SetNoAvbOrangeModeEnabled (
   IN BOOLEAN Enabled
   )
 {
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported) && Enabled) {
+    return EFI_UNSUPPORTED;
+  }
   EFI_STATUS Status;
   UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
   BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
@@ -1460,6 +1476,10 @@ StartAvb2PassthroughToggleFlow (VOID)
   EFI_STATUS Status;
   BOOLEAN    TargetEnable;
 
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    return;
+  }
+
   if (!IsAvb2ModeDetected ()) {
     DEBUG ((EFI_D_WARN,
             "[Fastboot] AVB2 Passthrough unavailable: vbmeta absent (NO_AVB)\n"));
@@ -1481,6 +1501,10 @@ StartNoAvbOrangeToggleFlow (VOID)
 {
   EFI_STATUS Status;
   BOOLEAN    TargetEnable;
+
+  if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
+    return;
+  }
 
   if (!IsNoAvbRealOrangeEligible ()) {
     DEBUG ((EFI_D_WARN,
