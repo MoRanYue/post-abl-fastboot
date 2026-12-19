@@ -404,6 +404,27 @@ assert not missing_en and not missing_zh, (
 assert not unused_en and not unused_zh, (
     f"Unused i18n keys: en={unused_en} zh={unused_zh}"
 )
+
+assert "gConfig.ksud_restore_init_boot" in html, "Banner must be gated on gConfig.ksud_restore_init_boot"
+m_rcs = re.search(r"function\s+renderConfigStatus\s*\([^)]*\)\s*\{([^}]*)", html)
+assert m_rcs and "renderKsuBanner()" in m_rcs.group(1), "renderKsuBanner() must be called inside renderConfigStatus()"
+
+forbidden_locale_terms = (
+    "misc+0x1000",
+    "misc+0x2000",
+    "0x7FF000",
+    "RO shadow",
+    "只读影子",
+    "pinned_partitions",
+    "ksud_patch_ota",
+    "boot-restore",
+    "SAF",
+)
+for lang, bundle in (("en", en), ("zh-CN", zh)):
+    for key, val in bundle.items():
+        for term in forbidden_locale_terms:
+            assert term not in val, f"Technical detail '{term}' leaked in {lang}[{key}]: {val}"
+
 print(f"test_config_policy & i18n_parity & webui_init & list_dir: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
 PY
 

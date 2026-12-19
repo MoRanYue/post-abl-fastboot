@@ -59,7 +59,7 @@
 <div class="hdr">
   <img class="logo" src="logo.svg" width="56" height="56" data-i18n-alt="header.logoAlt" alt="PABL-FB Logo">
   <div class="hdr-text">
-    <h1 data-i18n="header.title">PABL-FB OTA Bridge (Minimal Console)</h1>
+    <h1 data-i18n="header.title">PABL-FB OTA Bridge</h1>
     <div class="tagline" data-i18n="header.tagline">The Fastboot runs after your stock ABL</div>
   </div>
   <div class="hdr-lang">
@@ -69,7 +69,7 @@
 </div>
 <div id="ksu_restore_banner" class="banner-info" style="display:none;">
   <div class="banner-body" data-i18n="banner.ksuNoRestoreNeeded">
-    Tip: Before installing an OTA, you do NOT need to click "Restore Images / Uninstall" in KernelSU Manager (though clicking it will not break anything). This bridge exposes a clean stock init_boot RO shadow to update_engine (via ksud boot-restore or manual import below) and auto-patches the target slot to keep Root.
+    Tip: Before installing a system update (OTA), you do not need to click "Restore Images / Uninstall" in KernelSU Manager (doing so will not break anything). This module automatically prepares a clean stock backup for updates and keeps Root after updating.
   </div>
   <button class="banner-close" onclick="dismissKsuBanner()" data-i18n="banner.dismissBtn">Dismiss</button>
 </div>
@@ -77,63 +77,63 @@
 <div id="msg_bar" class="box" style="display:none;"></div>
 
 <div class="box">
-  <h2 data-i18n="sec1.title">1. Current Versions &amp; Slot Status</h2>
+  <h2 data-i18n="sec1.title">1. Device &amp; Version Status</h2>
   <table>
-    <tr><th data-i18n="sec1.device">Device Profile</th><td id="v_device">-</td></tr>
+    <tr><th data-i18n="sec1.device">Device</th><td id="v_device">-</td></tr>
     <tr><th data-i18n="sec1.moduleVersion">Module Version</th><td id="v_mod">-</td></tr>
-    <tr><th data-i18n="sec1.runningPabl">Running PABL-FB</th><td id="v_pabl">-</td></tr>
+    <tr><th data-i18n="sec1.runningPabl">Current PABL-FB</th><td id="v_pabl">-</td></tr>
     <tr><th data-i18n="sec1.activeSlot">Active Slot</th><td id="v_slot">-</td></tr>
-    <tr><th data-i18n="sec1.pablSlots">PABL-FB Slots</th><td id="v_slots_pabl">-</td></tr>
-    <tr><th data-i18n="sec1.pinnedPabl">Pinned PABL-FB</th><td id="v_pinned">-</td></tr>
-    <tr><th data-i18n="sec1.primaryBootOs">Primary Boot OS</th><td id="v_primary_os">-</td></tr>
-    <tr><th data-i18n="sec1.miscState">misc+0x2000 State</th><td id="h_state">-</td></tr>
-    <tr><th data-i18n="sec1.hintLatestPabl">Hint Latest PABL-FB</th><td id="h_pabl">-</td></tr>
-    <tr><th data-i18n="sec1.hintDismissedCode">Hint Dismissed Code</th><td id="h_dismiss">-</td></tr>
-    <tr><th data-i18n="sec1.hintLatestModule">Hint Latest Module</th><td id="h_mod">-</td></tr>
-    <tr><th data-i18n="sec1.checkedTimestamp">Checked Timestamp</th><td id="h_time">-</td></tr>
+    <tr><th data-i18n="sec1.pablSlots">Installed Slots</th><td id="v_slots_pabl">-</td></tr>
+    <tr><th data-i18n="sec1.pinnedPabl">PABL-FB Backup</th><td id="v_pinned">-</td></tr>
+    <tr><th data-i18n="sec1.primaryBootOs">Default Boot OS</th><td id="v_primary_os">-</td></tr>
+    <tr><th data-i18n="sec1.miscState">Boot Update Notice</th><td id="h_state">-</td></tr>
+    <tr><th data-i18n="sec1.hintLatestPabl">Latest PABL-FB</th><td id="h_pabl">-</td></tr>
+    <tr><th data-i18n="sec1.hintDismissedCode">Ignored Version</th><td id="h_dismiss">-</td></tr>
+    <tr><th data-i18n="sec1.hintLatestModule">Latest Module</th><td id="h_mod">-</td></tr>
+    <tr><th data-i18n="sec1.checkedTimestamp">Last Checked</th><td id="h_time">-</td></tr>
   </table>
   <div class="row">
-    <button id="btn_reload_info" onclick="reloadInfo()" data-i18n="sec1.reloadBtn">Reload Info</button>
+    <button id="btn_reload_info" onclick="reloadInfo()" data-i18n="sec1.reloadBtn">Refresh Info</button>
     <button id="btn_reboot_pabl" onclick="rebootToPablFb()" disabled data-i18n="sec1.rebootPablBtn">Reboot to PABL-FB</button>
     <span id="reboot_pabl_hint"></span>
   </div>
 </div>
 
 <div class="box">
-  <h2 data-i18n="sec2.title">2. Check Updates (update.json)</h2>
+  <h2 data-i18n="sec2.title">2. Check Updates</h2>
   <div class="row">
-    <span data-i18n="sec2.manifestUrlLabel">Manifest URL:</span><br>
+    <span data-i18n="sec2.manifestUrlLabel">Update Source URL:</span><br>
     <input id="manifest_url" type="text" style="width:100%;" value="">
   </div>
   <div class="row">
     <button onclick="saveManifestUrl()" data-i18n="sec2.saveUrlBtn">Save URL</button>
-    <button onclick="checkUpdates()" data-i18n="sec2.checkUpdatesBtn">Check Updates &amp; Sync misc+0x2000</button>
+    <button onclick="checkUpdates()" data-i18n="sec2.checkUpdatesBtn">Check Updates</button>
   </div>
   <table id="upd_tbl" style="display:none;">
     <tr><th data-i18n="sec2.matchedDevice">Matched Device</th><td id="r_dev">-</td></tr>
-    <tr><th data-i18n="sec2.remoteModule">Remote Module</th><td id="r_mod">-</td></tr>
-    <tr><th data-i18n="sec2.remotePabl">Remote PABL-FB</th><td id="r_pabl">-</td></tr>
-    <tr><th data-i18n="sec2.pablSha256">PABL-FB SHA-256</th><td id="r_sha">-</td></tr>
-    <tr><th data-i18n="sec2.links">Links</th><td id="r_links">-</td></tr>
+    <tr><th data-i18n="sec2.remoteModule">Latest Module</th><td id="r_mod">-</td></tr>
+    <tr><th data-i18n="sec2.remotePabl">Latest PABL-FB</th><td id="r_pabl">-</td></tr>
+    <tr><th data-i18n="sec2.pablSha256">SHA-256 Checksum</th><td id="r_sha">-</td></tr>
+    <tr><th data-i18n="sec2.links">Downloads</th><td id="r_links">-</td></tr>
   </table>
 </div>
 
 <div class="box">
-  <h2 data-i18n="sec3.title">3. Flash / Update PABL-FB (In-Place Front Slot)</h2>
+  <h2 data-i18n="sec3.title">3. Update PABL-FB</h2>
   <div class="row" id="target_policy_row">
-    Target policy: auto-flashes every slot hosting PABL-FB (<span id="f_targets">-</span>), preserves 0x7FF000 PABT &amp; trailing kernel, and updates <code>pinned/pabl_fb.img</code>.
+    Target slots: <span id="f_targets">-</span>. Updates all slots with PABL-FB while keeping your system kernel and backup intact.
   </div>
   <div class="row sub">
-    <b data-i18n="sec3.onlineTitle">Online (update.json, mandatory SHA-256):</b><br>
-    <button id="btn_flash_online" onclick="flashOnlinePabl()" disabled data-i18n="sec3.flashOnlineBtn">Download, Verify SHA-256 &amp; Flash PABL-FB</button>
+    <b data-i18n="sec3.onlineTitle">Online Update:</b><br>
+    <button id="btn_flash_online" onclick="flashOnlinePabl()" disabled data-i18n="sec3.flashOnlineBtn">Download &amp; Update PABL-FB</button>
     <span id="online_flash_hint" class="warn" data-i18n="sec3.onlineHintNeedCheck">Check updates first</span>
   </div>
   <div class="row sub">
-    <b data-i18n="sec3.localUnifiedTitle">Local Image (Browse device storage for instant flash, or use SAF stream upload; BootImg + BootShim/UEFI magic check):</b>
+    <b data-i18n="sec3.localUnifiedTitle">Local Image:</b>
     <div class="file-picker-row">
       <input id="pabl_local_file" type="file" accept=".img,application/octet-stream" style="display:none;" onchange="onUnifiedFileInputChange('pabl', this)">
-      <button id="btn_browse_pabl" type="button" onclick="openFileBrowser('pabl')" data-i18n="ui.browseDeviceBtn">Browse Device</button>
-      <button id="btn_pick_pabl" type="button" onclick="triggerUnifiedFilePicker('pabl')" data-i18n="ui.safFileBtn">SAF File</button>
+      <button id="btn_browse_pabl" type="button" onclick="openFileBrowser('pabl')" data-i18n="ui.browseDeviceBtn">Browse Storage</button>
+      <button id="btn_pick_pabl" type="button" onclick="triggerUnifiedFilePicker('pabl')" data-i18n="ui.safFileBtn">System Picker</button>
       <input id="pabl_local_path" type="text" placeholder="/sdcard/Download/pabl_fb_v4.img" data-i18n-placeholder="sec3.localPathPlaceholder" oninput="onUnifiedPathInput('pabl', this.value)">
     </div>
     <div id="pabl_file_status" class="file-status"></div>
@@ -145,89 +145,89 @@
 </div>
 
 <div class="box">
-  <h2 data-i18n="sec4.title">4. OTA Strategy &amp; Root / Recovery Options</h2>
+  <h2 data-i18n="sec4.title">4. OTA &amp; Root / Recovery Settings</h2>
   <div class="row">
-    <b data-i18n="sec4.pinTitle">Partition Restore / Pin List (pinned_partitions):</b>
+    <b data-i18n="sec4.pinTitle">Partitions to Keep After OTA:</b>
     <div style="margin-top:4px;">
       <label><input type="checkbox" id="cfg_pin_abl" checked> <code>abl</code> <span id="cfg_preset_abl" class="tagline"></span></label><br>
       <label><input type="checkbox" id="cfg_pin_xbl" checked> <code>xbl</code> <span id="cfg_preset_xbl" class="tagline"></span></label><br>
       <label><input type="checkbox" id="cfg_pin_recovery"> <code>recovery</code> <span id="cfg_preset_recovery" class="tagline"></span></label>
     </div>
     <div style="margin-top:4px;">
-      <span data-i18n="sec4.pinCustomLabel">Additional custom partitions (comma-separated, e.g. vendor_boot,dtbo):</span><br>
+      <span data-i18n="sec4.pinCustomLabel">Custom partitions (comma-separated, e.g. vendor_boot,dtbo):</span><br>
       <input id="cfg_pinned_extra" type="text" style="width:100%;" placeholder="vendor_boot,dtbo">
     </div>
     <div style="margin-top:4px;font-size:11px;color:#555;" data-i18n="sec4.pinHint">
-      Default: abl,xbl. Checked/listed partitions are shadowed with clean stock during incremental OTA and backfilled from pinned/ onto the target slot.
+      Default: abl, xbl. Selected partitions are kept after system updates while clean stock copies are provided during OTA verification.
     </div>
     <table id="cfg_pinned_tbl" style="margin-top:6px;">
       <thead>
         <tr>
           <th data-i18n="sec4.colPart">Partition</th>
-          <th data-i18n="sec4.colPinned">pinned/</th>
-          <th data-i18n="sec4.colStock">stock/</th>
+          <th data-i18n="sec4.colPinned">Keep Backup</th>
+          <th data-i18n="sec4.colStock">Stock Backup</th>
           <th data-i18n="sec4.colDevice">Device</th>
         </tr>
       </thead>
       <tbody id="cfg_pinned_tbody"></tbody>
     </table>
     <div class="row">
-      <button id="btn_capture_pinned" onclick="capturePinnedNow()" data-i18n="sec4.capturePinnedBtn">Capture Pinned from Active Slot</button>
+      <button id="btn_capture_pinned" onclick="capturePinnedNow()" data-i18n="sec4.capturePinnedBtn">Backup Selected Partitions</button>
     </div>
   </div>
 
   <div class="row sub">
-    <b data-i18n="sec4.ibRestoreTitle">ksud Restore init_boot (RO Shadow Baseline):</b>
+    <b data-i18n="sec4.ibRestoreTitle">Auto Backup Stock init_boot (via KernelSU):</b>
     <div style="margin-top:4px;">
       <label>
         <input type="checkbox" id="cfg_ksud_restore_ib" checked>
-        <span data-i18n="sec4.ibRestoreCheck">Auto-export stock init_boot via ksud boot-restore into RO shadow baseline when missing (non-destructive, keeps Root)</span>
+        <span data-i18n="sec4.ibRestoreCheck">Automatically extract a stock init_boot backup via ksud when missing (safe, keeps Root)</span>
       </label>
     </div>
     <div class="row" id="cfg_ib_status" style="font-size:12px;">-</div>
     <div class="row">
-      <button id="btn_restore_ib" onclick="restoreInitBootNow()" data-i18n="sec4.ibRestoreBtn">Export Stock init_boot to Shadow Now</button>
+      <button id="btn_restore_ib" onclick="restoreInitBootNow()" data-i18n="sec4.ibRestoreBtn">Extract Stock init_boot Backup Now</button>
     </div>
   </div>
 
   <div class="row sub">
-    <b data-i18n="sec4.ksudPatchTitle">Auto-Patch Target Slot to Keep Root (ksud_patch_ota):</b>
+    <b data-i18n="sec4.ksudPatchTitle">Keep Root After OTA:</b>
     <div style="margin-top:4px;">
       <label>
         <input type="checkbox" id="cfg_ksud_patch_ota" checked>
-        <span data-i18n="sec4.ksudPatchCheck">Auto-patch target slot via ksud during OTA migration to keep Root</span>
+        <span data-i18n="sec4.ksudPatchCheck">Automatically patch the updated slot via ksud to keep Root</span>
       </label>
     </div>
     <div class="row">
-      <span data-i18n="sec4.ksudKmiLabel">KMI Override (auto or e.g. android15-6.6):</span>
+      <span data-i18n="sec4.ksudKmiLabel">Kernel KMI (default: auto):</span>
       <input id="cfg_ksud_kmi" type="text" style="width:160px;" value="auto">
       <span id="cfg_detected_kmi" style="font-size:12px;color:#555;"></span>
     </div>
   </div>
 
   <div class="row sub">
-    <button id="btn_save_policy" onclick="savePolicyConfig()" data-i18n="sec4.saveApplyBtn">Save &amp; Reload Policy</button>
+    <button id="btn_save_policy" onclick="savePolicyConfig()" data-i18n="sec4.saveApplyBtn">Save Settings</button>
   </div>
 
   <div class="row sub">
-    <b data-i18n="sec4.importTitle">Import Images (Clean Stock / 3rd-Party Recovery):</b>
+    <b data-i18n="sec4.importTitle">Import Backup / Recovery Images:</b>
     <div id="cfg_import_status" style="font-size:12px;margin:4px 0;">-</div>
     <div class="row">
       <label for="imp_target" data-i18n="sec4.importTargetLabel">Import Target:</label>
       <select id="imp_target">
-        <option value="stock_init_boot" data-i18n="sec4.optStockInitBoot">Clean Stock init_boot (RO shadow)</option>
-        <option value="pinned_recovery" data-i18n="sec4.optPinnedRecovery">3rd-Party Recovery (pinned/recovery.img)</option>
-        <option value="stock_recovery" data-i18n="sec4.optStockRecovery">Clean Stock recovery (RO shadow)</option>
-        <option value="stock_abl" data-i18n="sec4.optStockAbl">Clean Stock abl (RO shadow)</option>
-        <option value="stock_xbl" data-i18n="sec4.optStockXbl">Clean Stock xbl (RO shadow)</option>
+        <option value="stock_init_boot" data-i18n="sec4.optStockInitBoot">Stock init_boot</option>
+        <option value="pinned_recovery" data-i18n="sec4.optPinnedRecovery">3rd-Party Recovery</option>
+        <option value="stock_recovery" data-i18n="sec4.optStockRecovery">Stock recovery</option>
+        <option value="stock_abl" data-i18n="sec4.optStockAbl">Stock abl</option>
+        <option value="stock_xbl" data-i18n="sec4.optStockXbl">Stock xbl</option>
       </select>
     </div>
     <div class="row">
-      <span data-i18n="sec4.importUnifiedTitle">Local Image (Browse device storage for instant import, or use SAF stream upload max 128 MiB):</span>
+      <span data-i18n="sec4.importUnifiedTitle">Select Image File (up to 128 MiB):</span>
       <div class="file-picker-row">
         <input id="imp_local_file" type="file" accept=".img,application/octet-stream" style="display:none;" onchange="onUnifiedFileInputChange('imp', this)">
-        <button id="btn_browse_imp" type="button" onclick="openFileBrowser('imp')" data-i18n="ui.browseDeviceBtn">Browse Device</button>
-        <button id="btn_pick_imp" type="button" onclick="triggerUnifiedFilePicker('imp')" data-i18n="ui.safFileBtn">SAF File</button>
+        <button id="btn_browse_imp" type="button" onclick="openFileBrowser('imp')" data-i18n="ui.browseDeviceBtn">Browse Storage</button>
+        <button id="btn_pick_imp" type="button" onclick="triggerUnifiedFilePicker('imp')" data-i18n="ui.safFileBtn">System Picker</button>
         <input id="imp_local_path" type="text" placeholder="/sdcard/Download/twrp_recovery.img" data-i18n-placeholder="sec4.importPathPlaceholder" oninput="onUnifiedPathInput('imp', this.value)">
       </div>
       <div id="imp_file_status" class="file-status"></div>
@@ -240,7 +240,7 @@
 </div>
 
 <div class="box">
-  <h2 data-i18n="sec5.title">5. OTA Bridge Status</h2>
+  <h2 data-i18n="sec5.title">5. Status &amp; Diagnostics</h2>
   <button onclick="refreshStatus()" data-i18n="sec5.refreshStatusBtn">Refresh Status</button>
   <pre id="status_pre">(click Refresh Status)</pre>
 </div>
@@ -248,14 +248,14 @@
 <div id="fb_modal" class="modal-backdrop" onclick="onFileBrowserBackdropClick(event)">
   <div class="modal-box" role="dialog" aria-modal="true">
     <div class="modal-hdr">
-      <b data-i18n="fb.title">Browse Device Storage</b>
+      <b data-i18n="fb.title">Select Image File</b>
       <button type="button" onclick="closeFileBrowser()" data-i18n="fb.closeBtn">Close</button>
     </div>
     <div class="modal-bar">
       <button type="button" onclick="navigateFileBrowser('/storage/emulated/0/Download')" data-i18n="fb.quickDownload">Download</button>
-      <button type="button" onclick="navigateFileBrowser('/storage/emulated/0')" data-i18n="fb.quickSdcard">/sdcard</button>
+      <button type="button" onclick="navigateFileBrowser('/storage/emulated/0')" data-i18n="fb.quickSdcard">Internal Storage</button>
       <button type="button" onclick="navigateFileBrowser('/data/local/tmp')" data-i18n="fb.quickTmp">/data/local/tmp</button>
-      <button id="fb_btn_up" type="button" onclick="navigateFileBrowserUp()" data-i18n="fb.upBtn">Up ..</button>
+      <button id="fb_btn_up" type="button" onclick="navigateFileBrowserUp()" data-i18n="fb.upBtn">Up</button>
       <label style="font-size:12px;margin-left:auto;display:flex;align-items:center;gap:4px;">
         <input id="fb_show_all" type="checkbox" onchange="reloadFileBrowser()">
         <span data-i18n="fb.showAll">Show all files</span>
@@ -332,10 +332,15 @@ function isKsuBannerDismissed() {
   }
 }
 
+function shouldShowKsuBanner() {
+  if (isKsuBannerDismissed()) return false;
+  return !!(gConfig && gConfig.ksud_restore_init_boot);
+}
+
 function renderKsuBanner() {
   var b = document.getElementById("ksu_restore_banner");
   if (!b) return;
-  b.style.display = isKsuBannerDismissed() ? "none" : "flex";
+  b.style.display = shouldShowKsuBanner() ? "flex" : "none";
 }
 
 function dismissKsuBanner() {
@@ -382,7 +387,7 @@ function renderTargetPolicy() {
   var row = document.getElementById("target_policy_row");
   if (!row) return;
   var tpl = t("sec3.targetPolicy");
-  var parts = tpl.split(/(\{targets\}|\{pinned\})/g);
+  var parts = tpl.split(/(\{targets\})/g);
   row.textContent = "";
   for (var i = 0; i < parts.length; i++) {
     var part = parts[i];
@@ -391,10 +396,6 @@ function renderTargetPolicy() {
       span.id = "f_targets";
       span.textContent = gState ? targetSlotDesc(gState) : "-";
       row.appendChild(span);
-    } else if (part === "{pinned}") {
-      var code = document.createElement("code");
-      code.textContent = "pinned/pabl_fb.img";
-      row.appendChild(code);
     } else if (part) {
       row.appendChild(document.createTextNode(part));
     }
@@ -571,7 +572,7 @@ async function runPabld(args) {
 
 function fmtTime(ts) {
   if (!ts) return t("val.never");
-  try { return new Date(ts * 1000).toISOString() + " (" + ts + ")"; } catch (e) { return String(ts); }
+  try { return new Date(ts * 1000).toLocaleString(); } catch (e) { return String(ts); }
 }
 
 function targetSlotDesc(st) {
@@ -590,10 +591,9 @@ function renderState() {
     updateRebootButton();
     return;
   }
-  document.getElementById("v_device").textContent =
-    (st.effective_device || t("val.unknown")) +
-    " (model=" + (st.device_model || t("val.unknown")) +
-    ", gpt_holes=" + (typeof st.gpt_hole_count === "number" ? st.gpt_hole_count : 0) + ")";
+  var devName = st.effective_device || t("val.unknown");
+  var devModel = (st.device_model && st.device_model !== devName) ? (" (" + st.device_model + ")") : "";
+  document.getElementById("v_device").textContent = devName + devModel;
   document.getElementById("v_mod").textContent = st.module_version + " (#" + st.module_version_code + ")";
   document.getElementById("v_pabl").textContent = st.running_pabl_name + " (#" + st.running_pabl_code + ")";
   document.getElementById("v_slot").textContent = st.active_slot || t("val.unknown");
@@ -613,8 +613,7 @@ function renderState() {
 
   var hText = st.valid
     ? t("sec1.hintStateValid", {
-        active: st.update_active ? t("val.yes") : t("val.no"),
-        flags: "0x" + st.flags.toString(16)
+        active: st.update_active ? t("val.yes") : t("val.no")
       })
     : (st.state === 0
         ? t("sec1.hintStateEmpty")
@@ -902,6 +901,7 @@ function populateConfigInputs(cfg) {
 }
 
 function renderConfigStatus() {
+  renderKsuBanner();
   var presets = ["abl", "xbl", "recovery"];
   var avail = (gConfig && gConfig.available_presets) ? gConfig.available_presets : null;
   for (var i = 0; i < presets.length; i++) {
