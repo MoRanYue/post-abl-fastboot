@@ -182,6 +182,7 @@ with tempfile.TemporaryDirectory() as td:
     assert d["ksud_restore_init_boot"] is True, d
     assert d["ksud_patch_ota"] is True, d
     assert d["ksud_kmi"] == "auto", d
+    assert d["manifest_url"] == "https://raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/main/update.json", d
     assert "recovery_exists" in d and "recovery_pinned_present" in d and "recovery_stock_present" in d, d
 
     with open(cfg, "w", encoding="utf-8") as f:
@@ -740,12 +741,13 @@ with tempfile.TemporaryDirectory() as td:
 # Verify module.prop archVer & shell syntax for all module scripts
 mod_prop = open(os.path.join(stage_dir, "module.prop"), encoding="utf-8").read()
 assert re.search(r"^archVer=[1-9][0-9]*$", mod_prop, re.M), f"Missing or invalid archVer in module.prop:\n{mod_prop}"
+assert re.search(r"^updateJson=https://raw\.githubusercontent\.com/WASDDestroy/post-abl-fastboot/main/update\.json$", mod_prop, re.M), f"Unexpected updateJson in module.prop:\n{mod_prop}"
 for sh_name in ("customize.sh", "hotinstall.sh", "post-fs-data.sh", "service.sh", "uninstall.sh"):
     sh_path = os.path.join(stage_dir, sh_name)
     assert os.path.isfile(sh_path), f"Missing module script: {sh_name}"
     subprocess.run(["sh", "-n", sh_path], check=True)
 cust_txt = open(os.path.join(stage_dir, "customize.sh"), encoding="utf-8").read()
-for req_tok in ("ota-check", "MODULE_HOT_INSTALL_REQUEST=true", "MODULE_HOT_RUN_SCRIPT=hotinstall.sh", "KSU_HAS_HOT_INSTALL"):
+for req_tok in ("ota-check", "MODULE_HOT_INSTALL_REQUEST=true", "MODULE_HOT_RUN_SCRIPT=hotinstall.sh", "KSU_HAS_HOT_INSTALL", "update_manifest_url=https://raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/main/update.json"):
     assert req_tok in cust_txt, f"Missing '{req_tok}' in customize.sh"
 
 def load_locale(path):

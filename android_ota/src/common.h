@@ -83,7 +83,7 @@ extern "C" {
 #define PABL_UPD_FLAG_ENABLED       0x0001U
 #define PABL_UPD_FLAG_MODULE_UPD    0x0002U
 #define PABL_DEFAULT_UPDATE_JSON_URL \
-    "https://raw.githubusercontent.com/WASDDestroy/tb522fu-edk2-bootloader/main/update.json"
+    "https://raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/main/update.json"
 
 #define PABL_HINT_STATE_CORRUPT     -1
 #define PABL_HINT_STATE_EMPTY       0

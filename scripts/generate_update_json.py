@@ -106,7 +106,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Generate update.json manifest")
     parser.add_argument("--pabl-img", default="", help="Path to primary/legacy PABL-FB v4 .img")
     parser.add_argument("--out", required=True, help="Output update.json path")
-    parser.add_argument("--repo", default="WASDDestroy/tb522fu-edk2-bootloader", help="GitHub owner/repo")
+    parser.add_argument("--repo", default="WASDDestroy/post-abl-fastboot", help="GitHub owner/repo")
     parser.add_argument("--tag", default="", help="Optional release tag (defaults to latest/download)")
     parser.add_argument("--pabl-img-name", default="", help="Asset filename for --pabl-img")
     parser.add_argument("--device-spec", default="", help="Device profile '<soc>/<device>' for --pabl-img")

@@ -2,22 +2,22 @@
   "schemaVersion": 2,
   "version": "v2.0.0",
   "versionCode": 128,
-  "zipUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/pabl_ota_bridge.zip",
-  "changelog": "https://raw.githubusercontent.com/WASDDestroy/tb522fu-edk2-bootloader/main/README.md",
+  "zipUrl": "https://github.com/WASDDestroy/post-abl-fastboot/releases/latest/download/pabl_ota_bridge.zip",
+  "changelog": "https://raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/main/README.md",
   "pabl_fb": {
     "version": "v2.0.0",
     "versionCode": 128,
-    "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_tb522_nosb_v4.img",
+    "imgUrl": "https://github.com/WASDDestroy/post-abl-fastboot/releases/latest/download/uefi_tb522_nosb_v4.img",
     "sha256": "",
-    "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases"
+    "changelog": "https://github.com/WASDDestroy/post-abl-fastboot/releases"
   },
   "devices": {
     "sm8750/lenovo-tb522": {
       "version": "v2.0.0",
       "versionCode": 128,
-      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_tb522_nosb_v4.img",
+      "imgUrl": "https://github.com/WASDDestroy/post-abl-fastboot/releases/latest/download/uefi_tb522_nosb_v4.img",
       "sha256": "",
-      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
+      "changelog": "https://github.com/WASDDestroy/post-abl-fastboot/releases",
       "aliases": [
         "mojito",
         "TB522FU",
@@ -27,9 +27,9 @@
     "sm8750/xiaomi-haotian": {
       "version": "v2.0.0",
       "versionCode": 128,
-      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_haotian_nosb_v4.img",
+      "imgUrl": "https://github.com/WASDDestroy/post-abl-fastboot/releases/latest/download/uefi_haotian_nosb_v4.img",
       "sha256": "",
-      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
+      "changelog": "https://github.com/WASDDestroy/post-abl-fastboot/releases",
       "aliases": [
         "haotian",
         "24101PNB7C",
@@ -41,9 +41,9 @@
     "sm8750/xiaomi-dada": {
       "version": "v2.0.0",
       "versionCode": 128,
-      "imgUrl": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases/latest/download/uefi_dada_nosb_v4.img",
+      "imgUrl": "https://github.com/WASDDestroy/post-abl-fastboot/releases/latest/download/uefi_dada_nosb_v4.img",
       "sha256": "",
-      "changelog": "https://github.com/WASDDestroy/tb522fu-edk2-bootloader/releases",
+      "changelog": "https://github.com/WASDDestroy/post-abl-fastboot/releases",
       "aliases": [
         "dada",
         "24129PN74C",
