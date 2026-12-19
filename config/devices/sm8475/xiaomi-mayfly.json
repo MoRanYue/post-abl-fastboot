@@ -100,7 +100,7 @@
     "memory_map_checks": [
       {"name": "CDSP Secure Heap", "addr": "0x80C00000", "length": "0x04600000"},
       {"name": "FD Reserved I", "addr": "0xA7000000", "length": "0x00400000"},
-      {"name": "Reserv UEFI Stack", "addr": "0xA760D000", "length": "0x00040000"},
+      {"name": "UEFI Stack", "addr": "0xA760D000", "length": "0x00040000"},
       {"name": "Display Reserved", "addr": "0xB8000000", "length": "0x02B00000"},
       {"name": "Kernel Log", "addr": "0xF3000000", "length": "0x00200000"},
       {"name": "DXE Heap", "addr": "0xF8000000", "length": "0x07C00000"},

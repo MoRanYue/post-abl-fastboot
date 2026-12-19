@@ -360,6 +360,13 @@ def verify_universal_core(
     assert b"Display Reserved" in pei_pe and b"Project Mu on Surface Duo" in pei_pe, (
         f"{img_path.name}: PeiUniCore missing FrameBufferSerialPortLib (USE_SCREEN_FOR_SERIAL_OUTPUT=1)"
     )
+    for req_label in (b"UEFI Stack\x00", b"DXE Heap\x00", b"UEFI FD\x00", b"Display Reserved\x00"):
+        assert req_label in pei_pe, (
+            f"{img_path.name}: PeiUniCore missing mandatory PrePi memory map label {req_label!r}"
+        )
+    assert not has_le_u32(pei_pe, 0xE3414000), (
+        f"{img_path.name}: PeiUniCore still contains upstream colliding FV2 address 0xE3414000"
+    )
     assert b"UEFI RESV" in pei_pe, (
         f"{img_path.name}: PeiUniCore missing UEFI RESV ring-buffer logger"
     )

@@ -159,12 +159,18 @@ python scripts\verify_rebuilt_images.py --device-spec sm8475/xiaomi-mayfly
 上游 `Silicon/QC/Sm8450/QcomPkg/QcomPkg.dsc.inc` 默认将 `PcdPrePiStackBase` 设为 `0x80C00000`，该地址与 `mayfly` Cape SoC 设备树中的 `no-map` 区域 `cdsp_secure_heap_region@80c00000..0x85200000` 直接冲突。`WaipioPkg/Device/xiaomi-mayfly/PcdsFixedAtBuild.dsc.inc` 在引入 `QcomPkg.dsc.inc` 之后将栈覆写回原厂 `uefiplat.cfg` 布局：
 
 - `PcdPrePiStackBase = 0xA760D000`，`PcdPrePiStackSize = 0x00040000`
+- `UEFI Stack`：内存表标签必须严格命名为 `"UEFI Stack"`（`PrePi.c` 在初始化串口与帧缓冲日志前就会断言查找该标签，不可沿用上游 `qcom-mtp8450` 的 `"Reserv UEFI Stack"`）。
 - `CDSP Secure Heap`：`0x80C00000`（`0x04600000`，`MEM_RES` / `Reserv`）
 - `FD Reserved I`：`0xA7000000`（`0x00400000`，`XBLCore.te` 由 `WaipioSecFinder` 解析 `SchedIntf`=`0xA703B920`、`SecDtb`=`0xA703B0C8`）
 - `Display Reserved`：`0xB8000000`（`0x02B00000`）
-- `Kernel Log`：`0xF3000000`（`0x00200000`，`MEM_RES` / `Reserv` / `WRITE_THROUGH_XN`）
+- `Kernel Log`：`0xF3000000`（`0x00200000`，`MEM_RES` / `Reserv` / `WRITE_BACK_XN`）
 - `DXE Heap`：`0xF8000000`（`0x07C00000`）
 - `UEFI FD`：`0xFFC00000`（`0x00400000`）
+
+同时在 `src_overlay/Silicon/QC/Sm8450/` 覆盖了上游两处不兼容 Post-ABL 的早期初始化代码：
+
+- `PlatformPrePiLib`（`PlatformUtils.c` / `PlatformPrePiLib.inf`）：移除 `PlatformInitialize()` 中在 `PrePiMain()` 之前调用的 `MmuDetach()`（上游 `Sm8450` 未配置 `PcdSMMUSIDsToKeep`，会直接触发 APPS SMMU 异常或卸载显示/存储/USB 流），改为与 `Sm8750` 一致的空实现。
+- `PlatformPeiLib.c`：将 `InstallPlatformHob()` 中硬编码的 `Data3 = 0xE3414000`（落入 `mayfly` 的 `no-map` `trust_ui_vm_region@e0b00000..0xe55f3000`）改为 `(UINTN)PcdGet64(PcdFvBaseAddress)`（`0xFFC00000`）。
 
 ### 强制 AVB2 透传模式（`!NO_AVB`）与无签名宽容内核 / DSU 引导
 
