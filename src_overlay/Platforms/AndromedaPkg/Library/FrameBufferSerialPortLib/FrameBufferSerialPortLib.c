@@ -680,35 +680,13 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
   }
 }
 
-STATIC
-VOID
-EarlyVerboseDelayMs(IN UINT32 DelayMs)
-{
-  UINT64 Freq = 0;
-  UINT64 Start = 0;
-  UINT64 Cur = 0;
-  UINT64 Ticks;
-
-  __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(Freq));
-  if (Freq == 0) {
-    Freq = 19200000ULL;
-  }
-  Ticks = (Freq * (UINT64)DelayMs) / 1000ULL;
-  __asm__ __volatile__("mrs %0, cntpct_el0" : "=r"(Start));
-  do {
-    __asm__ __volatile__("mrs %0, cntpct_el0" : "=r"(Cur));
-  } while ((Cur - Start) < Ticks);
-}
-
 UINTN
 EFIAPI
 SerialPortWrite(IN UINT8 *Buffer, IN UINTN NumberOfBytes)
 {
-  UINT8 *CONST OrigBuf        = Buffer;
   UINT8 *CONST Final          = &Buffer[NumberOfBytes];
   UINTN        InterruptState = ArmGetInterruptState();
   unsigned     ScaleFactor    = GetFbScaleFactor();
-  UINT32       VerboseDelayMs = 0U;
 
   if (!m_Initialized) {
     if (RETURN_ERROR(SerialPortInitialize())) {
@@ -725,22 +703,8 @@ SerialPortWrite(IN UINT8 *Buffer, IN UINTN NumberOfBytes)
   MuRingLogWrite(Buffer, NumberOfBytes);
 
   if (!IsScreenLogDisabled()) {
-    if (FixedPcdGetBool(PcdPablEarlyVerboseScreenLog)) {
-      if (NumberOfBytes >= 15 &&
-          OrigBuf[0] == 'L' && OrigBuf[1] == 'o' &&
-          OrigBuf[8] == 'd' && OrigBuf[14] == ' ') {
-        VerboseDelayMs = 250U;
-      } else if (NumberOfBytes >= 22 &&
-                 OrigBuf[0] == 'P' && OrigBuf[5] == ':' &&
-                 OrigBuf[7] == 'P' && OrigBuf[20] == 'O' && OrigBuf[21] == 'K') {
-        VerboseDelayMs = 1100U;
-      }
-    }
     while (Buffer < Final) {
       FbConPutCharWithFactor(*Buffer++, FBCON_COMMON_MSG, ScaleFactor);
-    }
-    if (VerboseDelayMs > 0U) {
-      FbConFlushLine(p_Position->y, ScaleFactor);
     }
   } else {
     while (Buffer < Final) {
@@ -764,9 +728,6 @@ SerialPortWrite(IN UINT8 *Buffer, IN UINTN NumberOfBytes)
   if (InterruptState)
     ArmEnableInterrupts();
 
-  if (VerboseDelayMs > 0U) {
-    EarlyVerboseDelayMs(VerboseDelayMs);
-  }
   return NumberOfBytes;
 }
 

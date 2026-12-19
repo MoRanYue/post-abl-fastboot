@@ -27,4 +27,3 @@
   gAndromedaPkgTokenSpaceGuid.PcdMipiFrameBufferWidth
   gAndromedaPkgTokenSpaceGuid.PcdMipiFrameBufferHeight
   gAndromedaPkgTokenSpaceGuid.PcdMipiFrameBufferPixelBpp
-  gAndromedaPkgTokenSpaceGuid.PcdPablEarlyVerboseScreenLog
