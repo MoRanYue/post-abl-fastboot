@@ -50,7 +50,8 @@
     "local_extracted_dir": null,
     "omitted_dxe_guids": [
       "7942a7eb-b7d5-4e2e-b908-831e4de55b58",
-      "4138022f-06c7-4f79-9c94-7e33b511a4e7"
+      "4138022f-06c7-4f79-9c94-7e33b511a4e7",
+      "1c04f529-0612-4319-9315-b2e75c16810a"
     ],
     "required_dxe_guids": {
       "FontDxe": "ed15ffd5-bc96-4107-9118-95366600188e",
@@ -87,6 +88,9 @@
         ["0x0F8FC", "e00313aa01008052dbfcff9703000014"],
         ["0x0F914", "e00313aad6f9ff97"],
         ["0x168EC", "00008052c0035fd6"]
+      ],
+      "TzDxeLA": [
+        ["0x03004", "11000014"]
       ],
       "UsbConfigDxe": [
         ["0x03FDC", "96000014"],
