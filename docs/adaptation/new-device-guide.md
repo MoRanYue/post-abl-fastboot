@@ -55,17 +55,26 @@
 
 同平台不同系统版本（例如 Xiaomi 15 Pro 的 `OS3.0.3.0.WOBCNXM` 与 Xiaomi 15 的 `OS4.0.5.0.XOCCNXM`）即便 PE 文件总大小相同，内部函数偏移也可能整体漂移。适配新机型或新固件时，必须对提取出的 `.efi` 使用 `llvm-objdump` / IDA / Ghidra 逐一定位补丁点：
 
-1. `ClockDxe.efi`：在 `Clock_DriverInit` 末尾定位 SM8750 CESTA（`disp_cesta`）重初始化循环，跳过该循环以保留原厂 ABL 的显示时钟与面板自动刷新状态。
+1. `ClockDxe.efi`（新增硅片重点避坑点）：
+   - 不同高通硅片代际在 `ClockDxe` 中破坏原厂 ABL 显示时钟与 DSI Auto-Refresh 的路径并不相同，新增硅片时切忌机械套用旧平台的补丁特征，必须结合目标 `ClockDxe.efi` 完整检查初始化路径中所有涉及 `disp_cc_*`、`disp_cesta`、`mdss_rscc` 或 DCD 开关的时钟操作：
+   - SM8750（`Pakala`）路径：在 `Clock_DriverInit` 末尾执行 SM8750 CESTA（`disp_cesta` `/soc/cesta@af27000`）重初始化循环，清除 ABL 留下的显示投票导致灰屏/卡死；需跳过该 CESTA 循环。
+   - SM8475（`Cape` / `Waipio`）踩坑案例：SM8475 并不存在 `disp_cesta` 循环，而是在 `Clock_InitTarget` 中执行了一段 DCD（Dynamic Clock Division）依赖开关序列（`ClockDCDEnableDependencies` -> DCD 初始化 -> `ClockDCDDisableDependencies`），其中先拉起再关闭了 `disp_cc_mdss_rscc_ahb_clk`（寄存器 `0x0AF0C00C`）。一旦该时钟被关断，原厂 ABL 维持的 MDSS RSCC / DSI Command-Mode Auto-Refresh 会立刻停止刷新，表现为 `ClockDxe` 加载瞬间屏幕画面静默冻结（此时帧缓冲内存仍可被写入、后端 UEFI 可能仍在继续运行甚至进入 Fastboot，但屏幕完全不再更新，极易被误判为早期卡死或显示内存配置错误）。补丁需直接跳过该 DCD 开关序列（如 `mayfly` `@0x0BF08 -> b 0xc034`），避免二次触碰显示时钟域。
+   - 排查建议：新增硅片首次点亮若出现画面卡在早期日志或某驱动加载处冻结，除检查 `PlatformMemoryMapLib` 保留区外，应优先通过 `logfs` 确认是否已跨过 `ClockDxe`，并用 `llvm-objdump` 检索 `ClockDxe.efi` 内全部 `disp_cc` / `rscc` / `cesta` / `DCD` 寄存器与表项，确认没有在初始化阶段对显示时钟执行 disable/reset。
 2. `SPMIDxe.efi`：定位 `ExitBootServices` 回调与 SPMI 写保护/二次初始化入口，替换为 `mov w0, #0; ret`（`00008052c0035fd6`）。
 3. `QcomWDogDxe.efi`：定位 Post-ABL 二次看门狗初始化入口，替换为 `mov w0, #0; ret`（`00008052c0035fd6`）。
-4. `UFSDxe.efi`：定位 3 处关键点——保留 ABL 已初始化 UFS 控制器状态（`mov x1, #1; bl <init_helper>`）、跳过二次 IOMMU/复位分支（直接调用只读查询函数并跳过错误分支）、以及跳过 `ExitBootServices` 时的 UFS 关闭/去初始化回调（`mov w0, #0; ret`）。可通过匹配邻近常量特征指令（如 `cmp w20, #208`、`mov w23, #31073` 等）交叉定位真实偏移并重新计算 `bl` 相对跳转编码。
+4. `UFSDxe.efi`：定位关键点——保留 ABL 已初始化 UFS 控制器状态（`mov x1, #1; bl <init_helper>`）、跳过二次 IOMMU/复位分支（直接调用只读查询函数并跳过错误分支）、以及跳过 `ExitBootServices` 时的 UFS 关闭/去初始化回调（`mov w0, #0; ret`）。在部分平台（如 SM8475 `Waipio`）上，原厂 ABL 移交时 UFS 链路已处于唤醒态（非 Hibern8），驱动试探发送 `DME_HIBERNATE_EXIT` 会留下未清除的 `IS.UE` / `UECDME` 错误位，导致紧随其后的 `DME_PEER_GET` 触发 `ASSERT UFS.c +1724`（`ufs_error_log: 11 / 96 / 97`）；需在退出 Hibern8 试探后补调驱动内置的 `ufs_utp_clear_uic_err` 清除残留错误位。可通过匹配邻近常量特征指令（如 `cmp w20, #208`、`mov w23, #31073` 等）交叉定位真实偏移并重新计算 `bl` 相对跳转编码。
 5. `UsbConfigDxe.efi`：定位二次 USB IOMMU 绑定分支与 `ExitBootServices` 中关闭 USB0 控制器的分支，改为无条件跳转跳过。
 6. `EXFG.efi`（小米外置电量计机型）：在 `ExFg_Init` 中定位 `cp_i2c_init` 电荷泵 I2C 写初始化调用分支，改写为无条件跳过分支，使驱动仅以只读方式读取 I2C 遥测。
 7. `PmicDxe.efi`：
    - 拦截 `pm_post_pmic_initialization`（特征：`mov w1, #2161; mov w2, #9` 所在函数入口）及 SPMI 长写包装函数（特征：`ldr x7, [x8, #16]` 后依次转发参数并 `br x7`），均替换为 `mov w0, #0; ret`。
    - 重写 `pm_chg_get_vbatt` 为只读 `EXFG` `EFI_GetOneVbat` 跳板（或对应机型的只读电量计接口）：通过 `llvm-objdump` 扫描 `.text` 对 `gBS` 的 `LocateProtocol`（`[reg, #320]`）引用确认当前版本的 `gBS` 指针地址、确认 `.data` 中 `EXFG` Protocol GUID（`0a6063f5-8fea-4c48-9143-911c2a8e7eb6`）地址，在 `.data` 末尾未引用零填充区分配 8 字节缓存指针槽位，重新编码 `adr`/`adrp`/`ldr` 指令生成跳板机器码。
    - 检查目标 `.efi` 的 `.reloc` 重定位表，确认所有被覆写或被跳板占用的 RVA 区间内没有任何重定位项，否则 UEFI 加载器在重定位后会破坏补丁指令。
-8. `QcomChargerDxeLA.efi`：通过 `"BATT_THERM"` 字符串引用与紧随其后的转换计算定位电池温度 ADC 查询调用点，将调用指令替换为 `mov x0, xzr`（`e0031faa`），并将结果读取指令替换为常量 `25` °C（`mov w2, #25`，`22038052`）。
+8. `QcomChargerDxeLA.efi`：通过 `"BATT_THERM"` 字符串引用与紧随其后的转换计算定位电池温度 ADC 查询调用点，将调用指令替换为 `mov x0, xzr`（`e0031faa`），并将结果读取指令替换为常量 `25` °C（`mov w2, #25`，`22038052`）。若机型使用高通原生 QBG/PMIC 电量计而非外置 I2C `EXFG`（如 `sm8475/xiaomi-mayfly`），还需检查两处额外路径：其一是 `ChargerLibTarget_GetBatteryID` 会调用依赖 SPMI 写的 `BATT_ID_OHMS` VADC 转换（失败后会丢弃已读出的真实 `VBatt`，需打补丁返回位于 `RegularBatteryIdMin..RegularBatteryIdMax` 内的默认阻值，如 `50000` Ω）；其二是厂商私有初始化依赖（例如小米 `QcomChargerDxeLA` 在入口依赖 `ProjectInfoDxe` 返回项目代号以读取 `QcomChargerCfg.cfg` 对应段，若未加载 `ProjectInfoDxe`，需对查询桩函数打补丁直接返回当前机型编号）。
+9. 非 NO_AVB 机型专项适配（参考实现：`sm8475/xiaomi-mayfly`，详见 [小米设备适配速查](xiaomi.md)）：
+   - 当目标机型不支持移除 `vbmeta_a`（原厂 ABL 移交前已封锁 TZ）时，在设备档案设置 `oem_profile.supports_no_avb: false`，并在 `PcdsFixedAtBuild.dsc.inc` 设置 `PcdPablNoAvbSupported|FALSE`。
+   - 补丁或省略 Post-ABL 下尝试加载 TA 的驱动：省略 `FeatureEnablerDxe`（加载 `featenabler` TA），并对 `TzDxeLA.efi` 打补丁跳过 `cmnlib` / `uefisecapp` / `Keymaster` TA 自动加载循环（避免 `QseeAppStartSyscall Failed 1` 触发 `ASSERT QseeComDxe.c +212`），同时保留 `gQcomQseecomProtocolGuid` 注册与已初始化标志。
+   - 关闭全部 RPMB 读写操作与信息展示：配置 `PcdPablNoAvbSupported = FALSE` 后，Fastboot UI 自动隐藏 `RPMB Operations >` 菜单与 `Secure Boot` / `Device State` 信息行，并禁用全部 RPMB / 解回锁命令及 `rollback-index:*` 变量，同时强制锁定开启 AVB2 透传以引导无签名内核与 DSU。
+   - 若目标机型的 `super` 动态分区组成与默认清单不同（如无 `system_dlkm`），在设备 `PcdsFixedAtBuild.dsc.inc` 中通过 `gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions` 覆写必检逻辑分区列表。
 
 > [!CAUTION]
 > **采用恒定温度替换补丁后，UEFI / Fastboot 运行期间软件层无法感知真实电池温度；严禁在高温、低温、散热不良或无人值守状态下长时间停留在 Post-ABL UEFI / Fastboot 界面连接电源充电，以免引发电池异常发热或热失控损坏设备及造成人身伤害。**

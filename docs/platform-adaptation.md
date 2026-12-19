@@ -62,3 +62,6 @@
   - `PcdOemLenovoHasBoardIdDxe`：控制是否调用原厂 `BoardIdDxe` 协议发布 `hwboardid`。
   - `PcdOemLenovoHasBlUnlockSn`：控制基于 `ChipInfo` 与存储卡序列号派生发布 `BL_UNLOCK_SN1/2`。
   - `PcdOemReportWifiOnlyNoImei`：控制是否发布无基带平板的 `imei1`/`imei2`/`meid = "NotSupport!"` 占位变量。
+- 通用平台行为 FixedPCD 开关：
+  - `PcdPablNoAvbSupported`（默认 `TRUE`）：对无法移除 `vbmeta_a` 且原厂 ABL 已封锁 TZ 的非 NO_AVB 机型设为 `FALSE`（参考实现为 `sm8475/xiaomi-mayfly`），编译期锁定开启 AVB2 透传并隐藏/禁用全部 RPMB 读写操作、菜单与变量（配套需在 DXE 侧补丁跳过 TA 自动加载调用）。
+  - `PcdPablSuperRequiredPartitions`（默认 `"odm,product,system,system_ext,system_dlkm,vendor,vendor_dlkm"`）：按机型声明 `super` 健康检查的必检逻辑分区逗号分隔清单（如无 `system_dlkm` 的机型可按需覆写）。

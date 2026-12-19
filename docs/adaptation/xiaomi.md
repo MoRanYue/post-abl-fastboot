@@ -8,7 +8,7 @@
 
 - `sm8750/xiaomi-haotian`（Xiaomi 15 Pro / `haotian` / 内部代号 `O2`，SM8750 / `PakalaPkg`）：基于 HyperOS `OS3.0.3.0.WOBCNXM`（Android 16）提取固件构建并在 HyperOS 4（`OS4.0.5.0.XOBCN`）真机上完成实测验证。已通过 PABL-FB 启动、NO_AVB 内核引导（集成 `OemPlatformLibXiaomi` 厂商扩展）、FBE 用户数据解密，以及在保留用户数据的前提下自由切换有 PABL 与无 PABL 状态。具备 `1440x3200` LTPO CMD 模式屏幕适配、`HWFence Shmem` 内存隔离、8 个 Post-ABL DXE 二进制补丁（含 `EXFG` 只读 I2C 外置电量计支持）与 BootImg v4 输出。
 - `sm8750/xiaomi-dada`（Xiaomi 15 / `dada` / 内部代号 `O3`，SM8750 / `PakalaPkg`）：基于 HyperOS 4 `OS4.0.5.0.XOCCNXM`（Android 17）提取固件构建并通过编译与静态校验（待实机验证）。具备 `1200x2670` LTPO CMD 模式屏幕适配（`Panel_O3_*` 与 `sprconfig_o3_*`）、`HWFence Shmem` 内存隔离、针对 `OS4.0.5.0.XOCCNXM` 驱动重新定位的 8 个 Post-ABL DXE 补丁、`OemPlatformLibXiaomi`、`android_ota` `dada` 三洞预设与 BootImg v4 输出。
-- `sm8475/xiaomi-mayfly`（Xiaomi 12S / `mayfly` / 内部代号 `L3S`，SM8475 / Cape / `WaipioPkg`）：基于 `FACTORY-MAYFLY-22.06.22_12.0` 工厂固件提取构建并在 HyperOS `OS3.0.3.0.VLTCNXM` 真机上完成 PABL-FB 启动与尾随引导 Android 实测验证。这是项目首台不支持 NO_AVB（`PcdPablNoAvbSupported = FALSE`）且无 `DATAEXT`、`init_boot`、`pvmfw`、`system_dlkm` 分区的机型，强制锁定开启 AVB2 透传模式并隐藏/禁用了全部 RPMB 相关信息与操作，用于引导无 AVB 签名的宽容内核及 DSU 测试。具备 `1080x2400` AMOLED CMD 模式屏幕适配、原生 `FontDxe`、可配置 `PcdPablSuperRequiredPartitions` 健康检查、无 `EXFG` 原生只读 SPMI QBG 电量采样、8 个 Post-ABL DXE 二进制补丁与 BootImg v4 输出。
+- `sm8475/xiaomi-mayfly`（Xiaomi 12S / `mayfly` / 内部代号 `L3S`，SM8475 / Cape / `WaipioPkg`）：基于 `FACTORY-MAYFLY-22.06.22_12.0` 工厂固件提取构建并在 HyperOS `OS3.0.3.0.VLTCNXM` 真机上完成全功能实测验证（PABL-FB 菜单引导、Super 健康检查、PM8350B QBG 实时电池电压显示、非 NO_AVB RPMB 隐藏与拦截、以及 AVB2 透传尾随引导进入 Android 均已确认正常工作）。本机是项目首台非 NO_AVB 机型的参考实现（`PcdPablNoAvbSupported = FALSE`，通过补丁跳过 Post-ABL 下的 TZ/TA 加载并彻底关掉 RPMB 读写与信息展示），且无 `DATAEXT`、`init_boot`、`pvmfw`、`system_dlkm` 分区，用于引导无 AVB 签名的宽容内核及 DSU 测试。具备 `1080x2400` AMOLED CMD 模式屏幕适配、原生 `FontDxe`、可配置 `PcdPablSuperRequiredPartitions` 健康检查、无 `EXFG` / 免 `ProjectInfoDxe` 的原生只读 SPMI QBG 电量采样、8 个 Post-ABL DXE 二进制补丁与 BootImg v4 输出。
 
 ## 硬件与固件基线对比
 
@@ -173,15 +173,21 @@ python scripts\verify_rebuilt_images.py --device-spec sm8475/xiaomi-mayfly
 - `PlatformPrePiLib`（`PlatformUtils.c` / `PlatformPrePiLib.inf`）：移除 `PlatformInitialize()` 中在 `PrePiMain()` 之前调用的 `MmuDetach()`（上游 `Sm8450` 未配置 `PcdSMMUSIDsToKeep`，会直接触发 APPS SMMU 异常或卸载显示/存储/USB 流），改为与 `Sm8750` 一致的空实现。
 - `PlatformPeiLib.c`：将 `InstallPlatformHob()` 中硬编码的 `Data3 = 0xE3414000`（落入 `mayfly` 的 `no-map` `trust_ui_vm_region@e0b00000..0xe55f3000`）改为 `(UINTN)PcdGet64(PcdFvBaseAddress)`（`0xFFC00000`）。
 
-### 强制 AVB2 透传模式（`!NO_AVB`）与无签名宽容内核 / DSU 引导
+### 非 NO_AVB 机型参考实现（TA 加载补丁、关闭 RPMB 读写与强制 AVB2 透传）
 
-`mayfly` 不支持移除 `vbmeta_a`，且测试场景为引导无 AVB 签名的宽容内核与 DSU，因此启用了 `PcdPablNoAvbSupported = FALSE`（`oem_profile.supports_no_avb: false`）：
+`sm8475/xiaomi-mayfly` 是本仓库首个不支持 NO_AVB（无法移除 `vbmeta_a`、原厂 ABL 移交前已完成 TZ 封锁）机型的标准参考实现，目标场景为在已解锁或宽容内核环境下通过 AVB2 透传引导无 AVB 签名内核与 DSU。后续移植同类非 NO_AVB 设备可直接对照以下三部分配置：
 
-- AVB2 透传默认且强制锁定开启，主菜单隐藏切换项与 RPMB 子菜单，Device Info 面板隐藏 `Secure Boot` 与 `Device State` 行，`fastboot oem avb2-passthrough 0` 会被拒绝。
-- 全部 RPMB 相关操作与查询命令（`oem allow-rpmb-operations`、`oem clearindex`、`oem rpmb-info`、`flashing unlock/lock/unlock_critical/lock_critical/get_unlock_ability`、`getvar rollback-index:*` 及 `getvar allow-rpmb-operations`）均在 `!PcdPablNoAvbSupported` 时被拒绝或隐藏。
-- `NO_AVB` 路径被硬阻断（`LoadImageAndAuth()` 返回 `EFI_SECURITY_VIOLATION`），`fastboot oem noavb-orange 1` 会被拒绝，`ShouldStripFirstStageAvb()` 恒为 `FALSE`。
-- `LoadImageAvb2Passthrough()` 通过 `LoadImageNoAuth()` 加载尾随或 `fastboot boot` 传入的无签名 `boot.img`、`vendor_boot` 与 `dtbo`，跳过 KeyMint/SPU/FRS/Milestone 二次注入，并原样合并透传原厂 ABL 的 FDT、cmdline 与 bootconfig，保留 `boot.img` cmdline 中的宽容参数以兼容 DSU 测试。
-- `fastboot getvar noavb-supported` 返回 `no`。
+1. 补丁或省略 Post-ABL 下受 TZ 封锁限制的 TA 加载调用：
+   - 原厂 ABL 在非 NO_AVB 流程下进入内核前已经向 TZ 发送 milestone 锁定安全世界，Post-ABL 阶段再通过 `QseeCom` 加载 TA 会直接返回失败（`QseeAppStartSyscall Failed 1` / `Status = 0x1`）并触发 `ASSERT QseeComDxe.c +212`。
+   - `mayfly` 移除了仅服务 `DisplayDxe` Demura 且会尝试加载 `featenabler` TA 的 `FeatureEnablerDxe`（GUID `1c04f529-0612-4319-9315-b2e75c16810a`），并对 `TzDxeLA.efi`（`@0x03004 -> 11000014`）打补丁跳过 `cmnlib` / `uefisecapp` / `Keymaster` TA 自动加载分支，同时保留 `gQcomQseecomProtocolGuid` 注册与 `gQseeComInitialized = 1` 以便其他驱动正常初始化。
+2. 彻底关闭全部 RPMB 相关读写操作与界面信息展示：
+   - 在设备档案中设置 `oem_profile.supports_no_avb: false`，并在 `PcdsFixedAtBuild.dsc.inc` 设置 `PcdPablNoAvbSupported|FALSE`。
+   - Fastboot UI 与按键层（`FastbootMenu.c`、`MenuKeysDetection.c`）：隐藏主菜单中的 `RPMB Operations >` 入口、隐藏 Device Info 面板中的 `Secure Boot` 与 `Device State` 行，并屏蔽全部 RPMB 子菜单与按键操作分支。
+   - Fastboot 命令与变量层（`FastbootCmds.c`）：不发布 `rollback-index:*` 与 `allow-rpmb-operations` 变量，在 `oem devinfo` 中省略解锁状态与 RPMB 允许状态行，并对 `oem allow-rpmb-operations`、`oem clearindex`、`oem rpmb-info`、`oem unlock-go` 及 `flashing unlock/lock/unlock_critical/lock_critical/get_unlock_ability` 统一返回不支持错误（在编译期死代码消除 RPMB 读写与回滚清零路径）。
+3. 强制锁定 AVB2 透传并按机型裁剪 `super` 健康检查：
+   - AVB2 透传默认且强制锁定开启，`fastboot oem avb2-passthrough 0`、`fastboot oem noavb-orange 1` 会被拒绝；`LoadImageAndAuth()` 返回 `EFI_SECURITY_VIOLATION`，`ShouldStripFirstStageAvb()` 恒为 `FALSE`，`fastboot getvar noavb-supported` 返回 `no`。
+   - `LoadImageAvb2Passthrough()` 通过 `LoadImageNoAuth()` 加载尾随或 `fastboot boot` 传入的无签名 `boot.img`、`vendor_boot` 与 `dtbo`，跳过 KeyMint/SPU/FRS/Milestone 二次注入，并原样合并透传原厂 ABL 的 FDT、cmdline 与 bootconfig，保留 `boot.img` cmdline 中的宽容参数以兼容 DSU 测试。
+   - 针对本机 `super` 动态分区中不含 `system_dlkm` 的情况，通过 `gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions|"odm,product,system,system_ext,vendor,vendor_dlkm"` 按机型声明必检分区清单。
 
 ### Xiaomi 12S（`mayfly` / `FACTORY-MAYFLY-22.06.22_12.0`）DXE 补丁偏移（共 8 个驱动）
 
@@ -209,12 +215,10 @@ bash scripts/build.sh --device sm8475/xiaomi-mayfly --clean
 fastboot boot output/target/product/sm8475/xiaomi-mayfly/nosb_debug/images/uefi_mayfly_nosb_v4.img
 ```
 
-已实机验证：
+已实机验证（HyperOS `OS3.0.3.0.VLTCNXM`，全部核心功能确认工作正常）：
 
-- 真机 `fastboot boot` 内存引导进入 PABL-FB 菜单并成功尾随引导进入 Android。
-
-待进一步复测：
-
-- `PcdPablSuperRequiredPartitions`（无 `system_dlkm`）下 Super 健康检查结果、非 NO_AVB 模式下的 RPMB 菜单/信息隐藏效果。
-- `QcomChargerDxeLA` `BATT_ID_OHMS` 补丁后的 PM8350B QBG 实时电池电压显示精度。
-- `ButtonsDxe`（`Vol Up + Vol Down`）按键响应、`UFS` / `USB` 热插拔稳定性及 `PM_PON_SOFT_SPARE(0x7148)` 定向重启标志兼容性。
+- 真机 `fastboot boot` 引导进入 PABL-FB 菜单，已关闭冗余调试日志，画面显示与按键交互正常。
+- `PcdPablSuperRequiredPartitions`（无 `system_dlkm`）下 `super` 健康检查与 `fastboot oem super-partition-state` 正常通过。
+- 非 NO_AVB 模式下 `RPMB Operations >`、`Secure Boot`、`Device State` 已隐藏，全部 RPMB 读写与查询命令已禁用。
+- 经 `QcomChargerDxeLA` `@0x0803C` / `@0x0D148` / `@0x0D5B8` 补丁后，PM8350B QBG 实时电池电压显示与 `fastboot getvar battery-voltage` 正常工作。
+- USB Fastboot 通信、`logfs` 日志留存与 AVB2 透传尾随引导进入 Android 均确认正常工作。
