@@ -23,6 +23,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
@@ -100,6 +101,8 @@ SYNC_KEYS_BOOL = (
 SYNC_KEYS_INT = (
     "width",
     "height",
+    "export_width",
+    "export_height",
     "primary_boot_target",
     "ui_language",
     "update_ver_code",
@@ -312,6 +315,8 @@ def default_config(presets: Dict[str, Dict[str, Any]], device_spec: Optional[str
         "boot_splash_source": "auto",
         "boot_splash_imagefv": "",
         "boot_splash_asset": "main_logo1.bmp",
+        "export_width": 0,
+        "export_height": 0,
     }
     return cfg
 
@@ -395,6 +400,7 @@ class SimulatorSession:
         self.config_path = config_path
         self.auto_save = auto_save
         self.runtime: Dict[str, Any] = {}
+        self.fb_image: Optional[Image.Image] = None
         self.png_bytes: bytes = b""
         self.boot_splash_info: Dict[str, Any] = {"loaded": False, "status": "init", "message": ""}
         self._splash_img_cache: Optional[Tuple[Tuple[Any, ...], Optional[Image.Image], Dict[str, Any]]] = None
@@ -471,6 +477,7 @@ class SimulatorSession:
         if len(raw) != expected:
             raise RuntimeError(f"Framebuffer size mismatch: got {len(raw)}, expected {expected}")
         img = Image.frombytes("RGB", (w, h), raw, "raw", "BGRX")
+        self.fb_image = img
         buf = io.BytesIO()
         img.save(buf, format="PNG", compress_level=1)
         self.png_bytes = buf.getvalue()
@@ -811,9 +818,31 @@ class SimulatorSession:
             self._send_cmd_locked(f"LOG {clean}")
             return self._snapshot_locked()
 
-    def get_png(self) -> bytes:
+    def get_png(self, export_w: int = 0, export_h: int = 0) -> bytes:
         with self.lock:
-            return self.png_bytes
+            if (export_w <= 0 and export_h <= 0) or self.fb_image is None:
+                return self.png_bytes
+            nw, nh = self.fb_image.size
+            if export_w > 0 and export_h > 0:
+                tw = max(1, min(4096, int(export_w)))
+                th = max(1, min(4096, int(export_h)))
+            elif export_w > 0:
+                tw = max(1, min(4096, int(export_w)))
+                th = max(1, int(round(nh * (tw / nw))))
+            else:
+                th = max(1, min(4096, int(export_h)))
+                tw = max(1, int(round(nw * (th / nh))))
+            if (tw, th) == (nw, nh):
+                return self.png_bytes
+            resampler = (
+                Image.Resampling.LANCZOS
+                if (tw < nw or th < nh)
+                else Image.Resampling.NEAREST
+            )
+            resized = self.fb_image.resize((tw, th), resampler)
+            buf = io.BytesIO()
+            resized.save(buf, format="PNG", compress_level=6)
+            return buf.getvalue()
 
 
 def make_handler(session: SimulatorSession):
@@ -850,7 +879,15 @@ def make_handler(session: SimulatorSession):
             elif path == "/api/state":
                 self._send_json(HTTPStatus.OK, session.get_snapshot())
             elif path == "/api/frame.png":
-                png = session.get_png()
+                qs = parse_qs(urlparse(self.path).query)
+                def _parse_dim(key: str) -> int:
+                    raw_val = (qs.get(key) or ["0"])[0]
+                    try:
+                        val = int(raw_val)
+                    except ValueError:
+                        return 0
+                    return val if val > 0 else 0
+                png = session.get_png(_parse_dim("w"), _parse_dim("h"))
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "image/png")
                 self.send_header("Cache-Control", "no-store")
@@ -917,6 +954,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--headless", action="store_true", help="Run headless render and exit")
     parser.add_argument("--width", type=int, default=0, help="Override width")
     parser.add_argument("--height", type=int, default=0, help="Override height")
+    parser.add_argument("--export-width", type=int, default=None, help="Export PNG width (0=native)")
+    parser.add_argument("--export-height", type=int, default=None, help="Export PNG height (0=native)")
     parser.add_argument("--set", action="append", default=[], help="Override config key=value")
     parser.add_argument("--keys", default="", help="Comma-separated key sequence (UP,DOWN,ENTER,RESET)")
     parser.add_argument("--log", default="", help="Inject a log line into the bottom 1/3 console")
@@ -955,6 +994,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         patch["width"] = args.width
     if args.height > 0:
         patch["height"] = args.height
+    if args.export_width is not None:
+        patch["export_width"] = max(0, args.export_width)
+    if args.export_height is not None:
+        patch["export_height"] = max(0, args.export_height)
     for expr in args.set:
         k, v = parse_set_override(expr)
         patch[k] = v
@@ -972,8 +1015,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.headless:
             snap = session.get_snapshot()
             if args.dump_png:
+                ew = int(snap["config"].get("export_width", 0))
+                eh = int(snap["config"].get("export_height", 0))
                 args.dump_png.parent.mkdir(parents=True, exist_ok=True)
-                args.dump_png.write_bytes(session.get_png())
+                args.dump_png.write_bytes(session.get_png(ew, eh))
             print(json.dumps(snap, ensure_ascii=False, indent=2))
             return 0
 

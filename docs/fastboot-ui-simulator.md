@@ -38,6 +38,8 @@ python tools/fastboot_ui_sim/sim_server.py
 - `--imagefv <path>`：手动指定 `imagefv*.img` 或 BMP/PNG 开机画面源文件
 - `--config <path>`：指定本地配置 JSON 路径（交互模式默认自动读写 `tools/fastboot_ui_sim/sim_config.local.json`）
 - `--no-config`：禁用本地配置的读取与自动保存
+- `--width <px>` / `--height <px>`：覆盖模拟面板分辨率（影响 `DrawUI.c` 字体缩放与行列网格）
+- `--export-width <px>` / `--export-height <px>`：覆盖导出 PNG 尺寸（`0` 表示保持面板原尺寸；仅指定一边时按原比例计算，缩小使用 `LANCZOS` 重采样，适合在原生分辨率渲染后导出紧凑文档配图）
 - `--port 8765`：指定 HTTP 端口
 - `--no-browser`：启动服务但不自动打开浏览器
 - `--build-only`：仅编译原生 C 工作进程并退出
@@ -71,7 +73,7 @@ python tools/fastboot_ui_sim/imagefv_extract.py TB522_Readback_+2/GeekFlashTool_
 
 右侧配置面板支持实时调整：
 
-- 设备预设与分辨率：一键加载 `config/devices/sm8750/*.json` 中的分辨率与厂商能力开关，或手动输入任意宽×高（320..4096）并支持横竖屏对调
+- 设备预设、面板分辨率与导出尺寸：一键加载 `config/devices/sm8750/*.json` 中的分辨率与厂商能力开关，或手动输入面板宽×高（320..4096）并支持横竖屏对调。由于固件 `DrawUI.c` 最小字模为 1x（8×19 px），直接将面板设为 `720×480` 等低分辨率会导致行数不足（仅 25 行）且无法留出底部 1/3 日志区；界面会在面板行数 `< 30` 时显示提示并提供一键恢复设备原分辨率渲染、仅将导出 PNG 缩放为目标尺寸（如 `720×480`）的按钮，也可通过导出宽高输入框或快捷按钮（`原尺寸`、`720×480`、`960×640`、`50%`、`25%`）自由指定导出尺寸
 - 厂商 OEM 能力开关：`oem_library`（`lenovo` / `xiaomi` / `null`）、`has_oemowninfo`、`has_rpmb_region`、`has_boardid_dxe`、`has_bl_unlock_sn` 等；切换至联想配置时会自动增加 `Build Display ID`、`PSerialno`、`RPMB/oemowninfo Region` 行并在 `RPMB Operations >` 子菜单中生成区域切换项
 - 自定义演示串号与版本：可自由填写脱敏演示用的 `Banner Model`、`Product Name`、`Serialno / GSN`、`PSerialno`、`Build Display ID` 及模拟 OTA 更新提示
 - 设备状态与日志窗：支持切换 `Secure Boot`、`Device Unlocked`、`Unlock Critical`、`FRP OEM Unlock`、`Current Slot`、`Primary Boot OS`、`UI Language`、`Trailing Boot` 状态、`Super Partition` 状态、电池电压告警、深夜提示时段以及底部 1/3 串口日志窗开关，并支持向日志窗注入测试日志与导出原分辨率无损 PNG 截图
@@ -84,6 +86,7 @@ python tools/fastboot_ui_sim/imagefv_extract.py TB522_Readback_+2/GeekFlashTool_
 
 ```powershell
 python tools/fastboot_ui_sim/sim_server.py --headless --device sm8750/lenovo-tb522 --set ui_language=1 --keys DOWN,DOWN,ENTER --dump-png out_rpmb_zh.png
+python tools/fastboot_ui_sim/sim_server.py --headless --device sm8750/lenovo-tb522 --export-width 720 --export-height 480 --dump-png out_doc_720x480.png
 python tools/fastboot_ui_sim/sim_server.py --headless --device sm8750/lenovo-tb522 --scene boot_executing --set ui_language=1 --dump-png out_boot_exec_zh.png
 python tools/fastboot_ui_sim/sim_server.py --headless --device sm8750/lenovo-tb522 --scene boot_update --set update_available=1 --set ui_language=1 --dump-png out_boot_upd_zh.png
 ```

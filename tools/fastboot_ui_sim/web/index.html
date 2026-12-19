@@ -263,6 +263,38 @@
       font-size: 11px;
       color: var(--muted);
     }
+    .low-res-warn {
+      display: none;
+      margin-top: 8px;
+      padding: 7px 9px;
+      border-radius: 6px;
+      background: rgba(245, 185, 66, 0.12);
+      border: 1px solid rgba(245, 185, 66, 0.45);
+      color: #ffd87d;
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+    .low-res-warn.show { display: block; }
+    .low-res-warn button {
+      margin-top: 6px;
+      width: 100%;
+      border-color: rgba(245, 185, 66, 0.55);
+      color: #ffe29a;
+      background: rgba(245, 185, 66, 0.14);
+    }
+    .low-res-warn button:hover {
+      background: rgba(245, 185, 66, 0.24);
+    }
+    .quick-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-top: 6px;
+    }
+    .quick-row button {
+      padding: 3px 7px;
+      font-size: 11px;
+    }
   </style>
 </head>
 <body>
@@ -286,7 +318,7 @@
         <span class="spacer"></span>
         <span class="hint" id="keyHint">键盘焦点不在输入框时：↑/↓ 导航，Enter 选中</span>
         <button id="btnScaleMode" onclick="toggleScaleMode()">Fit Screen</button>
-        <button onclick="exportPng()">Export PNG</button>
+        <button id="btnExportPng" onclick="exportPng()">Export PNG</button>
       </div>
 
       <div class="scene-bar">
@@ -317,20 +349,42 @@
       </div>
 
       <details open>
-        <summary>1. 设备预设与分辨率 (分辨率变更会冷重启渲染进程)</summary>
+        <summary>1. 设备预设、面板分辨率与导出尺寸</summary>
         <div class="grid2">
           <div class="field full">
             <label>设备配置 (config/devices/*/*.json)</label>
             <select id="preset"></select>
           </div>
           <div class="field">
-            <label>Width (px)</label>
+            <label>面板宽 Panel W (px)</label>
             <input type="number" id="width" min="320" max="4096" step="2">
           </div>
           <div class="field">
-            <label>Height (px)</label>
+            <label>面板高 Panel H (px)</label>
             <input type="number" id="height" min="240" max="4096" step="2">
           </div>
+        </div>
+        <div class="low-res-warn" id="lowResWarn">
+          <div id="lowResWarnText"></div>
+          <button onclick="fixLowResToNativeExport()">按设备原分辨率渲染并导出当前尺寸</button>
+        </div>
+        <div class="grid2">
+          <div class="field">
+            <label>导出宽 Export W (0=原尺寸)</label>
+            <input type="number" id="export_width" min="0" max="4096" step="1">
+          </div>
+          <div class="field">
+            <label>导出高 Export H (0=原尺寸)</label>
+            <input type="number" id="export_height" min="0" max="4096" step="1">
+          </div>
+        </div>
+        <div class="quick-row">
+          <span class="hint" style="align-self:center;margin-right:2px">导出快捷:</span>
+          <button onclick="setExportSize(0, 0)">原尺寸</button>
+          <button onclick="setExportSize(720, 480)">720×480</button>
+          <button onclick="setExportSize(960, 640)">960×640</button>
+          <button onclick="setExportPct(0.5)">50%</button>
+          <button onclick="setExportPct(0.25)">25%</button>
         </div>
         <div class="row-actions">
           <button onclick="swapResolution()">横竖屏对调 (W ↔ H)</button>
@@ -613,7 +667,8 @@
       'super_state', 'super_vab_status', 'super_reason', 'battery_mode'
     ];
     const INT_IDS = [
-      'width', 'height', 'primary_boot_target', 'ui_language',
+      'width', 'height', 'export_width', 'export_height',
+      'primary_boot_target', 'ui_language',
       'update_ver_code', 'trailing_boot_kb', 'super_parts',
       'battery_mv', 'battery_req_mv', 'late_night_hour', 'late_night_min'
     ];
@@ -624,10 +679,32 @@
       'update_available', 'late_night_enabled'
     ];
 
+    let presetMap = {};
     let currentPreset = '';
     let currentScene = 'fastboot';
+    let currentPanelW = 0;
+    let currentPanelH = 0;
     let nativeScale = false;
     let busy = false;
+
+    function resolveExportDims(ew, eh, nw, nh) {
+      ew = Math.max(0, parseInt(ew || 0, 10) || 0);
+      eh = Math.max(0, parseInt(eh || 0, 10) || 0);
+      if (!nw || !nh || (ew === 0 && eh === 0)) {
+        return { w: nw || 0, h: nh || 0, scaled: false };
+      }
+      if (ew > 0 && eh > 0) {
+        return { w: Math.min(4096, ew), h: Math.min(4096, eh), scaled: (ew !== nw || eh !== nh) };
+      }
+      if (ew > 0) {
+        const tw = Math.min(4096, ew);
+        const th = Math.max(1, Math.round(nh * (tw / nw)));
+        return { w: tw, h: th, scaled: (tw !== nw || th !== nh) };
+      }
+      const th = Math.min(4096, eh);
+      const tw = Math.max(1, Math.round(nw * (th / nh)));
+      return { w: tw, h: th, scaled: (tw !== nw || th !== nh) };
+    }
 
     function syncFormFromState(snap) {
       const cfg = snap.config || {};
@@ -720,6 +797,22 @@
       document.getElementById('hudLang').textContent = rt.ui_language === 1 ? '中文 (ZH)' : 'English (EN)';
       document.getElementById('hudEvent').textContent = rt.last_event || 'Ready';
       document.getElementById('logPreview').textContent = (rt.recent_logs || []).join('\n');
+
+      currentPanelW = parseInt(rt.width || cfg.width || 0, 10) || 0;
+      currentPanelH = parseInt(rt.height || cfg.height || 0, 10) || 0;
+      const exportDims = resolveExportDims(cfg.export_width, cfg.export_height, currentPanelW, currentPanelH);
+      document.getElementById('btnExportPng').textContent = exportDims.scaled
+        ? `Export PNG (${exportDims.w}×${exportDims.h})`
+        : 'Export PNG';
+
+      const warnEl = document.getElementById('lowResWarn');
+      const warnTextEl = document.getElementById('lowResWarnText');
+      if (rt.max_rows && rt.max_rows < 30) {
+        warnTextEl.textContent = `当前面板仅 ${rt.max_rows} 行：固件 DrawUI.c 最小字体为 1x (8×19 px)，低分辨率面板无法留出底部 1/3 日志区。生成文档缩略图建议保持原分辨率渲染，再设置导出尺寸（LANCZOS 缩放）。`;
+        warnEl.classList.add('show');
+      } else {
+        warnEl.classList.remove('show');
+      }
     }
 
     async function refreshCanvas() {
@@ -830,10 +923,45 @@
       }
     }
 
+    async function setExportSize(ew, eh) {
+      document.getElementById('export_width').value = String(ew);
+      document.getElementById('export_height').value = String(eh);
+      await postJson('/api/config', { export_width: ew, export_height: eh });
+    }
+
+    async function setExportPct(ratio) {
+      const nw = currentPanelW || parseInt(document.getElementById('width').value || '0', 10) || 0;
+      const nh = currentPanelH || parseInt(document.getElementById('height').value || '0', 10) || 0;
+      if (!nw || !nh) return;
+      const ew = Math.max(1, Math.round(nw * ratio));
+      const eh = Math.max(1, Math.round(nh * ratio));
+      await setExportSize(ew, eh);
+    }
+
+    async function fixLowResToNativeExport() {
+      const curW = currentPanelW || parseInt(document.getElementById('width').value || '720', 10);
+      const curH = currentPanelH || parseInt(document.getElementById('height').value || '480', 10);
+      const presetInfo = presetMap[document.getElementById('preset').value];
+      const nativeW = presetInfo ? presetInfo.width : (curW >= curH ? 3840 : 1440);
+      const nativeH = presetInfo ? presetInfo.height : (curW >= curH ? 2560 : 3200);
+      await postJson('/api/config', {
+        width: nativeW,
+        height: nativeH,
+        export_width: curW,
+        export_height: curH
+      });
+    }
+
     function exportPng() {
+      const ew = Math.max(0, parseInt(document.getElementById('export_width').value || '0', 10) || 0);
+      const eh = Math.max(0, parseInt(document.getElementById('export_height').value || '0', 10) || 0);
+      const dims = resolveExportDims(ew, eh, currentPanelW, currentPanelH);
+      const params = new URLSearchParams({ t: String(Date.now()) });
+      if (ew > 0) params.set('w', String(ew));
+      if (eh > 0) params.set('h', String(eh));
       const a = document.createElement('a');
-      a.href = `/api/frame.png?t=${Date.now()}`;
-      a.download = `fastboot_sim_${Date.now()}.png`;
+      a.href = `/api/frame.png?${params.toString()}`;
+      a.download = `fastboot_sim_${dims.w}x${dims.h}_${Date.now()}.png`;
       a.click();
     }
 
@@ -861,7 +989,7 @@
       const el = document.getElementById(id);
       if (el.tagName === 'SELECT') el.addEventListener('change', applyAllConfig);
     }
-    for (const id of ['primary_boot_target', 'ui_language']) {
+    for (const id of ['primary_boot_target', 'ui_language', 'export_width', 'export_height']) {
       document.getElementById(id).addEventListener('change', applyAllConfig);
     }
 
@@ -871,7 +999,9 @@
         fetch('/api/state').then(r => r.json())
       ]);
       const sel = document.getElementById('preset');
+      presetMap = {};
       for (const p of (presetsRes.presets || [])) {
+        presetMap[p.spec] = p;
         const opt = document.createElement('option');
         opt.value = p.spec;
         opt.textContent = p.label;
