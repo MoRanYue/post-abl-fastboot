@@ -103,6 +103,7 @@
   gEmbeddedTokenSpaceGuid.PcdPrePiStackSize
   gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard
   gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
+  gAndromedaPkgTokenSpaceGuid.PcdPablEarlyVerboseScreenLog
 
 [Pcd]
   gArmTokenSpaceGuid.PcdSystemMemoryBase

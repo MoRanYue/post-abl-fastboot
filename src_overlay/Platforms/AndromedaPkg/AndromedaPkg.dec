@@ -140,3 +140,6 @@
   # Gunyah Hypervisor hardware watchdog boot guard
   gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogGuard|FALSE|BOOLEAN|0x00000a608
   gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs|28000|UINT32|0x00000a609
+
+  # Keep PrePi/DXE framebuffer serial logs visible on screen during bring-up
+  gAndromedaPkgTokenSpaceGuid.PcdPablEarlyVerboseScreenLog|FALSE|BOOLEAN|0x00000a60a

@@ -137,7 +137,9 @@ PrePiMain (
   // Initialize the Serial Port
   SerialPortInitialize ();
 #if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
-  FbConInitSilentBoot ();
+  if (!FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
+    FbConInitSilentBoot ();
+  }
 #endif
   CharCount = AsciiSPrint (
                 Buffer,
@@ -190,8 +192,14 @@ PrePiMain (
   PrePeiSetHobList (HobList);
 
   // Initialize MMU and Memory HOBs (Resource Descriptor HOBs)
+  if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
+    DEBUG ((EFI_D_INFO, "PrePi: enter MemoryPeim (base=0x%lx size=0x%lx)\n", (UINT64)UefiMemoryBase, (UINT64)UefiMemorySize));
+  }
   Status = MemoryPeim (UefiMemoryBase, UefiMemorySize);
   ASSERT_EFI_ERROR (Status);
+  if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
+    DEBUG ((EFI_D_INFO, "PrePi: MemoryPeim OK\n"));
+  }
 
   BuildGuidDataHob (&gPablAblFdtHobGuid, &AblFdtAddr, sizeof (AblFdtAddr));
 
@@ -226,8 +234,14 @@ PrePiMain (
   SetBootMode (ArmPlatformGetBootMode ());
 
   // Initialize Platform HOBs (CpuHob and FvHob)
+  if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
+    DEBUG ((EFI_D_INFO, "PrePi: enter PlatformPeim\n"));
+  }
   Status = PlatformPeim ();
   ASSERT_EFI_ERROR (Status);
+  if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
+    DEBUG ((EFI_D_INFO, "PrePi: PlatformPeim OK\n"));
+  }
 
   DxeSettings =
       (DXE_MEMORY_PROTECTION_SETTINGS)DXE_MEMORY_PROTECTION_SETTINGS_OFF;

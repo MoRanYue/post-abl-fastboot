@@ -35,6 +35,20 @@ VOID InitializeSharedUartBuffers(VOID)
   *((volatile UINT32 *)(pFbConPosition + 2) + 1) = 0U;
   *(pFbConPosition + 3) = 0;
   WriteBackInvalidateDataCacheRange((VOID *)pFbConPosition, 32);
+
+  if (FixedPcdGetBool(PcdPablEarlyVerboseScreenLog) &&
+      DisplayMemoryRegion.Address != 0 &&
+      FixedPcdGet32(PcdMipiFrameBufferPixelBpp) == 32) {
+    UINT32 Width = FixedPcdGet32(PcdMipiFrameBufferWidth);
+    volatile UINT32 *Fb32 = (volatile UINT32 *)(UINTN)DisplayMemoryRegion.Address;
+    UINTN BarPixels = (UINTN)Width * 16U;
+    for (UINTN i = 0; i < BarPixels; i++) {
+      Fb32[i] = 0xFF00E5FFU;
+    }
+    WriteBackInvalidateDataCacheRange((VOID *)(UINTN)DisplayMemoryRegion.Address, BarPixels * 4U);
+    *(pFbConPosition + 1) = 2;
+    WriteBackInvalidateDataCacheRange((VOID *)pFbConPosition, 16);
+  }
 #endif
 
   {
