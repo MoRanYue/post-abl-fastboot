@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "common.h"
+#include "http_fetch.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -7418,6 +7419,128 @@ static int cmd_status(void)
     return 0;
 }
 
+static int cmd_fetch_url(int argc, char **argv)
+{
+    if (argc < 3) {
+        fprintf(stderr,
+                "Usage: %s fetch-url <url> <--out <path>|--stdout> [--sha256 <64hex>] "
+                "[--min-size <bytes>] [--max-size <bytes>] [--timeout <sec>] "
+                "[--ca-file <path>] [--ca-dir <dir>] [--no-curl] [--json]\n",
+                argv[0]);
+        return 1;
+    }
+
+    pabl_http_fetch_opts_t opts;
+    memset(&opts, 0, sizeof(opts));
+    opts.url = argv[2];
+    opts.timeout_sec = 120;
+    int use_stdout = 0;
+    int json_out = 0;
+
+    for (int i = 3; i < argc; i++) {
+        if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
+            opts.out_path = argv[++i];
+        } else if (strcmp(argv[i], "--stdout") == 0) {
+            use_stdout = 1;
+        } else if (strcmp(argv[i], "--sha256") == 0 && i + 1 < argc) {
+            opts.expected_sha256 = argv[++i];
+        } else if (strcmp(argv[i], "--min-size") == 0 && i + 1 < argc) {
+            char *endp = NULL;
+            errno = 0;
+            unsigned long long v = strtoull(argv[++i], &endp, 10);
+            if (errno != 0 || !endp || *endp != '\0') {
+                fprintf(stderr, "fetch-url: invalid --min-size\n");
+                return 1;
+            }
+            opts.min_size = (uint64_t)v;
+        } else if (strcmp(argv[i], "--max-size") == 0 && i + 1 < argc) {
+            char *endp = NULL;
+            errno = 0;
+            unsigned long long v = strtoull(argv[++i], &endp, 10);
+            if (errno != 0 || !endp || *endp != '\0') {
+                fprintf(stderr, "fetch-url: invalid --max-size\n");
+                return 1;
+            }
+            opts.max_size = (uint64_t)v;
+        } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
+            char *endp = NULL;
+            errno = 0;
+            long v = strtol(argv[++i], &endp, 10);
+            if (errno != 0 || !endp || *endp != '\0' || v <= 0 || v > 3600) {
+                fprintf(stderr, "fetch-url: invalid --timeout (expected 1..3600)\n");
+                return 1;
+            }
+            opts.timeout_sec = (int)v;
+        } else if (strcmp(argv[i], "--ca-file") == 0 && i + 1 < argc) {
+            opts.ca_file = argv[++i];
+        } else if (strcmp(argv[i], "--ca-dir") == 0 && i + 1 < argc) {
+            opts.ca_dir = argv[++i];
+        } else if (strcmp(argv[i], "--no-curl") == 0) {
+            opts.disable_curl = 1;
+        } else if (strcmp(argv[i], "--json") == 0) {
+            json_out = 1;
+        } else {
+            fprintf(stderr, "fetch-url: unknown option %s\n", argv[i]);
+            return 1;
+        }
+    }
+
+    if ((opts.out_path && use_stdout) || (!opts.out_path && !use_stdout)) {
+        fprintf(stderr, "fetch-url: specify exactly one of --out <path> or --stdout\n");
+        return 1;
+    }
+    if (json_out && use_stdout) {
+        fprintf(stderr, "fetch-url: --json cannot be combined with --stdout\n");
+        return 1;
+    }
+    if (opts.max_size > 0 && opts.min_size > opts.max_size) {
+        fprintf(stderr, "fetch-url: --min-size cannot exceed --max-size\n");
+        return 1;
+    }
+    if (opts.expected_sha256) {
+        uint8_t dummy[32];
+        if (parse_hex_sha256(opts.expected_sha256, dummy) != 0) {
+            fprintf(stderr, "fetch-url: invalid --sha256 (expected 64 hex chars)\n");
+            return 1;
+        }
+    }
+
+    pabl_http_fetch_result_t res;
+    char err[512] = {0};
+    if (pabl_http_fetch_url(&opts, &res, err, sizeof(err)) != 0) {
+        fprintf(stderr, "fetch-url: %s\n", err[0] ? err : "download failed");
+        return 1;
+    }
+
+    if (use_stdout) {
+        size_t off = 0;
+        while (off < (size_t)res.bytes) {
+            ssize_t w = write(STDOUT_FILENO, res.buf + off, (size_t)res.bytes - off);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                fprintf(stderr, "fetch-url: write stdout failed: %s\n", strerror(errno));
+                free(res.buf);
+                return 1;
+            }
+            off += (size_t)w;
+        }
+        free(res.buf);
+        return 0;
+    }
+
+    if (json_out) {
+        printf("{\"size\":%llu,\"sha256\":", (unsigned long long)res.bytes);
+        print_json_escaped(res.sha256_hex);
+        printf(",\"engine\":");
+        print_json_escaped(res.engine);
+        printf("}\n");
+    } else {
+        printf("OK size=%llu sha256=%s engine=%s\n",
+               (unsigned long long)res.bytes, res.sha256_hex, res.engine);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -7427,7 +7550,8 @@ int main(int argc, char **argv)
                 "config-get [--json]|config-set ...|config-set-url <url>|webui-init [--json]|"
                 "update-hint-get|update-hint-set|update-hint-dismiss|update-hint-clear|"
                 "sync-rtc-anchor [--force]|reboot-pabl [--no-reboot] [--force]|"
-                "list-dir [--json] [--all] [path]|stage-b64 ...|flash-pabl <img_path>>\n",
+                "list-dir [--json] [--all] [path]|stage-b64 ...|flash-pabl <img_path>|"
+                "fetch-url <url> ...>\n",
                 argv[0]);
         return 1;
     }
@@ -7465,6 +7589,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "config-set-url") == 0 && argc >= 3) return cmd_config_set_url(argv[2]);
     if (strcmp(argv[1], "stage-b64") == 0) return cmd_stage_b64(argc, argv);
     if (strcmp(argv[1], "flash-pabl") == 0) return cmd_flash_pabl(argc, argv);
+    if (strcmp(argv[1], "fetch-url") == 0) return cmd_fetch_url(argc, argv);
     fprintf(stderr, "Unknown subcommand: %s\n", argv[1]);
     return 1;
 }

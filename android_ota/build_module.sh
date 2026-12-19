@@ -110,11 +110,12 @@ echo "[2/5] Building libpabl_ue_hook.so (AArch64)..."
 echo "[3/5] Building pabld (AArch64)..."
 "$CC" "${COMMON_CFLAGS[@]}" "${COMMON_LDFLAGS[@]}" -pthread \
     "$SCRIPT_DIR/src/pabld.c" \
+    "$SCRIPT_DIR/src/http_fetch.c" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
-    -lz \
+    -ldl -lz \
     -o "$STAGE_DIR/bin/pabld"
 
 echo "[4/5] Building and running host test binaries..."
@@ -141,24 +142,29 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     -o "$BUILD_DIR/test_lun4_gpt"
 clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/pabld.c" \
+    "$SCRIPT_DIR/src/http_fetch.c" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
     "$SCRIPT_DIR/src/misc_hint.c" \
     "$SCRIPT_DIR/src/crypto_util.c" \
     "$SCRIPT_DIR/src/lun4_gpt.c" \
-    -pthread -lz \
+    -pthread -ldl -lz \
     -o "$BUILD_DIR/pabld_host"
 "$BUILD_DIR/test_misc_hint"
 "$BUILD_DIR/test_flash_pabl"
 "$BUILD_DIR/test_lun4_gpt"
 python3 - "$BUILD_DIR/pabld_host" "$STAGE_DIR/webroot" <<'PY'
 import base64
+import glob
 import hashlib
+import http.server
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 
 pabld_host, webroot = sys.argv[1], sys.argv[2]
 
@@ -374,6 +380,191 @@ with tempfile.TemporaryDirectory() as td:
         pabld_host, "stage-b64", "--target", "import", "--work-dir", stdin_work, "--abort"
     ], check=True, capture_output=True, text=True)
 
+    # Verify fetch-url against local HTTP & HTTPS servers (both curl and --no-curl native engine)
+    fetch_payload = bytes((i * 37 + 13) & 0xFF for i in range(70000))
+    fetch_sha = hashlib.sha256(fetch_payload).hexdigest()
+    bad_sha = "0" * 64
+
+    class FetchHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/data.bin":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(fetch_payload)))
+                self.end_headers()
+                self.wfile.write(fetch_payload)
+            elif self.path == "/chunked.bin":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                for off in range(0, len(fetch_payload), 10000):
+                    part = fetch_payload[off:off + 10000]
+                    self.wfile.write(f"{len(part):x}\r\n".encode("ascii"))
+                    self.wfile.write(part + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+            elif self.path == "/redir-abs":
+                port = self.server.server_address[1]
+                scheme = "https" if getattr(self.server, "is_tls", False) else "http"
+                self.send_response(302)
+                self.send_header("Location", f"{scheme}://127.0.0.1:{port}/data.bin")
+                self.end_headers()
+            elif self.path == "/sub/redir-rel":
+                self.send_response(301)
+                self.send_header("Location", "../data.bin")
+                self.end_headers()
+            elif self.path == "/404":
+                self.send_response(404)
+                self.send_header("Content-Length", "9")
+                self.end_headers()
+                self.wfile.write(b"not found")
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FetchHandler)
+    hport = httpd.server_address[1]
+    ht = threading.Thread(target=httpd.serve_forever, daemon=True)
+    ht.start()
+    try:
+        base_url = f"http://127.0.0.1:{hport}"
+        no_proxy_env = os.environ.copy()
+        no_proxy_env["no_proxy"] = "127.0.0.1,localhost"
+        no_proxy_env["NO_PROXY"] = "127.0.0.1,localhost"
+
+        for label, extra in (("curl", []), ("native", ["--no-curl"])):
+            out_f = os.path.join(td, f"fetched_{label}.bin")
+            r = subprocess.run([
+                pabld_host, "fetch-url", f"{base_url}/data.bin",
+                "--out", out_f, "--sha256", fetch_sha,
+                "--min-size", "1000", "--max-size", "100000", "--json",
+            ] + extra, check=True, capture_output=True, text=True, env=no_proxy_env)
+            meta = json.loads(r.stdout)
+            assert meta["size"] == len(fetch_payload), (label, meta)
+            assert meta["sha256"] == fetch_sha, (label, meta)
+            assert meta["engine"] == label, (label, meta)
+            assert open(out_f, "rb").read() == fetch_payload, label
+
+            # --stdout mode
+            rs = subprocess.run([
+                pabld_host, "fetch-url", f"{base_url}/data.bin", "--stdout",
+            ] + extra, check=True, capture_output=True, env=no_proxy_env)
+            assert rs.stdout == fetch_payload, label
+
+            # 302 absolute redirect
+            rr1 = os.path.join(td, f"redir_abs_{label}.bin")
+            subprocess.run([
+                pabld_host, "fetch-url", f"{base_url}/redir-abs",
+                "--out", rr1, "--sha256", fetch_sha,
+            ] + extra, check=True, capture_output=True, text=True, env=no_proxy_env)
+            assert open(rr1, "rb").read() == fetch_payload, label
+
+            # 301 relative redirect
+            rr2 = os.path.join(td, f"redir_rel_{label}.bin")
+            subprocess.run([
+                pabld_host, "fetch-url", f"{base_url}/sub/redir-rel",
+                "--out", rr2, "--sha256", fetch_sha,
+            ] + extra, check=True, capture_output=True, text=True, env=no_proxy_env)
+            assert open(rr2, "rb").read() == fetch_payload, label
+
+            # Transfer-Encoding: chunked
+            rc = os.path.join(td, f"chunked_{label}.bin")
+            subprocess.run([
+                pabld_host, "fetch-url", f"{base_url}/chunked.bin",
+                "--out", rc, "--sha256", fetch_sha,
+            ] + extra, check=True, capture_output=True, text=True, env=no_proxy_env)
+            assert open(rc, "rb").read() == fetch_payload, label
+
+            # SHA mismatch must fail and leave no output or .tmp.* file
+            bad_out = os.path.join(td, f"bad_sha_{label}.bin")
+            rb = subprocess.run([
+                pabld_host, "fetch-url", f"{base_url}/data.bin",
+                "--out", bad_out, "--sha256", bad_sha,
+            ] + extra, capture_output=True, text=True, env=no_proxy_env)
+            assert rb.returncode != 0, f"Expected SHA mismatch failure for {label}"
+            assert not os.path.exists(bad_out) and not glob.glob(bad_out + ".tmp.*")
+
+            # --max-size enforcement
+            max_out = os.path.join(td, f"max_{label}.bin")
+            rmx = subprocess.run([
+                pabld_host, "fetch-url", f"{base_url}/data.bin",
+                "--out", max_out, "--max-size", "1024",
+            ] + extra, capture_output=True, text=True, env=no_proxy_env)
+            assert rmx.returncode != 0, f"Expected max-size failure for {label}"
+            assert not os.path.exists(max_out) and not glob.glob(max_out + ".tmp.*")
+
+            # --min-size enforcement
+            min_out = os.path.join(td, f"min_{label}.bin")
+            rmn = subprocess.run([
+                pabld_host, "fetch-url", f"{base_url}/data.bin",
+                "--out", min_out, "--min-size", "999999",
+            ] + extra, capture_output=True, text=True, env=no_proxy_env)
+            assert rmn.returncode != 0, f"Expected min-size failure for {label}"
+            assert not os.path.exists(min_out) and not glob.glob(min_out + ".tmp.*")
+
+            # HTTP 404
+            e404 = subprocess.run([
+                pabld_host, "fetch-url", f"{base_url}/404", "--stdout",
+            ] + extra, capture_output=True, text=True, env=no_proxy_env)
+            assert e404.returncode != 0, f"Expected 404 failure for {label}"
+
+            # Reject file:// URL
+            efile = subprocess.run([
+                pabld_host, "fetch-url", "file:///etc/passwd", "--stdout",
+            ] + extra, capture_output=True, text=True, env=no_proxy_env)
+            assert efile.returncode != 0, f"Expected file:// rejection for {label}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    # Local HTTPS test with self-signed cert (SAN IP:127.0.0.1) for native TLS engine
+    cert_path = os.path.join(td, "test_cert.pem")
+    key_path = os.path.join(td, "test_key.pem")
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", key_path, "-out", cert_path, "-days", "1",
+        "-subj", "/CN=127.0.0.1",
+        "-addext", "subjectAltName=IP:127.0.0.1",
+    ], check=True, capture_output=True, text=True)
+
+    ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ssl_ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+    httpsd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FetchHandler)
+    httpsd.is_tls = True
+    httpsd.socket = ssl_ctx.wrap_socket(httpsd.socket, server_side=True)
+    sport = httpsd.server_address[1]
+    st = threading.Thread(target=httpsd.serve_forever, daemon=True)
+    st.start()
+    try:
+        surl = f"https://127.0.0.1:{sport}/data.bin"
+        no_proxy_env = os.environ.copy()
+        no_proxy_env["no_proxy"] = "127.0.0.1,localhost"
+        no_proxy_env["NO_PROXY"] = "127.0.0.1,localhost"
+
+        tls_out = os.path.join(td, "tls_ok.bin")
+        rt_ok = subprocess.run([
+            pabld_host, "fetch-url", surl,
+            "--out", tls_out, "--sha256", fetch_sha,
+            "--no-curl", "--ca-file", cert_path, "--json",
+        ], check=True, capture_output=True, text=True, env=no_proxy_env)
+        tm = json.loads(rt_ok.stdout)
+        assert tm["engine"] == "native" and tm["sha256"] == fetch_sha, tm
+        assert open(tls_out, "rb").read() == fetch_payload
+
+        tls_untrusted = os.path.join(td, "tls_bad.bin")
+        rt_bad = subprocess.run([
+            pabld_host, "fetch-url", surl,
+            "--out", tls_untrusted, "--no-curl",
+        ], capture_output=True, text=True, env=no_proxy_env)
+        assert rt_bad.returncode != 0, "Expected untrusted self-signed cert to be rejected"
+        assert not os.path.exists(tls_untrusted)
+    finally:
+        httpsd.shutdown()
+        httpsd.server_close()
+
 def load_locale(path):
     txt = open(path, encoding="utf-8").read()
     m = re.search(r"register\([^,]+,\s*(\{.*\})\s*\)\s*;?", txt, re.S)
@@ -389,6 +580,8 @@ assert set(en.keys()) == set(zh.keys()), (
 html = open(os.path.join(webroot, "index.html"), encoding="utf-8").read()
 for removed_tok in ("writeManualHint", "dismissHint", "clearHint", "m_code", "m_name", "resolve-local-file"):
     assert removed_tok not in html, f"Removed token still present in index.html: {removed_tok}"
+for required_tok in ("fetch-url", "extractGithubProxyPrefix"):
+    assert required_tok in html, f"Required token missing in index.html: {required_tok}"
 
 used_keys = set(re.findall(r'data-i18n(?:-[a-z-]+)?="([^"]+)"', html))
 used_keys |= set(re.findall(r'\bt\(\s*"([^"]+)"', html))
@@ -425,7 +618,7 @@ for lang, bundle in (("en", en), ("zh-CN", zh)):
         for term in forbidden_locale_terms:
             assert term not in val, f"Technical detail '{term}' leaked in {lang}[{key}]: {val}"
 
-print(f"test_config_policy & i18n_parity & webui_init & list_dir: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
+print(f"test_config_policy & i18n_parity & webui_init & list_dir & fetch_url: ALL PASSED ({len(en)} locale keys, {len(used_keys)} used keys)")
 PY
 
 echo "[5/5] Verifying ELF symbols & BTI and packaging ZIP..."

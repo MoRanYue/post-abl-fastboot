@@ -1295,6 +1295,46 @@ async function saveManifestUrl() {
   }
 }
 
+function extractGithubProxyPrefix(manifestUrl) {
+  var m = String(manifestUrl || "").trim().match(/^(https?:\/\/[^/\s]+(?:\/[^/\s]*)*\/)(https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\/.+)$/i);
+  return m ? m[1] : "";
+}
+
+function buildDownloadUrlCandidates(rawUrl, manifestUrl) {
+  var target = String(rawUrl || "").trim();
+  if (!target) return [];
+  var out = [];
+  var prefix = extractGithubProxyPrefix(manifestUrl);
+  var isGithub = /^https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\//i.test(target);
+  if (prefix && isGithub && target.toLowerCase().indexOf(prefix.toLowerCase()) !== 0) {
+    out.push(prefix + target);
+  }
+  if (out.indexOf(target) === -1) {
+    out.push(target);
+  }
+  return out;
+}
+
+async function fetchTextWithFallback(url) {
+  var webErr = null;
+  try {
+    var resp = await fetch(url, { cache: "no-store" });
+    if (!resp.ok) throw new Error(t("err.httpStatus", { status: resp.status }));
+    return await resp.text();
+  } catch (e) {
+    webErr = e;
+  }
+  try {
+    return await runPabld("fetch-url " + shQuote(url) + " --stdout --max-size 1048576 --timeout 30");
+  } catch (nativeErr) {
+    var nmsg = (nativeErr && nativeErr.message) ? nativeErr.message : String(nativeErr);
+    if (nmsg.indexOf("Unknown subcommand") !== -1) {
+      throw webErr;
+    }
+    throw nativeErr;
+  }
+}
+
 async function checkUpdates() {
   var url = document.getElementById("manifest_url").value.trim();
   if (!url) {
@@ -1303,9 +1343,8 @@ async function checkUpdates() {
   }
   setMsgKey("msg.fetchingUrl", { url: url }, "");
   try {
-    var resp = await fetch(url, { cache: "no-store" });
-    if (!resp.ok) throw new Error(t("err.httpStatus", { status: resp.status }));
-    var data = await resp.json();
+    var rawText = await fetchTextWithFallback(url);
+    var data = JSON.parse(rawText);
 
     var rModCode = Number(data.versionCode || 0);
     var rModVer = String(data.version || t("val.unknown"));
@@ -1322,7 +1361,8 @@ async function checkUpdates() {
           version: rPablVer,
           versionCode: rPablCode,
           imgUrl: String(pf.imgUrl || "").trim(),
-          sha256: rSha
+          sha256: rSha,
+          manifestUrl: url
         };
     gRemoteData = {
       matchedDevice: resolved.matchedKey,
@@ -1547,19 +1587,83 @@ async function flashOnlinePabl() {
   gFlashLogDirty = true;
   document.getElementById("flash_pre").textContent = "";
   setFlashBusy(true);
+  var manifestUrl = gRemotePabl.manifestUrl || (document.getElementById("manifest_url") ? document.getElementById("manifest_url").value.trim() : "");
+  var candidates = buildDownloadUrlCandidates(gRemotePabl.imgUrl, manifestUrl);
   try {
-    appendFlashLog(t("log.downloading", { url: gRemotePabl.imgUrl }));
-    var resp = await fetch(gRemotePabl.imgUrl, { cache: "no-store" });
-    if (!resp.ok) throw new Error(t("err.httpStatus", { status: resp.status }));
-    var buf = await resp.arrayBuffer();
-    appendFlashLog(t("log.downloaded", { bytes: buf.byteLength }));
-    await stageAndFlashBytes(buf, sha);
+    var flashed = false;
+    var oldPabld = false;
+    var lastNativeErr = null;
+    var blockWebFallback = false;
+
+    for (var i = 0; i < candidates.length; i++) {
+      var candUrl = candidates[i];
+      appendFlashLog(t("log.downloading", { url: candUrl }));
+      try {
+        var fetchOut = await runPabld(
+          "fetch-url " + shQuote(candUrl) +
+          " --out " + shQuote(STAGE_IMG) +
+          " --sha256 " + shQuote(sha) +
+          " --min-size 4096 --max-size 8384512 --timeout 180 --json"
+        );
+        var meta = JSON.parse(fetchOut);
+        appendFlashLog(t("log.downloaded", { bytes: meta.size || 0 }));
+        appendFlashLog(t("log.shaVerified", { sha: meta.sha256 || sha }));
+        appendFlashLog(t("log.flashingSlots", { targets: targetSlotDesc(gState) }));
+        var flashOut = await runPabld("flash-pabl " + shQuote(STAGE_IMG) + " --sha256 " + shQuote(sha));
+        appendFlashLog(flashOut.trim());
+        flashed = true;
+        break;
+      } catch (e) {
+        var emsg = (e && e.message) ? e.message : String(e);
+        if (emsg.indexOf("Unknown subcommand") !== -1) {
+          oldPabld = true;
+          break;
+        }
+        lastNativeErr = e;
+        if (/SHA-256 mismatch|HTTP 404|exit 22/i.test(emsg)) {
+          blockWebFallback = true;
+        }
+        appendFlashLog(t("log.error", { error: emsg }));
+      }
+    }
+
+    if (!flashed && (oldPabld || !blockWebFallback)) {
+      var lastWebErr = null;
+      for (var j = 0; j < candidates.length; j++) {
+        var webUrl = candidates[j];
+        try {
+          if (oldPabld && j > 0) {
+            appendFlashLog(t("log.downloading", { url: webUrl }));
+          }
+          var resp = await fetch(webUrl, { cache: "no-store" });
+          if (!resp.ok) throw new Error(t("err.httpStatus", { status: resp.status }));
+          var buf = await resp.arrayBuffer();
+          appendFlashLog(t("log.downloaded", { bytes: buf.byteLength }));
+          await stageAndFlashBytes(buf, sha);
+          flashed = true;
+          break;
+        } catch (we) {
+          lastWebErr = we;
+        }
+      }
+      if (!flashed) {
+        var wmsg = lastWebErr && lastWebErr.message ? lastWebErr.message : "";
+        if (lastNativeErr && (!lastWebErr || /Failed to fetch/i.test(wmsg))) {
+          throw lastNativeErr;
+        }
+        throw lastWebErr || lastNativeErr || new Error("download failed");
+      }
+    } else if (!flashed) {
+      throw lastNativeErr || new Error("download failed");
+    }
+
     await loadState();
     setMsgKey("msg.flashOnlineOk", null, "ok");
   } catch (e) {
     appendFlashLog(t("log.error", { error: e.message }));
     setMsgKey("msg.flashOnlineFailed", { error: e.message }, "err");
   } finally {
+    try { await runPabld("stage-b64 --target pabl --abort"); } catch (_) {}
     setFlashBusy(false);
   }
 }
