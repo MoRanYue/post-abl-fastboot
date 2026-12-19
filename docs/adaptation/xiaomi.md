@@ -185,7 +185,7 @@ python scripts\verify_rebuilt_images.py --device-spec sm8475/xiaomi-mayfly
 
 ### Xiaomi 12S（`mayfly` / `FACTORY-MAYFLY-22.06.22_12.0`）DXE 补丁偏移（共 8 个驱动）
 
-不加载 `GlinkDxe`、`DisplayDxe` 与 `FeatureEnablerDxe`（`FeatureEnablerDxe` 仅服务 `DisplayDxe` Demura 且会在 TZ 封锁后尝试加载 `featenabler` TA）；所有 16 处补丁已通过 `.reloc` 冲突校验（零冲突）：
+不加载 `GlinkDxe`、`DisplayDxe` 与 `FeatureEnablerDxe`（`FeatureEnablerDxe` 仅服务 `DisplayDxe` Demura 且会在 TZ 封锁后尝试加载 `featenabler` TA）；所有 17 处补丁已通过 `.reloc` 冲突校验（零冲突）：
 
 - `ClockDxe.efi`（`@0x0BF08 -> 4b000014`）：跳过 `Clock_InitTarget` 中重复的 DCD 依赖开关序列（`ClockDCDEnableDependencies` -> `0xd53c` -> `ClockDCDDisableDependencies`），防止 Post-ABL 再次关闭 `disp_cc_mdss_rscc_ahb_clk`（`0x0AF0C00C`）导致原厂 ABL 维持的 MDSS RSCC / DSI Auto-Refresh 停止刷新。
 - `SPMIDxe.efi`（`@0x01554 -> 00008052c0035fd6`、`@0x02E80 -> 00008052c0035fd6`）：拦截 `ReadModifyWriteLongByte` 写路径并跳过 SPMI 通道二次初始化循环。
@@ -194,7 +194,7 @@ python scripts\verify_rebuilt_images.py --device-spec sm8475/xiaomi-mayfly
 - `TzDxeLA.efi`（`@0x03004 -> 11000014`）：保留 `gQcomQseecomProtocolGuid` 注册与 `gQseeComInitialized = 1`，跳过 Post-ABL 下必然被 TZ 拒绝的 `cmnlib` / `uefisecapp` / `Keymaster` TA 自动加载及 `ASSERT QseeComDxe.c +212`。
 - `UsbConfigDxe.efi`（`@0x03FDC -> 96000014`、`@0x05328 -> 0e000014`）：跳过二次 HAL IOMMU 配置及 `ExitBootServices` 时的 USB0 停止/分离。
 - `PmicDxe.efi`（`@0x0E2D4 -> 00008052c0035fd6`、`@0x1AF34 -> 00008052c0035fd6`）：跳过 `pm_post_pmic_initialization` 并拦截 SPMI 长写包装函数（无需 `EXFG` 跳板，保留 PM8350B QBG `ACC0` 原生只读 SPMI 电压采样）。
-- `QcomChargerDxeLA.efi`（`@0x0D148 -> 096a9852090000b9f3031faa3d000014`、`@0x0D5B8 -> e0031faa`、`@0x0D5BC -> 22038052`）：在 `ChargerLibTarget_GetBatteryID` 中跳过依赖 SPMI 写的 `BATT_ID_OHMS` VADC 转换并返回常规电池默认阻值 `50000` Ω，同时跳过 `BATT_THERM` ADC 读取并固定返回 `25` °C，使 `ChargerExDxe` 得以返回 `PmicQbgProtocol` 通过只读 SPMI 读取的真实 `VBatt`。
+- `QcomChargerDxeLA.efi`（`@0x0803C -> 88018052080000b9e0031faac0035fd6`、`@0x0D148 -> 096a9852090000b9f3031faa3d000014`、`@0x0D5B8 -> e0031faa`、`@0x0D5BC -> 22038052`）：在 `ChargerPlatform_GetProjectType`（`0x803c`）直接返回 `EFI_PROJECTINFO_TYPE_L3S`（`12`）以匹配 `QcomChargerCfg.cfg` 的 `[PlatformL3S]` 段而无需加载依赖 VADC/SMEM 的 `ProjectInfoDxe`；在 `ChargerLibTarget_GetBatteryID`（`0xD148`）跳过依赖 SPMI 写的 `BATT_ID_OHMS` VADC 转换并返回常规电池默认阻值 `50000` Ω，同时跳过 `BATT_THERM` ADC 读取并固定返回 `25` °C，使 `ChargerExDxe` 得以返回 `PmicFgProtocol` 通过只读 SPMI 读取的真实 PM8350B QBG `VBatt`。
 
 > [!CAUTION]
 > **由于 `QcomChargerDxeLA.efi` 的 `BATT_THERM` 温度采样已被补丁替换为恒定返回 `25` °C，Post-ABL UEFI / Fastboot 运行期间软件层无法感知真实电池温度，UEFI 阶段的软件过温与低温充电保护处于失效状态。严禁在高温、低温、散热不良或无人值守状态下长时间停留在 Post-ABL UEFI / Fastboot 界面连接电源或充电，否则可能因电池异常发热引发鼓包、热失控起火、永久损坏硬件甚至造成人身伤害事故。**
