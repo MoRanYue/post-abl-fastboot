@@ -7,7 +7,7 @@ window.PablI18n.register("zh-CN", {
   "header.langLabel": "语言：",
   "header.langAria": "选择显示语言",
 
-  "banner.ksuNoRestoreNeeded": "提示：安装系统 OTA 前无需在 KernelSU 管理器中点击“恢复原厂镜像 / 卸载”（即使点击也不会出问题）。本模块会自动准备好更新所需的原厂备份，并在更新后自动保留 Root。",
+  "banner.ksuNoRestoreNeeded": "提示：安装系统 OTA 前无需在 KernelSU 管理器中点击“恢复原厂镜像 / 卸载”。本模块会自动准备好更新所需的原厂备份，并在更新后自动保留 Root。",
   "banner.dismissBtn": "不再提示",
 
   "sec1.title": "1. 设备与版本状态",
@@ -80,7 +80,7 @@ window.PablI18n.register("zh-CN", {
   "sec4.partAbsent": "不存在",
   "sec4.capturePinnedBtn": "从当前槽位备份所选分区",
   "sec4.ibRestoreTitle": "通过 ksud 自动准备原厂 init_boot 备份：",
-  "sec4.ibRestoreCheck": "缺少原厂备份时，自动通过 ksud 导出原厂 init_boot 供更新使用（安全，不影响当前 Root）",
+  "sec4.ibRestoreCheck": "缺少原厂备份时，自动通过 ksud 导出原厂 init_boot 供更新使用",
   "sec4.ibNotPresent": "当前设备没有 init_boot 分区。",
   "sec4.ibShadowPresent": "{slot} 原厂 init_boot 备份已就绪（{sha}...）",
   "sec4.ibShadowMissing": "{slot} 缺少原厂 init_boot 备份（ksud 可用：{ksud}）",

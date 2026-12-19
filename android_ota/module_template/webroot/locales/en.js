@@ -7,7 +7,7 @@ window.PablI18n.register("en", {
   "header.langLabel": "Language:",
   "header.langAria": "Select display language",
 
-  "banner.ksuNoRestoreNeeded": "Tip: Before installing a system update (OTA), you do not need to click \"Restore Images / Uninstall\" in KernelSU Manager (doing so will not break anything). This module automatically prepares a clean stock backup for updates and keeps Root after updating.",
+  "banner.ksuNoRestoreNeeded": "Tip: Before installing a system update (OTA), you do not need to click \"Restore Images / Uninstall\" in KernelSU Manager. This module automatically prepares a clean stock backup for updates and keeps Root after updating.",
   "banner.dismissBtn": "Dismiss",
 
   "sec1.title": "1. Device & Version Status",
@@ -80,7 +80,7 @@ window.PablI18n.register("en", {
   "sec4.partAbsent": "Not found",
   "sec4.capturePinnedBtn": "Backup Selected Partitions",
   "sec4.ibRestoreTitle": "Auto Backup Stock init_boot (via KernelSU):",
-  "sec4.ibRestoreCheck": "Automatically extract a stock init_boot backup via ksud when missing (safe, keeps Root)",
+  "sec4.ibRestoreCheck": "Automatically extract a stock init_boot backup via ksud when missing",
   "sec4.ibNotPresent": "This device has no init_boot partition.",
   "sec4.ibShadowPresent": "Stock init_boot backup ready on {slot} ({sha}...)",
   "sec4.ibShadowMissing": "Stock init_boot backup missing on {slot} (ksud: {ksud})",
