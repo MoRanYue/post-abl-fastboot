@@ -37,6 +37,7 @@
 #include "LinuxLoaderLib.h"
 #include "Board.h"
 #include <FastbootLib/FastbootCmds.h>
+#include <Library/BootLinux.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PartitionTableUpdate.h>
 #include <Library/Recovery.h>
@@ -438,8 +439,13 @@ EFI_STATUS DeviceInfoInit (VOID)
                 Status));
         gBS->SetMem (&DevInfo, sizeof (DevInfo), 0);
         gBS->CopyMem (DevInfo.magic, DEVICE_MAGIC, DEVICE_MAGIC_SIZE);
-        DevInfo.is_unlocked = !IsSecureBootEnabled ();
-        DevInfo.is_unlock_critical = DevInfo.is_unlocked;
+        if (IsStockAblUnlockedHandoff ()) {
+          DevInfo.is_unlocked = TRUE;
+          DevInfo.is_unlock_critical = FALSE;
+        } else {
+          DevInfo.is_unlocked = !IsSecureBootEnabled ();
+          DevInfo.is_unlock_critical = DevInfo.is_unlocked;
+        }
         DevInfo.is_charger_screen_enabled = FALSE;
         DevInfo.verity_mode = TRUE;
         DevInfoSource = DEVICE_INFO_SOURCE_DEFAULTS;
@@ -480,7 +486,10 @@ EFI_STATUS DeviceInfoInit (VOID)
 #ifdef AUTO_VIRT_ABL
     DevInfo.IsResetDeviceState = FALSE;
 #endif
-    if (IsSecureBootEnabled ()) {
+    if (IsStockAblUnlockedHandoff ()) {
+      DevInfo.is_unlocked = TRUE;
+      DevInfo.is_unlock_critical = FALSE;
+    } else if (IsSecureBootEnabled ()) {
       DevInfo.is_unlocked = FALSE;
       DevInfo.is_unlock_critical = FALSE;
     } else {

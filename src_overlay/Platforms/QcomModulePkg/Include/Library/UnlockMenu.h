@@ -44,4 +44,9 @@ EFI_STATUS
 DisplayRpmbConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
                         IN CONST CHAR8 *CurrentRegion OPTIONAL,
                         IN CONST CHAR8 *TargetRegion OPTIONAL);
+EFI_STATUS
+DisplayVbModeConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
+                          IN BOOLEAN TargetEnable);
+BOOLEAN
+GetPendingVbModeConfirmTarget (VOID);
 #endif

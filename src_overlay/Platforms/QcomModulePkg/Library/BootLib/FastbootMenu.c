@@ -145,6 +145,15 @@ STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootMainSpecs[] = {
     {STR_MENU_TOGGLE_LANG,       BGR_LIGHTBLUE, TOGGLE_UI_LANGUAGE},
 };
 
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootMainSpecAvb2PtOff = {
+    STR_MENU_AVB2_PT_OFF, BGR_ORANGE, TOGGLE_AVB2_PASSTHROUGH};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootMainSpecAvb2PtOn = {
+    STR_MENU_AVB2_PT_ON, BGR_GREEN, TOGGLE_AVB2_PASSTHROUGH};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootMainSpecNoAvbOrangeOff = {
+    STR_MENU_NOAVB_ORANGE_OFF, BGR_ORANGE, TOGGLE_NOAVB_ORANGE};
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootMainSpecNoAvbOrangeOn = {
+    STR_MENU_NOAVB_ORANGE_ON, BGR_GREEN, TOGGLE_NOAVB_ORANGE};
+
 STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRebootSpecs[] = {
     {STR_MENU_REBOOT_PABL_FB,    BGR_CYAN,   REBOOT_POST_ABL_FASTBOOT},
     {STR_MENU_REBOOT_BOOTLOADER, BGR_RED,    FASTBOOT},
@@ -176,7 +185,7 @@ STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecLockCrit = {
 STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecBack = {
     STR_MENU_RPMB_BACK, BGR_YELLOW, FASTBOOT_SUBMENU_BACK};
 
-STATIC MENU_MSG_INFO mFastbootMainOptions[ARRAY_SIZE (mFastbootMainSpecs)];
+STATIC MENU_MSG_INFO mFastbootMainOptions[ARRAY_SIZE (mFastbootMainSpecs) + 1];
 STATIC MENU_MSG_INFO mFastbootRebootOptions[ARRAY_SIZE (mFastbootRebootSpecs)];
 STATIC MENU_MSG_INFO mFastbootRpmbOptions[6];
 
@@ -495,6 +504,64 @@ FormatFastbootTrailingBootInfo (OUT CHAR8 *Msg,
     TbState = TB_STATE_UNAVAILABLE;
   }
 
+  if (IsAvb2ModeDetected ()) {
+    BOOLEAN PtOn = IsAvb2PassthroughEnabled ();
+    switch (TbState) {
+    case TB_STATE_PRESENT:
+      AsciiSPrint (Msg, MsgSize,
+                   PablStr (PtOn ? STR_TB_AVB2_PT_PRESENT_FMT
+                                 : STR_TB_AVB2_BLK_PRESENT_FMT),
+                   SizeStr);
+      *FgColor = PtOn ? BGR_GREEN : BGR_YELLOW;
+      break;
+    case TB_STATE_ABSENT:
+      AsciiSPrint (Msg, MsgSize, "%a",
+                   PablStr (PtOn ? STR_TB_AVB2_PT_ABSENT
+                                 : STR_TB_AVB2_BLK_ABSENT));
+      *FgColor = BGR_YELLOW;
+      break;
+    case TB_STATE_CORRUPT:
+      AsciiSPrint (Msg, MsgSize, "%a",
+                   PablStr (PtOn ? STR_TB_AVB2_PT_CORRUPT
+                                 : STR_TB_AVB2_BLK_CORRUPT));
+      *FgColor = BGR_RED;
+      break;
+    case TB_STATE_UNAVAILABLE:
+    default:
+      AsciiSPrint (Msg, MsgSize, "%a",
+                   PablStr (PtOn ? STR_TB_AVB2_PT_UNAVAIL
+                                 : STR_TB_AVB2_BLK_UNAVAIL));
+      *FgColor = BGR_YELLOW;
+      break;
+    }
+    return;
+  }
+
+  if (IsNoAvbRealOrangeActive ()) {
+    switch (TbState) {
+    case TB_STATE_PRESENT:
+      AsciiSPrint (Msg, MsgSize,
+                   PablStr (STR_TB_ORANGE_PRESENT_FMT),
+                   SizeStr);
+      *FgColor = BGR_ORANGE;
+      break;
+    case TB_STATE_ABSENT:
+      AsciiSPrint (Msg, MsgSize, "%a", PablStr (STR_TB_ORANGE_ABSENT));
+      *FgColor = BGR_YELLOW;
+      break;
+    case TB_STATE_CORRUPT:
+      AsciiSPrint (Msg, MsgSize, "%a", PablStr (STR_TB_ORANGE_CORRUPT));
+      *FgColor = BGR_RED;
+      break;
+    case TB_STATE_UNAVAILABLE:
+    default:
+      AsciiSPrint (Msg, MsgSize, "%a", PablStr (STR_TB_ORANGE_UNAVAIL));
+      *FgColor = BGR_YELLOW;
+      break;
+    }
+    return;
+  }
+
   RotStatus = InspectNoAvbOemRot (NULL, 0, &RotInfo);
   if (RotInfo.SourceName[0] != '\0') {
     OemSrc = RotInfo.SourceName;
@@ -742,13 +809,40 @@ PopulateMenuItemFromSpec (OUT MENU_MSG_INFO *Dst,
 }
 
 STATIC VOID
+InitFastbootMainPage (VOID)
+{
+  UINT32 Count = 0U;
+  UINT32 i;
+
+  ZeroMem (mFastbootMainOptions, sizeof (mFastbootMainOptions));
+  for (i = 0U; i < ARRAY_SIZE (mFastbootMainSpecs); i++) {
+    PopulateMenuItemFromSpec (&mFastbootMainOptions[Count], &mFastbootMainSpecs[i]);
+    Count++;
+  }
+
+  if (IsAvb2ModeDetected ()) {
+    PopulateMenuItemFromSpec (
+        &mFastbootMainOptions[Count],
+        IsAvb2PassthroughEnabled () ? &mFastbootMainSpecAvb2PtOn
+                                   : &mFastbootMainSpecAvb2PtOff);
+    Count++;
+  } else if (IsNoAvbRealOrangeEligible ()) {
+    PopulateMenuItemFromSpec (
+        &mFastbootMainOptions[Count],
+        IsNoAvbOrangeModeEnabled () ? &mFastbootMainSpecNoAvbOrangeOn
+                                    : &mFastbootMainSpecNoAvbOrangeOff);
+    Count++;
+  }
+
+  mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAIN].OptionCount = Count;
+}
+
+STATIC VOID
 InitFastbootStaticPages (VOID)
 {
   UINT32 i;
 
-  for (i = 0U; i < ARRAY_SIZE (mFastbootMainSpecs); i++) {
-    PopulateMenuItemFromSpec (&mFastbootMainOptions[i], &mFastbootMainSpecs[i]);
-  }
+  InitFastbootMainPage ();
   for (i = 0U; i < ARRAY_SIZE (mFastbootRebootSpecs); i++) {
     PopulateMenuItemFromSpec (&mFastbootRebootOptions[i], &mFastbootRebootSpecs[i]);
   }

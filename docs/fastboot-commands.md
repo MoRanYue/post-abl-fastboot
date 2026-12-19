@@ -294,6 +294,8 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem super-partition-state [all]` | 解析 AOSP `liblp` 元数据并核验 `super` 主/备 Geometry 与 Metadata SHA-256、组配额、各逻辑分区偏移范围及文件系统魔数、TB522 当前槽位 7 个必需逻辑分区完整性与 VAB 快照态；健康返回 `OKAY`，检出异常返回 `FAIL`（传入 `all` 展开每个 Extent 明细） |
 | `fastboot oem wdog-test [status\|probe\|bite [ms]]` | 诊断 Gunyah Hypervisor 硬件看门狗 SMC（`0x86000005`..`0x86000008`）：`status` 查询状态，`probe` 非复位试探设时/启用/喂狗/关闭链路，`bite [ms]`（100..30000 ms，默认 2000）在刷盘 `logfs` 后启用硬件看门狗并死循环等待硬件咬死触发以验证复位行为 |
 | `fastboot oem boot-wdog [0\|1\|default]` | 查询或持久化切换启动阶段 Gunyah 硬件看门狗保护开关（写入 `misc + 0x1000`，默认随设备能力：Xiaomi 15 Pro 默认开启以防卡第一屏烧屏且咬死后通过 Minidump 自动硬重启，TB522 默认关闭因咬死会进入 900E 挂起；进入 Fastboot UI、引导 ESP、`ExitBootServices()`、`Reboot` 与 `Shutdown` 前均会严格撤防） |
+| `fastboot oem avb2-passthrough [0\|1]` | 查询或请求切换 `AVB2` 透传模式（仅检测到 `vbmeta` 时允许开启；切换变更与 `flashing unlock` 相同，会在设备屏幕弹出两步确认页，需按音量键与电源键确认后生效并持久化至 `misc + 0x1000`；`AVB2` 下关闭时拒绝启动 Android） |
+| `fastboot oem noavb-orange [0\|1]` | 查询或请求切换 `NO_AVB` 真实 `ORANGE` 模式（仅 `NO_AVB` + 已解锁 + 有效 `DeviceInfo` 时允许开启；切换变更同样需在设备屏幕两步确认后持久化至 `misc + 0x1000`，保持一/二阶段 EROFS `fstab` 去 `avb`） |
 | `fastboot reboot bootloader` | 通过 `PM_PON_SOFT_SPARE` 冷重启进入原厂 ABL Fastboot |
 | `fastboot continue` | 退出当前 Fastboot 菜单并继续引导默认启动目标 |
 | `fastboot getvar gserialno` | 读取从 `oemowninfo` 解析的设备 GSN |
@@ -308,6 +310,9 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot getvar log-display` | 读取 `misc` 中持久化的 `LinuxLoader` 屏幕日志输出开关状态：`yes` / `no` |
 | `fastboot getvar record-early-klog` | 读取 `misc` 中持久化的 `t=0` 早期内核 `ramoops` 录制开关状态：`yes` / `no` |
 | `fastboot getvar boot-wdog` | 查询启动阶段 Gunyah 硬件看门狗保护有效状态及来源：`on (default)`、`off (default)`、`on (override)` 或 `off (override)` |
+| `fastboot getvar avb2-passthrough` | 查询 `misc` 中持久化的 `AVB2` 透传模式开关：`yes` / `no` |
+| `fastboot getvar noavb-orange` | 查询 `misc` 中持久化的 `NO_AVB` 真实 `ORANGE` 模式开关：`yes` / `no` |
+| `fastboot getvar vb-mode` | 查询当前生效的 Verified Boot 模式：`avb2-passthrough`、`avb2-blocked`、`noavb-orange` 或 `noavb-green` |
 | `fastboot getvar trailing-boot` | 查询当前活动槽位尾随内核的存在性、有效大小、头版本与偏移 |
 | `fastboot getvar primary-boot-os` | 查询持久化默认启动目标：`fastboot`、`esp` 或 `android` |
 | `fastboot getvar oem-rot-status` | 查询 `NO_AVB` OEM RoT 状态：`ok`、`unlocked`、`fallback` 或 `error` |

@@ -186,6 +186,9 @@ STATIC CHAR8 LogDisplayStr[MAX_RSP_SIZE] = "yes";
 STATIC CHAR8 RecordEarlyKlogStr[8] = "no";
 STATIC CHAR8 BootWdogVarStr[24] = "off (default)";
 STATIC CHAR8 UiLangVarStr[8] = "en";
+STATIC CHAR8 Avb2PassthroughVarStr[8] = "no";
+STATIC CHAR8 NoAvbOrangeVarStr[8] = "no";
+STATIC CHAR8 VbModeVarStr[24] = "noavb-green";
 STATIC CHAR8 TrailingBootVarStr[MAX_RSP_SIZE] = "absent";
 STATIC CHAR8 PrimaryBootOsVarStr[MAX_RSP_SIZE] = "fastboot";
 STATIC CHAR8 OemRotStatusStr[32] = "unknown";
@@ -286,6 +289,11 @@ STATIC VOID
 RefreshTrailingBootVars (VOID);
 STATIC VOID
 RefreshPostAblMiscVars (VOID);
+#if (defined(ENABLE_DEVICE_CRITICAL_LOCK_UNLOCK_CMDS) ||                       \
+     defined(ENABLE_UPDATE_PARTITIONS_CMDS))
+STATIC UINT8
+is_display_supported (VOID);
+#endif
 STATIC BOOLEAN
 ParseTrailingBootFlashTarget (
   IN  CONST CHAR16 *PartName,
@@ -2993,7 +3001,7 @@ RefreshOemRotVars (VOID)
 
   ZeroMem (&RotInfo, sizeof (RotInfo));
   Status = InspectNoAvbOemRot (NULL, 0, &RotInfo);
-  if (EFI_ERROR (Status) || !RotInfo.HasPublicKey) {
+  if (EFI_ERROR (Status)) {
     AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "error");
     AsciiStrCpyS (OemRotSourceStr, sizeof (OemRotSourceStr), "none");
     AsciiStrCpyS (OemRotPkLenStr, sizeof (OemRotPkLenStr), "0");
@@ -3005,7 +3013,34 @@ RefreshOemRotVars (VOID)
     return;
   }
 
-  if (!RotInfo.FromOemPartition) {
+  if (RotInfo.Avb2Mode) {
+    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr),
+                  RotInfo.Avb2PassthroughActive ? "avb2-passthrough" : "avb2-blocked");
+    AsciiStrCpyS (OemRotSourceStr, sizeof (OemRotSourceStr), "stock-abl-avb2");
+    AsciiStrCpyS (OemRotPkLenStr, sizeof (OemRotPkLenStr), "0");
+    OemRotPkSha256Str[0] = '\0';
+    OemRotDigestSha256Str[0] = '\0';
+    AsciiStrCpyS (OemRotOsVerStr, sizeof (OemRotOsVerStr), "0x0");
+    AsciiStrCpyS (OemRotSplStr, sizeof (OemRotSplStr), "0x0");
+    AsciiStrCpyS (OemRotFrsStr, sizeof (OemRotFrsStr), "stock-abl");
+    return;
+  }
+
+  if (!RotInfo.HasPublicKey) {
+    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "error");
+    AsciiStrCpyS (OemRotSourceStr, sizeof (OemRotSourceStr), "none");
+    AsciiStrCpyS (OemRotPkLenStr, sizeof (OemRotPkLenStr), "0");
+    OemRotPkSha256Str[0] = '\0';
+    OemRotDigestSha256Str[0] = '\0';
+    AsciiStrCpyS (OemRotOsVerStr, sizeof (OemRotOsVerStr), "0x0");
+    AsciiStrCpyS (OemRotSplStr, sizeof (OemRotSplStr), "0x0");
+    AsciiStrCpyS (OemRotFrsStr, sizeof (OemRotFrsStr), "unknown");
+    return;
+  }
+
+  if (RotInfo.NoAvbOrangeActive) {
+    AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "orange");
+  } else if (!RotInfo.FromOemPartition) {
     AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "fallback");
   } else if (RotInfo.IsUnlocked) {
     AsciiStrCpyS (OemRotStatusStr, sizeof (OemRotStatusStr), "unlocked");
@@ -3117,6 +3152,17 @@ RefreshUiLangVar (VOID)
 }
 
 STATIC VOID
+RefreshVbModeVars (VOID)
+{
+  AsciiStrCpyS (Avb2PassthroughVarStr, sizeof (Avb2PassthroughVarStr),
+                IsAvb2PassthroughEnabled () ? "yes" : "no");
+  AsciiStrCpyS (NoAvbOrangeVarStr, sizeof (NoAvbOrangeVarStr),
+                IsNoAvbOrangeModeEnabled () ? "yes" : "no");
+  AsciiStrCpyS (VbModeVarStr, sizeof (VbModeVarStr),
+                GetEffectiveVerifiedBootModeName ());
+}
+
+STATIC VOID
 RefreshPostAblMiscVars (VOID)
 {
   AsciiStrCpyS (LogDisplayStr, sizeof (LogDisplayStr),
@@ -3125,6 +3171,7 @@ RefreshPostAblMiscVars (VOID)
                 IsRecordEarlyKlogEnabled () ? "yes" : "no");
   RefreshBootWdogVar ();
   RefreshUiLangVar ();
+  RefreshVbModeVars ();
   RefreshTrailingBootVars ();
   RefreshFastbootMenuLanguage ();
 }
@@ -3680,6 +3727,7 @@ STATIC VOID UpdateGetVarVariable (VOID)
                IsChargingScreenEnable ());
   AsciiSPrint (OffModeCharge, sizeof (OffModeCharge), "%d",
                IsChargingScreenEnable ());
+  RefreshVbModeVars ();
   RefreshTrailingBootVars ();
 }
 
@@ -4590,8 +4638,31 @@ CmdOemVerifyOemRot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
                (SlotAscii[0] != '\0') ? SlotAscii : "none");
   SendFastbootInfoLine (Line);
 
-  AsciiSPrint (Line, sizeof (Line), "device_state: %a (noavb_color=green)",
-               RotInfo.IsUnlocked ? "unlocked" : "locked");
+  AsciiSPrint (Line, sizeof (Line), "vb_mode: %a",
+               GetEffectiveVerifiedBootModeName ());
+  SendFastbootInfoLine (Line);
+
+  if (RotInfo.Avb2Mode) {
+    AsciiSPrint (Line, sizeof (Line), "device_state: %a (avb2=%a)",
+                 RotInfo.IsUnlocked ? "unlocked" : "locked",
+                 RotInfo.Avb2PassthroughActive ? "passthrough" : "blocked");
+    SendFastbootInfoLine (Line);
+    AsciiSPrint (Line, sizeof (Line), "oem_pk_source: %a",
+                 (RotInfo.SourceName[0] != '\0') ? RotInfo.SourceName : "stock-abl-avb2");
+    SendFastbootInfoLine (Line);
+    if (RotInfo.Avb2PassthroughActive) {
+      SendFastbootInfoLine ("result: PASS (AVB2 Passthrough active)");
+      FastbootOkay ("AVB2 Passthrough active");
+    } else {
+      SendFastbootInfoLine ("result: FAIL (AVB2 blocked; passthrough OFF)");
+      FastbootFail ("AVB2 Passthrough is OFF");
+    }
+    return;
+  }
+
+  AsciiSPrint (Line, sizeof (Line), "device_state: %a (noavb_color=%a)",
+               RotInfo.IsUnlocked ? "unlocked" : "locked",
+               RotInfo.NoAvbOrangeActive ? "orange" : "green");
   SendFastbootInfoLine (Line);
 
   AsciiSPrint (Line, sizeof (Line), "oem_pk_source: %a",
@@ -4613,6 +4684,12 @@ CmdOemVerifyOemRot (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
 
   AsciiSPrint (Line, sizeof (Line), "frs_devinfo: %a", OemRotFrsStr);
   SendFastbootInfoLine (Line);
+
+  if (RotInfo.NoAvbOrangeActive) {
+    SendFastbootInfoLine ("result: PASS (NO_AVB ORANGE active)");
+    FastbootOkay ("NO_AVB ORANGE PASS");
+    return;
+  }
 
   if (!RotInfo.HasTrailingBootAvb || (RotInfo.TrailingBootPkLen == 0)) {
     SendFastbootInfoLine ("trailing_boot_pk: absent");
@@ -5085,6 +5162,152 @@ CmdOemWdogTest (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
   }
 
   FastbootFail ("Usage: fastboot oem wdog-test [status|probe|bite [ms]]");
+}
+
+STATIC VOID
+CmdOemAvb2Passthrough (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8       ArgBuf[32];
+  CHAR8       RspBuf[MAX_RSP_SIZE];
+  CONST CHAR8 *Ptr;
+  BOOLEAN     TargetEnable;
+  EFI_STATUS  Status;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  RefreshVbModeVars ();
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    AsciiSPrint (RspBuf, sizeof (RspBuf),
+                 "avb2-passthrough: %a (mode=%a)",
+                 Avb2PassthroughVarStr, VbModeVarStr);
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if (*Ptr == '\0') {
+    AsciiSPrint (RspBuf, sizeof (RspBuf),
+                 "avb2-passthrough: %a (mode=%a)",
+                 Avb2PassthroughVarStr, VbModeVarStr);
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  if (AsciiStrCmp (Ptr, "0") == 0) {
+    TargetEnable = FALSE;
+  } else if (AsciiStrCmp (Ptr, "1") == 0) {
+    TargetEnable = TRUE;
+  } else {
+    FastbootFail ("Usage: fastboot oem avb2-passthrough [0|1]");
+    return;
+  }
+
+  if (TargetEnable && !IsAvb2ModeDetected ()) {
+    FastbootFail ("AVB2 not detected (vbmeta absent)");
+    return;
+  }
+
+  if (IsAvb2PassthroughEnabled () == TargetEnable) {
+    AsciiSPrint (RspBuf, sizeof (RspBuf),
+                 "avb2-passthrough: already %u",
+                 TargetEnable ? 1U : 0U);
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  if (!is_display_supported () || !IsEnableDisplayMenuFlagSupported ()) {
+    FastbootFail ("On-device confirmation unavailable: display menu disabled");
+    return;
+  }
+
+  Status = DisplayVbModeConfirmMenu (DISPLAY_MENU_CONFIRM_AVB2_PASSTHROUGH,
+                                     TargetEnable);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to display AVB2 Passthrough confirm menu");
+    return;
+  }
+
+  SendFastbootInfoLine ("Please confirm on device screen (Volume + Power)");
+  FastbootOkay ("Waiting for on-device confirmation");
+}
+
+STATIC VOID
+CmdOemNoAvbOrange (CONST CHAR8 *Arg, VOID *Data, UINT32 Size)
+{
+  CHAR8       ArgBuf[32];
+  CHAR8       RspBuf[MAX_RSP_SIZE];
+  CONST CHAR8 *Ptr;
+  BOOLEAN     TargetEnable;
+  EFI_STATUS  Status;
+
+  if ((Arg != NULL) && (Arg[0] != '\0') && (Arg[0] != ' ')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  RefreshVbModeVars ();
+  if ((Arg == NULL) || (Arg[0] == '\0')) {
+    AsciiSPrint (RspBuf, sizeof (RspBuf),
+                 "noavb-orange: %a (mode=%a)",
+                 NoAvbOrangeVarStr, VbModeVarStr);
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  Ptr = OemArgTrim (Arg, ArgBuf, sizeof (ArgBuf));
+  if (*Ptr == '\0') {
+    AsciiSPrint (RspBuf, sizeof (RspBuf),
+                 "noavb-orange: %a (mode=%a)",
+                 NoAvbOrangeVarStr, VbModeVarStr);
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  if (AsciiStrCmp (Ptr, "0") == 0) {
+    TargetEnable = FALSE;
+  } else if (AsciiStrCmp (Ptr, "1") == 0) {
+    TargetEnable = TRUE;
+  } else {
+    FastbootFail ("Usage: fastboot oem noavb-orange [0|1]");
+    return;
+  }
+
+  if (TargetEnable) {
+    if (IsAvb2ModeDetected ()) {
+      FastbootFail ("NO_AVB not active (vbmeta present)");
+      return;
+    }
+    if (!IsNoAvbRealOrangeEligible ()) {
+      FastbootFail ("Requires unlocked (ORANGE) device with valid DeviceInfo");
+      return;
+    }
+  }
+
+  if (IsNoAvbOrangeModeEnabled () == TargetEnable) {
+    AsciiSPrint (RspBuf, sizeof (RspBuf),
+                 "noavb-orange: already %u",
+                 TargetEnable ? 1U : 0U);
+    FastbootOkay (RspBuf);
+    return;
+  }
+
+  if (!is_display_supported () || !IsEnableDisplayMenuFlagSupported ()) {
+    FastbootFail ("On-device confirmation unavailable: display menu disabled");
+    return;
+  }
+
+  Status = DisplayVbModeConfirmMenu (DISPLAY_MENU_CONFIRM_NOAVB_ORANGE,
+                                     TargetEnable);
+  if (EFI_ERROR (Status)) {
+    FastbootFail ("Failed to display NO_AVB ORANGE confirm menu");
+    return;
+  }
+
+  SendFastbootInfoLine ("Please confirm on device screen (Volume + Power)");
+  FastbootOkay ("Waiting for on-device confirmation");
 }
 
 STATIC VOID
@@ -6540,6 +6763,8 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
       {"oem super-partition-state", CmdOemSuperPartitionState},
       {"oem wdog-test", CmdOemWdogTest},
       {"oem boot-wdog", CmdOemBootWdog},
+      {"oem avb2-passthrough", CmdOemAvb2Passthrough},
+      {"oem noavb-orange", CmdOemNoAvbOrange},
 #if HIBERNATION_SUPPORT_NO_AES
       {"oem golden-snapshot", CmdGoldenSnapshot},
 #endif
@@ -6577,6 +6802,10 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   FastbootPublishVar ("boot-wdog", BootWdogVarStr);
   RefreshUiLangVar ();
   FastbootPublishVar ("ui-lang", UiLangVarStr);
+  RefreshVbModeVars ();
+  FastbootPublishVar ("avb2-passthrough", Avb2PassthroughVarStr);
+  FastbootPublishVar ("noavb-orange", NoAvbOrangeVarStr);
+  FastbootPublishVar ("vb-mode", VbModeVarStr);
   RefreshTrailingBootVars ();
   FastbootPublishVar ("trailing-boot", TrailingBootVarStr);
   FastbootPublishVar ("primary-boot-os", PrimaryBootOsVarStr);

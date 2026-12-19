@@ -19,6 +19,9 @@ typedef struct {
   BOOLEAN HasTrailingBootAvb;
   BOOLEAN TrailingBootPkMatchesOem;
   BOOLEAN FrsSeedPresent;
+  BOOLEAN Avb2Mode;
+  BOOLEAN Avb2PassthroughActive;
+  BOOLEAN NoAvbOrangeActive;
   UINT8   FdrFlag;
   CHAR8   SourceName[NO_AVB_ROT_SRC_MAX_LEN];
   UINT32  PublicKeyLen;
@@ -33,6 +36,13 @@ typedef struct {
 
 BOOLEAN IsEnableDisplayMenuFlagSupported (VOID);
 BOOLEAN IsDynamicPartitionSupport (VOID);
+BOOLEAN IsStockAblUnlockedHandoff (VOID);
+BOOLEAN HasStockAblVerifiedBootHandoff (VOID);
+BOOLEAN IsAvb2ModeDetected (VOID);
+BOOLEAN IsAvb2PassthroughActive (VOID);
+BOOLEAN IsNoAvbRealOrangeEligible (VOID);
+BOOLEAN IsNoAvbRealOrangeActive (VOID);
+CONST CHAR8 *GetEffectiveVerifiedBootModeName (VOID);
 
 EFI_STATUS InspectNoAvbOemRot (
   IN  CONST VOID          *BootBuf OPTIONAL,

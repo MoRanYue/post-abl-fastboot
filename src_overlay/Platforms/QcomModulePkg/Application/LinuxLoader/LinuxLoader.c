@@ -482,6 +482,8 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   }
   DisplayBootExecutingOverlay ();
 
+  CaptureStockAblHandoff ();
+
   // Initialize verified boot & Read Device Info (non-fatal)
   Status = DeviceInfoInit ();
   if (Status != EFI_SUCCESS) {

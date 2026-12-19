@@ -103,6 +103,7 @@ typedef struct {
   BOOLEAN          IsUnlocked;
   BOOLEAN          IsUnlockCritical;
   BOOLEAN          AllowUnlock;
+  BOOLEAN          Avb2Mode;
   UINT32           DeviceInfoSource; /* DEVICE_INFO_SOURCE */
   CHAR8            CurrentSlot[8];   /* "_a", "_b", "" */
   UINT8            PrimaryBootTarget;
@@ -1379,6 +1380,25 @@ EFI_STATUS ReadTrailingBootMeta (
   return EFI_NOT_FOUND;
 }
 
+BOOLEAN IsStockAblUnlockedHandoff (VOID) { return gCfg.Avb2Mode && gCfg.IsUnlocked; }
+BOOLEAN HasStockAblVerifiedBootHandoff (VOID) { return gCfg.Avb2Mode; }
+BOOLEAN IsAvb2ModeDetected (VOID) { return gCfg.Avb2Mode; }
+BOOLEAN IsAvb2PassthroughActive (VOID) { return gCfg.Avb2Mode && IsAvb2PassthroughEnabled (); }
+BOOLEAN IsNoAvbRealOrangeEligible (VOID) {
+  return !gCfg.Avb2Mode && gCfg.IsUnlocked &&
+         (gCfg.DeviceInfoSource == DEVICE_INFO_SOURCE_RPMB ||
+          gCfg.DeviceInfoSource == DEVICE_INFO_SOURCE_DEVINFO_PART);
+}
+BOOLEAN IsNoAvbRealOrangeActive (VOID) {
+  return IsNoAvbRealOrangeEligible () && IsNoAvbOrangeModeEnabled ();
+}
+CONST CHAR8 *GetEffectiveVerifiedBootModeName (VOID) {
+  if (gCfg.Avb2Mode) {
+    return IsAvb2PassthroughEnabled () ? "avb2-passthrough" : "avb2-blocked";
+  }
+  return IsNoAvbRealOrangeActive () ? "noavb-orange" : "noavb-green";
+}
+
 EFI_STATUS InspectNoAvbOemRot (
   IN  CONST VOID          *BootBuf OPTIONAL,
   IN  UINTN               BootSize,
@@ -1853,6 +1873,7 @@ static void SetConfigKV (const char *Key, const char *Val) {
   else if (strcmp (Key, "is_unlocked") == 0) gCfg.IsUnlocked = ParseBoolVal (Val);
   else if (strcmp (Key, "is_unlock_critical") == 0) gCfg.IsUnlockCritical = ParseBoolVal (Val);
   else if (strcmp (Key, "allow_unlock") == 0) gCfg.AllowUnlock = ParseBoolVal (Val);
+  else if (strcmp (Key, "avb2_mode") == 0) gCfg.Avb2Mode = ParseBoolVal (Val);
   else if (strcmp (Key, "device_info_source") == 0) {
     if (strcmp (Val, "devinfo") == 0) gCfg.DeviceInfoSource = DEVICE_INFO_SOURCE_DEVINFO_PART;
     else if (strcmp (Val, "defaults") == 0) gCfg.DeviceInfoSource = DEVICE_INFO_SOURCE_DEFAULTS;

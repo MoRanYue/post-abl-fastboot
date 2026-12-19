@@ -684,6 +684,13 @@ def verify_universal_core(
         b"wdog-bite\x00",
         b"oem boot-wdog\x00",
         b"boot-wdog\x00",
+        b"oem avb2-passthrough\x00",
+        b"oem noavb-orange\x00",
+        b"avb2-passthrough\x00",
+        b"noavb-orange\x00",
+        b"vb-mode\x00",
+        b"AVB2 boot blocked: AVB2 Passthrough is OFF",
+        b"AVB2 Passthrough: loaded",
         b"ShutdownUefiBootServices: HW WDOG guard disarmed",
         b"LinuxLoader: HW WDOG guard disarmed for Fastboot UI",
         b"BootFromEsp: HW WDOG guard disarmed",
@@ -780,6 +787,8 @@ def verify_universal_core(
         "PABL-FB 正在运行 - 若卡屏超过 30 秒，请长按电源键 + 音量减强制重启".encode("utf-8") + b"\x00",
         b"BootExecutingBanner:",
         b"Avoid flashing between 00:00 and 06:00!",
+        b"androidboot.verifiedbootstate=green\x00",
+        b"androidboot.verifiedbootstate=orange\x00",
     ]
     if banner_model:
         core_ll_strings.append(banner_model.encode("ascii") + b"\x00")
@@ -813,7 +822,6 @@ def verify_universal_core(
         b"ramoops.mem_address=0xf3000000",
         b"pakala_ramoops@f3000000",
         b"tb522fastboot",
-        b"androidboot.verifiedbootstate=orange",
         b"boot-trailing-auth",
         b"boot-linux-addr",
         b"boot-linux-dt",

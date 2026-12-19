@@ -76,3 +76,26 @@
 在 Post-ABL Fastboot 下可直接执行 `fastboot oem verify-oem-rot` 与 `fastboot getvar oem-rot-status` / `oem-rot-pk-sha256` / `oem-rot-digest-sha256` / `oem-rot-frs` 检查实际将送入 KeyMint 的公钥来源、SHA-256 指纹、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态以及尾随内核公钥是否被正确覆写为 OEM 公钥；Fastboot 菜单 Device Info 中的 `Trailing Boot -` 行也会实时展示当前活动槽位尾随内核存在性与 OEM 公钥匹配状态（匹配为绿色、缺失内核为黄色告警、公钥不匹配或异常为红色告警）。
 
 进入 Android 系统或连接调试环境后，可运行 `python scripts/verify_oem_rot.py`（支持 `--mode fastboot`、`--mode adb`、`--mode auto` 及可选 `--stock-vbmeta <img_path>`），离线与在线校验 `ro.boot.*` 属性、`oem-rot-frs` 状态、设备侧 `vbmeta_system_<slot>` 的 `AVB0` 公钥、`logfs` 内最新 `FBLOG*.TXT` 的 `NoAVB KeyMint:`（含 `KeyMasterGetFRSAndUDS -> Success` 与 `VBSendMilestone`）注入结果，并在具备 root 权限时解码 `/metadata/vold/metadata_encryption/key/keymaster_key_blob` 的 `KMKD` 版本标签。
+
+## AVB2 透传模式与 NO_AVB 真实 ORANGE 模式
+
+针对已解锁（`ORANGE`）设备希望在不丢失原厂用户数据的前提下使用 PABL-FB，固件额外提供两种持久化可选模式（均保存在 `misc + 0x1000` 的 `POST_ABL_MISC_CFG` 中，默认全部关闭，切换正反方向均需设备端两步按键确认）：
+
+### AVB2 透传模式（`avb2-passthrough`，保留 `vbmeta_a`）
+
+- 适用条件：设备保持 `vbmeta_a` / `vbmeta` 存在（`GetAVBVersion() == AVB_2`），原厂 ABL 在移交控制权给 PABL-FB 前已完整执行 `LoadImageAndAuthVB2()` 并推进 KeyMint、SPU、FRS、`VBSendMilestone` 与 Gunyah RM 里程碑。
+- 开启后行为：PABL-FB 走 `LoadImageAvb2Passthrough()`，直接通过 `LoadImageNoAuth()` 加载尾随 `boot`、`vendor_boot`、`init_boot` 与 `dtbo`，跳过 `avb_slot_verify`、KeyMint/SPU/FRS/Milestone 二次注入、`DisplayVerifiedBootScreen` 与 `pvmfw` 注册，并原样透传原厂 ABL 注入的 `bootconfig`（`verifiedbootstate=orange`、`vbmeta.*` 等）；`ShouldStripFirstStageAvb()` 在 `AVB_2` 下保持 `FALSE`，不修改 `fstab`。
+- 关闭时安全护栏：处于 `AVB_2` 但 `avb2-passthrough` 为关闭状态时，PABL-FB 拒绝启动 Android 并退回菜单（不调用 `LoadImageAndAuthVB2()`，也不会将槽位标记为不可启动），防止误用原厂 `ORANGE` 状态影响基于 `GREEN / NO_AVB` 加密的用户数据。
+- `DeviceInfo` 只读校正：`AVB_2` 下因原厂 ABL 已发 Milestone 导致 RPMB 不可读写，当回退为 `DEVICE_INFO_SOURCE_DEFAULTS` 且 `IsStockAblUnlockedHandoff()` 检测到 `androidboot.vbmeta.device_state=unlocked` 或 `androidboot.verifiedbootstate=orange` 时，将内存 `is_unlocked` 校正为 `TRUE` 以如实展示解锁态，同时保持 `is_unlock_critical` 为 `FALSE`。
+- 实机注意事项：
+  - 由于原厂 ABL 已锁定 RPMB，透传模式下 `oem clearindex`、`oem toggle-region` 与 `RPMB Operations` 写操作不可用。
+  - 若原厂 `vbmeta_a` 通过链式分区引用 `boot` 且未附带 `com.android.build.boot.os_version`，原厂 ABL 会回退读取 PABL-FB 镜像头的 `os_version` / `os_patch_level`（目前设备配置默认值低于 Android 15/16/17 正式版本），以及在 `libavb` 中可能受物理 `boot` 末尾缺失 `AVBf` 影响；真机使用前需先核验 `StockABL bootconfig` 日志与目标机型的镜像头版本基线。
+
+### NO_AVB 真实 ORANGE 模式（`noavb-orange`，缺失 `vbmeta_a` 且已解锁）
+
+- 适用条件与双重硬门控：仅当同时满足 `GetAVBVersion() == NO_AVB`、`IsUnlocked() == TRUE` 且 `DevInfoSource` 为 `rpmb` 或 `devinfo-part` 时，主菜单和 `oem noavb-orange 1` 才允许开启。`ProvisionKeyMintForNoAvb()` 与 `BootLinux.c` 在启动注入点再次校验 `IsUnlocked()`；已锁定（`GREEN`）设备始终强制走 `GREEN / Locked` 路径，绝不传入非 `GREEN` 颜色。
+- 开启后行为：
+  - KeyMint 注入使用 `Data.Color = ORANGE`、`Data.IsUnlocked = TRUE`、`Data.PublicKey = NULL`、`Data.PublicKeyLength = 0`（对应 `RotDigest = SHA256(0x01)` 与全零 `BootStateDigest`），仍提取尾随 `boot` 的 `OsVer`/`SPL` 与 VBH，并继续调用 `SetVerifiedBootHash()`（联动 SPU）、`KeyMasterGetFRSAndUDS()`（`kDiceModeDebug`）与 `VBSendMilestone()`。
+  - `bootconfig` 同步写入 `androidboot.verifiedbootstate=orange` 与 `androidboot.vbmeta.device_state=unlocked`（其余 `keymaster=1`、`vbmeta.*`、`digest` 保持一致）。
+  - 一阶段 `fstab` 去 `avb` 与二阶段只读 EROFS `/vendor/etc/fstab.qcom` 剥离保持现有方案不变，以确保 `/dataext` 与全部 vendor 分区正常挂载。
+- 关于 `SetFuse` 的说明：`KeymasterClient.c` 在 `Color != GREEN` 时调用的 `TZ_BLOW_SW_FUSE_ID`（`TZ_HLOS_IMG_TAMPER_FUSE` / `TZ_HLOS_TAMPER_NOTIFY_FUSE`）为当次启动有效的 QSEE 软件状态位，与原厂 ABL 在已解锁设备上的每次开机行为一致；锁定设备上仍严禁传入非 `GREEN` 状态。

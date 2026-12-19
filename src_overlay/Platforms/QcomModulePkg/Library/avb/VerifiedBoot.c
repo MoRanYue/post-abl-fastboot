@@ -39,6 +39,7 @@
 #include "KeymasterClient.h"
 #include "libavb/libavb.h"
 #include <FastbootLib/FastbootCmds.h>
+#include <Library/FastbootMenu.h>
 #include <Library/MenuKeysDetection.h>
 #include <Library/TrailingBoot.h>
 #include <Library/VerifiedBootMenu.h>
@@ -95,33 +96,26 @@ typedef struct {
   AvbSlotVerifyData *SlotData;
 } VB2Data;
 
-#if VERIFIED_BOOT_ENABLED
 BOOLEAN Is_VERIFIED_BOOT_2 (VOID)
 {
-  UINT32 PtnCount;
+  UINT32 PtnCount = 0;
   INT32 PtnIdx;
   INT32 PtnIdx_a;
   GetPartitionCount (&PtnCount);
   PtnIdx_a = GetPartitionIndex ((CHAR16 *)L"vbmeta_a");
 
-  if (PtnIdx_a < PtnCount &&
-      PtnIdx_a != INVALID_PTN) {
-      return TRUE;
+  if (PtnIdx_a != INVALID_PTN &&
+      (UINT32)PtnIdx_a < PtnCount) {
+    return TRUE;
   } else {
-      PtnIdx = GetPartitionIndex ((CHAR16 *)L"vbmeta");
-      if (PtnIdx < PtnCount &&
-      PtnIdx != INVALID_PTN) {
+    PtnIdx = GetPartitionIndex ((CHAR16 *)L"vbmeta");
+    if (PtnIdx != INVALID_PTN &&
+        (UINT32)PtnIdx < PtnCount) {
       return TRUE;
     }
   }
   return FALSE;
 }
-#else
-BOOLEAN Is_VERIFIED_BOOT_2 (VOID)
-{
-  return FALSE;
-}
-#endif
 
 UINT32
 GetAVBVersion ()
@@ -141,6 +135,46 @@ BOOLEAN
 VerifiedBootEnbled ()
 {
   return (GetAVBVersion () > NO_AVB);
+}
+
+BOOLEAN
+IsAvb2ModeDetected (VOID)
+{
+  return (GetAVBVersion () == AVB_2);
+}
+
+BOOLEAN
+IsAvb2PassthroughActive (VOID)
+{
+  return IsAvb2ModeDetected () && IsAvb2PassthroughEnabled ();
+}
+
+BOOLEAN
+IsNoAvbRealOrangeEligible (VOID)
+{
+  DEVICE_INFO_SOURCE Src = GetDeviceInfoSource ();
+  return (GetAVBVersion () == NO_AVB) &&
+         IsUnlocked () &&
+         ((Src == DEVICE_INFO_SOURCE_RPMB) ||
+          (Src == DEVICE_INFO_SOURCE_DEVINFO_PART));
+}
+
+BOOLEAN
+IsNoAvbRealOrangeActive (VOID)
+{
+  return IsNoAvbRealOrangeEligible () && IsNoAvbOrangeModeEnabled ();
+}
+
+CONST CHAR8 *
+GetEffectiveVerifiedBootModeName (VOID)
+{
+  if (IsAvb2ModeDetected ()) {
+    return IsAvb2PassthroughEnabled () ? "avb2-passthrough" : "avb2-blocked";
+  }
+  if (IsNoAvbRealOrangeActive ()) {
+    return "noavb-orange";
+  }
+  return "noavb-green";
 }
 
 STATIC EFI_STATUS
@@ -1329,6 +1363,9 @@ InspectNoAvbOemRot (
 
   ZeroMem (OutInfo, sizeof (*OutInfo));
   OutInfo->IsUnlocked = IsUnlocked ();
+  OutInfo->Avb2Mode = IsAvb2ModeDetected ();
+  OutInfo->Avb2PassthroughActive = IsAvb2PassthroughActive ();
+  OutInfo->NoAvbOrangeActive = IsNoAvbRealOrangeActive ();
 
   OemPkBuf = AllocateZeroPool (NO_AVB_MAX_OEM_PK_SIZE);
   BootPkBuf = AllocateZeroPool (NO_AVB_MAX_OEM_PK_SIZE);
@@ -1342,10 +1379,30 @@ InspectNoAvbOemRot (
     return EFI_OUT_OF_RESOURCES;
   }
 
-  if (!EFI_ERROR (ResolveNoAvbOemPublicKey (OemPkBuf, NO_AVB_MAX_OEM_PK_SIZE,
-                                            &OemPkLen, OutInfo->SourceName,
-                                            sizeof (OutInfo->SourceName))) &&
-      (OemPkLen > 0)) {
+  if (OutInfo->NoAvbOrangeActive) {
+    UINT8        UnlockedFlag = 1U;
+    AvbSHA256Ctx RotCtx;
+
+    OutInfo->FromOemPartition = FALSE;
+    OutInfo->HasPublicKey = TRUE;
+    OutInfo->PublicKeyLen = 0;
+    ZeroMem (OutInfo->PublicKeySha256, sizeof (OutInfo->PublicKeySha256));
+    AsciiStrCpyS (OutInfo->SourceName, sizeof (OutInfo->SourceName),
+                  "orange-unlocked");
+    avb_sha256_init (&RotCtx);
+    avb_sha256_update (&RotCtx, &UnlockedFlag, sizeof (UnlockedFlag));
+    CopyMem (OutInfo->RotDigestSha256, avb_sha256_final (&RotCtx),
+             AVB_SHA256_DIGEST_SIZE);
+  } else if (OutInfo->Avb2Mode) {
+    OutInfo->FromOemPartition = FALSE;
+    OutInfo->HasPublicKey = FALSE;
+    OutInfo->PublicKeyLen = 0;
+    AsciiStrCpyS (OutInfo->SourceName, sizeof (OutInfo->SourceName),
+                  "stock-abl-avb2");
+  } else if (!EFI_ERROR (ResolveNoAvbOemPublicKey (OemPkBuf, NO_AVB_MAX_OEM_PK_SIZE,
+                                                   &OemPkLen, OutInfo->SourceName,
+                                                   sizeof (OutInfo->SourceName))) &&
+             (OemPkLen > 0)) {
     OutInfo->FromOemPartition = TRUE;
     OutInfo->HasPublicKey = TRUE;
     OutInfo->PublicKeyLen = OemPkLen;
@@ -1375,7 +1432,7 @@ InspectNoAvbOemRot (
     OutInfo->TrailingBootPkMatchesOem = TRUE;
   }
 
-  if (!OutInfo->HasPublicKey) {
+  if (!OutInfo->HasPublicKey && !OutInfo->NoAvbOrangeActive && !OutInfo->Avb2Mode) {
     if (BootPkLen > 0) {
       OutInfo->HasPublicKey = TRUE;
       OutInfo->PublicKeyLen = BootPkLen;
@@ -1440,6 +1497,7 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   BOOLEAN      HaveAvbFtr = FALSE;
   BOOLEAN      FromOemPartition = FALSE;
   BOOLEAN      BootPkMatchesOem = FALSE;
+  BOOLEAN      UseRealOrange = IsNoAvbRealOrangeActive ();
   UINT8        *OemPkBuf = NULL;
   UINT8        *BootPkBuf = NULL;
   UINT32       OemPkLen = 0;
@@ -1466,14 +1524,24 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   PkSource[0] = '\0';
   mNoAvbVbhValid = FALSE;
   mNoAvbVbmetaSize = 0;
-  /* Never pass Color != GREEN to avoid triggering SetFuse in KeyMasterSetRotAndBootState. */
-  Data.Color = GREEN;
-  Data.IsUnlocked = FALSE;
+  /* Never pass Color != GREEN on locked devices to avoid triggering SetFuse. */
+  if (UseRealOrange && IsUnlocked ()) {
+    Data.Color = ORANGE;
+    Data.IsUnlocked = TRUE;
+    Data.PublicKey = NULL;
+    Data.PublicKeyLength = 0;
+    AsciiStrCpyS (PkSource, sizeof (PkSource), "orange-unlocked");
+  } else {
+    UseRealOrange = FALSE;
+    Data.Color = GREEN;
+    Data.IsUnlocked = FALSE;
+  }
 
   OemPkBuf = AllocateZeroPool (NO_AVB_MAX_OEM_PK_SIZE);
   BootPkBuf = AllocateZeroPool (NO_AVB_MAX_OEM_PK_SIZE);
 
-  if ((OemPkBuf != NULL) &&
+  if (!UseRealOrange &&
+      (OemPkBuf != NULL) &&
       !EFI_ERROR (ResolveNoAvbOemPublicKey (OemPkBuf, NO_AVB_MAX_OEM_PK_SIZE,
                                             &OemPkLen, PkSource,
                                             sizeof (PkSource))) &&
@@ -1494,22 +1562,25 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
     HaveVbh = TRUE;
   }
 
-  if (!FromOemPartition) {
-    if ((BootPkBuf != NULL) && (BootPkLen > 0)) {
-      Data.PublicKey = (CONST CHAR8 *)BootPkBuf;
-      Data.PublicKeyLength = BootPkLen;
-      AsciiStrCpyS (PkSource, sizeof (PkSource), "boot-fallback");
-    } else {
-      Data.PublicKey = (CONST CHAR8 *)FallbackPk;
-      Data.PublicKeyLength = sizeof (FallbackPk);
-      AsciiStrCpyS (PkSource, sizeof (PkSource), "static-fallback");
+  if (!UseRealOrange) {
+    if (!FromOemPartition) {
+      if ((BootPkBuf != NULL) && (BootPkLen > 0)) {
+        Data.PublicKey = (CONST CHAR8 *)BootPkBuf;
+        Data.PublicKeyLength = BootPkLen;
+        AsciiStrCpyS (PkSource, sizeof (PkSource), "boot-fallback");
+      } else {
+        Data.PublicKey = (CONST CHAR8 *)FallbackPk;
+        Data.PublicKeyLength = sizeof (FallbackPk);
+        AsciiStrCpyS (PkSource, sizeof (PkSource), "static-fallback");
+      }
+    } else if ((BootPkLen > 0) &&
+               (CompareMem (OemPkSha256, BootPkSha256, AVB_SHA256_DIGEST_SIZE) == 0)) {
+      BootPkMatchesOem = TRUE;
     }
-  } else if ((BootPkLen > 0) &&
-             (CompareMem (OemPkSha256, BootPkSha256, AVB_SHA256_DIGEST_SIZE) == 0)) {
-    BootPkMatchesOem = TRUE;
   }
 
-  SelectNoAvbOsVerAndSpl (FromOemPartition, BootPkMatchesOem,
+  SelectNoAvbOsVerAndSpl (UseRealOrange ? FALSE : FromOemPartition,
+                          UseRealOrange ? FALSE : BootPkMatchesOem,
                           FtrOsVer, FtrSpl, HdrOsVer, HdrSpl,
                           &Data.SystemVersion, &Data.SystemSecurityLevel);
 
@@ -1531,10 +1602,20 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
     mNoAvbVbhValid = TRUE;
   }
 
-  ComputePublicKeyAndRotSha256 ((CONST UINT8 *)Data.PublicKey,
-                                Data.PublicKeyLength,
-                                OemPkSha256,
-                                RotSha256);
+  if (UseRealOrange) {
+    UINT8        UnlockedFlag = 1U;
+    AvbSHA256Ctx RotCtx;
+
+    ZeroMem (OemPkSha256, sizeof (OemPkSha256));
+    avb_sha256_init (&RotCtx);
+    avb_sha256_update (&RotCtx, &UnlockedFlag, sizeof (UnlockedFlag));
+    CopyMem (RotSha256, avb_sha256_final (&RotCtx), AVB_SHA256_DIGEST_SIZE);
+  } else {
+    ComputePublicKeyAndRotSha256 ((CONST UINT8 *)Data.PublicKey,
+                                  Data.PublicKeyLength,
+                                  OemPkSha256,
+                                  RotSha256);
+  }
   BytesToHexLower (OemPkSha256, sizeof (OemPkSha256), PkHex, sizeof (PkHex));
   BytesToHexLower (RotSha256, sizeof (RotSha256), RotHex, sizeof (RotHex));
 
@@ -1601,6 +1682,47 @@ GetNoAvbProvisionedVbmetaDigest (
     *OutVbmetaSize = mNoAvbVbmetaSize;
   }
   return TRUE;
+}
+
+STATIC EFI_STATUS
+LoadImageAvb2Passthrough (BootInfo *Info)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  CHAR8 *SystemPath = NULL;
+  UINT32 SystemPathLen = 0;
+
+  Info->HasPvmFw = FALSE;
+  Info->PvmFwSizeActual = 0;
+
+  GUARD (VBAllocateCmdLine (Info));
+  GUARD (LoadImageNoAuth (Info));
+
+  DEBUG ((EFI_D_ERROR,
+          "AVB2 Passthrough: loaded %u images (skipping KeyMint/SPU/FRS/Milestone; StockABL VB=%u unlocked=%u)\n",
+          (UINT32)Info->NumLoadedImages,
+          HasStockAblVerifiedBootHandoff () ? 1U : 0U,
+          IsStockAblUnlockedHandoff () ? 1U : 0U));
+
+  if (!IsDynamicPartitionSupport () &&
+      !IsRootCmdLineUpdated (Info)) {
+    SystemPathLen = GetSystemPath (&SystemPath,
+                                   Info->MultiSlotBoot,
+                                   Info->BootIntoRecovery,
+                                   (CHAR16 *)L"system",
+                                   (CHAR8 *)"root",
+                                   Info->FlashlessBoot);
+    if (SystemPathLen == 0 || SystemPath == NULL) {
+      DEBUG ((EFI_D_ERROR, "GetSystemPath failed!\n"));
+      Status = EFI_LOAD_ERROR;
+      goto Err;
+    }
+    Status = AppendVBCmdLine (Info, SystemPath);
+  }
+Err:
+  if (SystemPath) {
+    FreePool (SystemPath);
+  }
+  return Status;
 }
 
 STATIC EFI_STATUS
@@ -2259,6 +2381,7 @@ out:
 
 
 STATIC EFI_STATUS
+__attribute__ ((unused))
 LoadImageAndAuthVB2 (BootInfo *Info, BOOLEAN HibernationResume,
                         BOOLEAN SetRotAndBootStateAndVBH
 #ifndef USE_DUMMY_BCC
@@ -3042,22 +3165,24 @@ LoadImageAndAuth (BootInfo *Info, BOOLEAN HibernationResume,
   Info->PvmFwSizeActual = 0;
 
 #ifdef PVMFW_BCC
-  /* Check for pvmfw partition */
-  Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"pvmfw",
-           &PvmFwHdr, &PvmFwHdrSz);
-  if (Status == EFI_SUCCESS) {
-    DEBUG ((EFI_D_VERBOSE, "Found pvmfw partition\n"));
-    if (PvmFwHdrSz &&
-        ((boot_img_hdr *)(PvmFwHdr))->kernel_size != 0) {
-      Info->HasPvmFw = true;
-      Info->PvmFwSizeActual = ((boot_img_hdr *)(PvmFwHdr))->kernel_size;
-      DEBUG ((EFI_D_VERBOSE, "Valid pvmfw found\n"));
+  if (GetAVBVersion () != AVB_2) {
+    /* Check for pvmfw partition */
+    Status = LoadPartitionImageHeader (Info, (CHAR16 *)L"pvmfw",
+             &PvmFwHdr, &PvmFwHdrSz);
+    if (Status == EFI_SUCCESS) {
+      DEBUG ((EFI_D_VERBOSE, "Found pvmfw partition\n"));
+      if (PvmFwHdrSz &&
+          ((boot_img_hdr *)(PvmFwHdr))->kernel_size != 0) {
+        Info->HasPvmFw = true;
+        Info->PvmFwSizeActual = ((boot_img_hdr *)(PvmFwHdr))->kernel_size;
+        DEBUG ((EFI_D_VERBOSE, "Valid pvmfw found\n"));
+      } else {
+        DEBUG ((EFI_D_ERROR,
+               "ERROR: pvmfw partition does not contain a valid image!\n"));
+      }
     } else {
-      DEBUG ((EFI_D_ERROR,
-             "ERROR: pvmfw partition does not contain a valid image!\n"));
+      DEBUG ((EFI_D_VERBOSE, "No pvmfw partition found.\n"));
     }
-  } else {
-    DEBUG ((EFI_D_VERBOSE, "No pvmfw partition found.\n"));
   }
 #endif
 
@@ -3138,12 +3263,14 @@ get_ptn_name:
     Status = LoadImageAndAuthVB1 (Info);
     break;
   case AVB_2:
-    Status = LoadImageAndAuthVB2 (Info, HibernationResume
-                                  , SetRotAndBootStateAndVBH
-#ifndef USE_DUMMY_BCC
-                                  , BccParamsRecvdFromAVB
-#endif
-                                  );
+    if (!IsAvb2PassthroughEnabled ()) {
+      DEBUG ((EFI_D_ERROR,
+              "AVB2 boot blocked: AVB2 Passthrough is OFF (vbmeta present). "
+              "Enable AVB2 Passthrough to preserve ORANGE data, or remove vbmeta_a for GREEN/NO_AVB.\n"));
+      Print (L"AVB2 boot blocked: AVB2 Passthrough is OFF\r\n");
+      return EFI_SECURITY_VIOLATION;
+    }
+    return LoadImageAvb2Passthrough (Info);
     break;
   case AVB_LE:
     Status = LoadImageAndAuthForLE (Info);

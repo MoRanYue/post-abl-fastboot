@@ -551,6 +551,50 @@ IsStockAblRecoveryHandoff (
   return TRUE;
 }
 
+BOOLEAN
+IsStockAblUnlockedHandoff (
+  VOID
+  )
+{
+  if (mStockAblBootConfig != NULL && mStockAblBootConfigLen > 0) {
+    if (BootConfigHasLine (mStockAblBootConfig, mStockAblBootConfigLen,
+                           "androidboot.vbmeta.device_state=unlocked") ||
+        BootConfigHasLine (mStockAblBootConfig, mStockAblBootConfigLen,
+                           "androidboot.verifiedbootstate=orange")) {
+      return TRUE;
+    }
+  }
+
+  if (mStockAblCmdLine != NULL) {
+    if (AsciiStrStr (mStockAblCmdLine, "androidboot.vbmeta.device_state=unlocked") != NULL ||
+        AsciiStrStr (mStockAblCmdLine, "androidboot.verifiedbootstate=orange") != NULL) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+BOOLEAN
+HasStockAblVerifiedBootHandoff (
+  VOID
+  )
+{
+  if (mStockAblBootConfig != NULL && mStockAblBootConfigLen > 0) {
+    if (BootConfigHasKey (mStockAblBootConfig, mStockAblBootConfigLen,
+                          "androidboot.verifiedbootstate")) {
+      return TRUE;
+    }
+  }
+
+  if (mStockAblCmdLine != NULL &&
+      AsciiStrStr (mStockAblCmdLine, "androidboot.verifiedbootstate=") != NULL) {
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
 STATIC BOOLEAN
 CmdlineHasToken (
   IN CONST CHAR8 *Cmdline,
@@ -2058,6 +2102,10 @@ ShouldStripFirstStageAvb (
     return FALSE;
   }
 
+  if (IsAvb2ModeDetected ()) {
+    return FALSE;
+  }
+
   StrCpyS (VbmetaName, MAX_GPT_NAME_SIZE, L"vbmeta");
   StrCpyS (BootName, MAX_GPT_NAME_SIZE, L"boot");
   if (Info->MultiSlotBoot) {
@@ -3326,17 +3374,30 @@ LoadAddrAndDTUpdate (BootInfo *Info, BootParamlist *BootParamlistPtr)
       }
 
       if (ShouldStripFirstStageAvb (Info)) {
-        STATIC CONST CHAR8 * CONST NoAvbVbProps[] = {
+        STATIC CONST CHAR8 * CONST NoAvbVbPropsGreen[] = {
           "androidboot.verifiedbootstate=green",
           "androidboot.keymaster=1",
           "androidboot.vbmeta.device_state=locked",
           "androidboot.vbmeta.avb_version=1.2",
           "androidboot.vbmeta.hash_alg=sha256",
         };
+        STATIC CONST CHAR8 * CONST NoAvbVbPropsOrange[] = {
+          "androidboot.verifiedbootstate=orange",
+          "androidboot.keymaster=1",
+          "androidboot.vbmeta.device_state=unlocked",
+          "androidboot.vbmeta.avb_version=1.2",
+          "androidboot.vbmeta.hash_alg=sha256",
+        };
+        CONST CHAR8 * CONST *NoAvbVbProps =
+          IsNoAvbRealOrangeActive () ? NoAvbVbPropsOrange : NoAvbVbPropsGreen;
+        UINTN NoAvbVbPropsCount =
+          IsNoAvbRealOrangeActive ()
+            ? ARRAY_SIZE (NoAvbVbPropsOrange)
+            : ARRAY_SIZE (NoAvbVbPropsGreen);
         UINT8 VbhDigest[32];
         UINT32 VbmetaSize = 0;
 
-        for (UINTN Idx = 0; Idx < ARRAY_SIZE (NoAvbVbProps); Idx++) {
+        for (UINTN Idx = 0; Idx < NoAvbVbPropsCount; Idx++) {
           AppendBootConfigLineIfUnique (MergedBc, MaxMergedLen, &MergedLen,
                                         NoAvbVbProps[Idx],
                                         AsciiStrLen (NoAvbVbProps[Idx]),

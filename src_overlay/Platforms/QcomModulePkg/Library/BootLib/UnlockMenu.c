@@ -661,3 +661,96 @@ DisplayRpmbConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
   DEBUG ((EFI_D_VERBOSE, "Creating RPMB confirm keys detect event\n"));
   return Status;
 }
+
+STATIC BOOLEAN mPendingVbModeTargetEnable = FALSE;
+
+BOOLEAN
+GetPendingVbModeConfirmTarget (VOID)
+{
+  return mPendingVbModeTargetEnable;
+}
+
+EFI_STATUS
+DisplayVbModeConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
+                          IN BOOLEAN TargetEnable)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  OPTION_MENU_INFO *OptionMenuInfo;
+  UINT32 i;
+
+  if ((MenuType != DISPLAY_MENU_CONFIRM_AVB2_PASSTHROUGH) &&
+      (MenuType != DISPLAY_MENU_CONFIRM_NOAVB_ORANGE)) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (!IsEnableDisplayMenuFlagSupported ()) {
+    DEBUG ((EFI_D_INFO, "Display menu is not enabled!\n"));
+    return EFI_NOT_STARTED;
+  }
+
+  mPendingVbModeTargetEnable = TargetEnable;
+
+  ZeroMem (mRpmbConfirmMsgInfo, sizeof (mRpmbConfirmMsgInfo));
+  for (i = 0; i < RPMB_CONFIRM_LINE_COUNT; i++) {
+    mRpmbConfirmMsgInfo[i].ScaleFactorType = COMMON_FACTOR;
+    mRpmbConfirmMsgInfo[i].FgColor = BGR_WHITE;
+    mRpmbConfirmMsgInfo[i].BgColor = BGR_BLACK;
+    mRpmbConfirmMsgInfo[i].Attribute = COMMON;
+    mRpmbConfirmMsgInfo[i].Location = 0;
+    mRpmbConfirmMsgInfo[i].Action = NOACTION;
+  }
+
+  AsciiStrCpyS (mRpmbConfirmMsgInfo[0].Msg, sizeof (mRpmbConfirmMsgInfo[0].Msg), "<!>");
+  mRpmbConfirmMsgInfo[0].ScaleFactorType = BIG_FACTOR;
+  mRpmbConfirmMsgInfo[0].FgColor = BGR_RED;
+
+  if (MenuType == DISPLAY_MENU_CONFIRM_AVB2_PASSTHROUGH) {
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[1],
+                       TargetEnable ? STR_VBMODE_AVB2_EN_P1
+                                    : STR_VBMODE_AVB2_DIS_P1);
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[7],
+                       TargetEnable ? STR_VBMODE_AVB2_YES_ON
+                                    : STR_VBMODE_AVB2_YES_OFF);
+  } else {
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[1],
+                       TargetEnable ? STR_VBMODE_NOAVB_ORANGE_EN_P1
+                                    : STR_VBMODE_NOAVB_ORANGE_DIS_P1);
+    SetMenuLineFromId (&mRpmbConfirmMsgInfo[7],
+                       TargetEnable ? STR_VBMODE_NOAVB_ORANGE_YES_ON
+                                    : STR_VBMODE_NOAVB_ORANGE_YES_OFF);
+  }
+
+  SetMenuLineFromId (&mRpmbConfirmMsgInfo[2], STR_VBMODE_DATA_WARN_P2);
+  SetMenuLineFromId (&mRpmbConfirmMsgInfo[3], STR_VBMODE_CONFIRM_P3);
+
+  SetMenuLineFromId (&mRpmbConfirmMsgInfo[5], STR_VBMODE_CONFIRM_NO);
+  mRpmbConfirmMsgInfo[5].Attribute = OPTION_ITEM;
+  mRpmbConfirmMsgInfo[5].Action = VB_MODE_CONFIRM_CANCEL;
+
+  mRpmbConfirmMsgInfo[7].Attribute = OPTION_ITEM;
+  mRpmbConfirmMsgInfo[7].Action = VB_MODE_CONFIRM_APPLY;
+
+  for (i = 4; i <= 8; i += 2) {
+    AsciiStrCpyS (mRpmbConfirmMsgInfo[i].Msg, sizeof (mRpmbConfirmMsgInfo[i].Msg),
+                  "__________");
+    mRpmbConfirmMsgInfo[i].Attribute = LINEATION;
+  }
+
+  OptionMenuInfo = &gMenuInfo;
+  SuspendFastbootMenuDisplay ();
+  DrawMenuInit ();
+
+  OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
+  Status = RenderTwoOptionConfirmScreen (OptionMenuInfo,
+                                         mRpmbConfirmMsgInfo,
+                                         RPMB_CONFIRM_LINE_COUNT,
+                                         MenuType);
+  if (Status != EFI_SUCCESS) {
+    DEBUG ((EFI_D_ERROR, "Unable to show VB mode confirm menu on screen: %r\n", Status));
+    return Status;
+  }
+
+  MenuKeysDetectionInit (OptionMenuInfo);
+  DEBUG ((EFI_D_VERBOSE, "Creating VB mode confirm keys detect event\n"));
+  return Status;
+}

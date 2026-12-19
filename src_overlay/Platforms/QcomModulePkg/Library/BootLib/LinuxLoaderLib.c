@@ -787,6 +787,10 @@ ResetDeviceState (VOID)
 
   Status = gBS->LocateProtocol (&gEfiQcomVerifiedBootProtocolGuid, NULL,
                                 (VOID **)&VbIntf);
+  if (Status == EFI_NOT_FOUND) {
+    DEBUG ((EFI_D_INFO, "VB protocol not present, skipping ResetDeviceState\n"));
+    return EFI_SUCCESS;
+  }
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Unable to locate VB protocol: %r\n", Status));
     return Status;

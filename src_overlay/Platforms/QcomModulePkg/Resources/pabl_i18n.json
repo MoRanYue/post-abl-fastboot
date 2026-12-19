@@ -24,6 +24,26 @@
     "zh": "语言: 中文 / EN",
     "max_cols": 22
   },
+  "STR_MENU_AVB2_PT_OFF": {
+    "en": "AVB2 Passthrough: Off",
+    "zh": "AVB2 透传: 关",
+    "max_cols": 22
+  },
+  "STR_MENU_AVB2_PT_ON": {
+    "en": "AVB2 Passthrough: On",
+    "zh": "AVB2 透传: 开",
+    "max_cols": 22
+  },
+  "STR_MENU_NOAVB_ORANGE_OFF": {
+    "en": "NO_AVB ORANGE: Off",
+    "zh": "NO_AVB ORANGE: 关",
+    "max_cols": 22
+  },
+  "STR_MENU_NOAVB_ORANGE_ON": {
+    "en": "NO_AVB ORANGE: On",
+    "zh": "NO_AVB ORANGE: 开",
+    "max_cols": 22
+  },
   "STR_MENU_REBOOT_PABL_FB": {
     "en": "Reboot > PABL-FB",
     "zh": "重启 > PABL-FB",
@@ -246,6 +266,54 @@
     "en": "Trailing Boot - unavailable, OEM Key: ready (%a)",
     "zh": "尾随启动 - 不可用, OEM 密钥: 就绪 (%a)"
   },
+  "STR_TB_AVB2_PT_PRESENT_FMT": {
+    "en": "Trailing Boot - present (%a), Mode: AVB2 Passthrough",
+    "zh": "尾随启动 - 已写入 (%a), 模式: AVB2 透传"
+  },
+  "STR_TB_AVB2_PT_ABSENT": {
+    "en": "Trailing Boot - absent, Mode: AVB2 Passthrough",
+    "zh": "尾随启动 - 未写入, 模式: AVB2 透传"
+  },
+  "STR_TB_AVB2_PT_CORRUPT": {
+    "en": "Trailing Boot - corrupt, Mode: AVB2 Passthrough",
+    "zh": "尾随启动 - 损坏, 模式: AVB2 透传"
+  },
+  "STR_TB_AVB2_PT_UNAVAIL": {
+    "en": "Trailing Boot - unavailable, Mode: AVB2 Passthrough",
+    "zh": "尾随启动 - 不可用, 模式: AVB2 透传"
+  },
+  "STR_TB_AVB2_BLK_PRESENT_FMT": {
+    "en": "Trailing Boot - present (%a), Mode: AVB2 Blocked (Off)",
+    "zh": "尾随启动 - 已写入 (%a), 模式: AVB2 已阻断 (透传关)"
+  },
+  "STR_TB_AVB2_BLK_ABSENT": {
+    "en": "Trailing Boot - absent, Mode: AVB2 Blocked (Off)",
+    "zh": "尾随启动 - 未写入, 模式: AVB2 已阻断 (透传关)"
+  },
+  "STR_TB_AVB2_BLK_CORRUPT": {
+    "en": "Trailing Boot - corrupt, Mode: AVB2 Blocked (Off)",
+    "zh": "尾随启动 - 损坏, 模式: AVB2 已阻断 (透传关)"
+  },
+  "STR_TB_AVB2_BLK_UNAVAIL": {
+    "en": "Trailing Boot - unavailable, Mode: AVB2 Blocked (Off)",
+    "zh": "尾随启动 - 不可用, 模式: AVB2 已阻断 (透传关)"
+  },
+  "STR_TB_ORANGE_PRESENT_FMT": {
+    "en": "Trailing Boot - present (%a), Mode: NO_AVB ORANGE",
+    "zh": "尾随启动 - 已写入 (%a), 模式: NO_AVB ORANGE"
+  },
+  "STR_TB_ORANGE_ABSENT": {
+    "en": "Trailing Boot - absent, Mode: NO_AVB ORANGE",
+    "zh": "尾随启动 - 未写入, 模式: NO_AVB ORANGE"
+  },
+  "STR_TB_ORANGE_CORRUPT": {
+    "en": "Trailing Boot - corrupt, Mode: NO_AVB ORANGE",
+    "zh": "尾随启动 - 损坏, 模式: NO_AVB ORANGE"
+  },
+  "STR_TB_ORANGE_UNAVAIL": {
+    "en": "Trailing Boot - unavailable, Mode: NO_AVB ORANGE",
+    "zh": "尾随启动 - 不可用, 模式: NO_AVB ORANGE"
+  },
   "STR_SUPER_UNAVAIL": {
     "en": "Super Partition - unavailable",
     "zh": "Super 分区 - 不可用"
@@ -465,6 +533,50 @@
   "STR_RPMB_REGION_YES_FMT": {
     "en": "TOGGLE REGION TO %a",
     "zh": "确认切换区域至 %a"
+  },
+  "STR_VBMODE_AVB2_EN_P1": {
+    "en": "\n\nEnabling AVB2 Passthrough keeps all Verified Boot, KeyMint, SPU, and Milestone state provided by Stock ABL unchanged (ORANGE/unlocked). RPMB writes remain locked by Stock ABL.\n",
+    "zh": "\n\n开启 AVB2 透传将原样保留原厂 ABL 提供的全部 Verified Boot、KeyMint、SPU 与 Milestone 状态（ORANGE/已解锁）。原厂 ABL 已锁定 RPMB 写权限。\n"
+  },
+  "STR_VBMODE_AVB2_DIS_P1": {
+    "en": "\n\nDisabling AVB2 Passthrough will BLOCK Android boot whenever vbmeta is present (AVB2 detected), protecting any GREEN/NO_AVB encrypted userdata from accidental mismatch.\n",
+    "zh": "\n\n关闭 AVB2 透传后，只要检测到 vbmeta 分区（AVB2 模式），PABL-FB 将阻断启动 Android，防止误用 ORANGE 状态影响基于 GREEN/NO_AVB 加密的数据。\n"
+  },
+  "STR_VBMODE_NOAVB_ORANGE_EN_P1": {
+    "en": "\n\nEnabling NO_AVB ORANGE switches NO_AVB boot from spoofed GREEN/locked to real ORANGE/unlocked KeyMint credentials (keep first- and second-stage fstab AVB stripping).\n",
+    "zh": "\n\n开启 NO_AVB ORANGE 会将 NO_AVB 启动从伪装 GREEN/locked 切换为真实 ORANGE/unlocked KeyMint 凭据（继续保留一/二阶段 fstab 去 AVB）。\n"
+  },
+  "STR_VBMODE_NOAVB_ORANGE_DIS_P1": {
+    "en": "\n\nDisabling NO_AVB ORANGE switches NO_AVB boot back to spoofed GREEN/locked using the OEM vbmeta_system public key.\n",
+    "zh": "\n\n关闭 NO_AVB ORANGE 会将 NO_AVB 启动切回使用 OEM vbmeta_system 公钥的伪装 GREEN/locked 模式。\n"
+  },
+  "STR_VBMODE_DATA_WARN_P2": {
+    "en": "\nWARNING: Switching between GREEN and ORANGE KeyMint credentials will prevent decrypting /data encrypted under the previous mode! Back up your data first. The device will return to the Fastboot menu without rebooting.\n",
+    "zh": "\n警告：在 GREEN 与 ORANGE KeyMint 凭据之间切换后，基于原模式加密的 /data 将无法解密！请提前备份重要数据。确认后直接返回 Fastboot 菜单，不会自动重启。\n"
+  },
+  "STR_VBMODE_CONFIRM_P3": {
+    "en": "\nPress the Volume keys to select whether to apply this mode change, then the Power Button to continue.\n\n",
+    "zh": "\n请按音量键选择是否应用此模式变更，然后按电源键确认继续。\n\n"
+  },
+  "STR_VBMODE_CONFIRM_NO": {
+    "en": "DO NOT CHANGE MODE",
+    "zh": "取消，保持当前模式"
+  },
+  "STR_VBMODE_AVB2_YES_ON": {
+    "en": "ENABLE AVB2 PASSTHROUGH",
+    "zh": "确认开启 AVB2 透传"
+  },
+  "STR_VBMODE_AVB2_YES_OFF": {
+    "en": "DISABLE AVB2 PASSTHROUGH",
+    "zh": "确认关闭 AVB2 透传"
+  },
+  "STR_VBMODE_NOAVB_ORANGE_YES_ON": {
+    "en": "ENABLE NO_AVB ORANGE",
+    "zh": "确认开启 NO_AVB ORANGE"
+  },
+  "STR_VBMODE_NOAVB_ORANGE_YES_OFF": {
+    "en": "DISABLE NO_AVB ORANGE",
+    "zh": "确认关闭 NO_AVB ORANGE"
   },
   "STR_VB_YELLOW_MSG": {
     "en": "\n\nYour device has loaded a different operating system\n\nVisit this link on another device:\n",
