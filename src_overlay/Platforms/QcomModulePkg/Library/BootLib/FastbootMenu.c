@@ -186,12 +186,12 @@ STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecBack = {
     STR_MENU_RPMB_BACK, BGR_YELLOW, FASTBOOT_SUBMENU_BACK};
 
 STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootDeclinedSpecs[] = {
-    {STR_MENU_DECLINED_REBOOT,   BGR_YELLOW,    REBOOT_NORMAL},
-    {STR_MENU_DECLINED_REREAD,   BGR_GREEN,     REREAD_LICENSE_TERMS},
-    {STR_MENU_DECLINED_POWEROFF, BGR_WHITE,     POWEROFF},
-    {STR_MENU_TOGGLE_LANG,       BGR_LIGHTBLUE, TOGGLE_UI_LANGUAGE_VOLATILE},
-    {STR_MENU_REBOOT_BOOTLOADER, BGR_CYAN,      FASTBOOT},
-    {STR_MENU_REBOOT_EDL,        BGR_RED,       REBOOT_EDL},
+    {STR_MENU_DECLINED_REBOOT,   BGR_WHITE, REBOOT_NORMAL},
+    {STR_MENU_DECLINED_REREAD,   BGR_WHITE, REREAD_LICENSE_TERMS},
+    {STR_MENU_DECLINED_POWEROFF, BGR_WHITE, POWEROFF},
+    {STR_MENU_TOGGLE_LANG,       BGR_WHITE, TOGGLE_UI_LANGUAGE_VOLATILE},
+    {STR_MENU_REBOOT_BOOTLOADER, BGR_WHITE, FASTBOOT},
+    {STR_MENU_REBOOT_EDL,        BGR_WHITE, REBOOT_EDL},
 };
 
 STATIC MENU_MSG_INFO mFastbootMainOptions[ARRAY_SIZE (mFastbootMainSpecs) + 1];
@@ -1087,8 +1087,6 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
                    PablStr (STR_DECLINED_TITLE),
                    sizeof (mFastbootDeclinedMsgInfo[0].Msg) - 1U);
     mFastbootDeclinedMsgInfo[0].FgColor = BGR_WHITE;
-    mFastbootDeclinedMsgInfo[0].BgColor = BGR_RED;
-    mFastbootDeclinedMsgInfo[0].Attribute = ALIGN_LEFT;
 
     AsciiStrnCpyS (mFastbootDeclinedMsgInfo[1].Msg,
                    sizeof (mFastbootDeclinedMsgInfo[1].Msg),
@@ -1100,19 +1098,19 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
                  sizeof (mFastbootDeclinedMsgInfo[2].Msg),
                  PablStr (STR_DECLINED_TARGETS_FMT),
                  TargetsCsv);
-    mFastbootDeclinedMsgInfo[2].FgColor = BGR_YELLOW;
+    mFastbootDeclinedMsgInfo[2].FgColor = BGR_WHITE;
 
     AsciiStrnCpyS (mFastbootDeclinedMsgInfo[3].Msg,
                    sizeof (mFastbootDeclinedMsgInfo[3].Msg),
                    PablStr (STR_DECLINED_ORDER_WARN),
                    sizeof (mFastbootDeclinedMsgInfo[3].Msg) - 1U);
-    mFastbootDeclinedMsgInfo[3].FgColor = BGR_ORANGE;
+    mFastbootDeclinedMsgInfo[3].FgColor = BGR_WHITE;
 
     AsciiStrnCpyS (mFastbootDeclinedMsgInfo[4].Msg,
                    sizeof (mFastbootDeclinedMsgInfo[4].Msg),
                    PablStr (STR_DECLINED_VOLATILE_NOTE),
                    sizeof (mFastbootDeclinedMsgInfo[4].Msg) - 1U);
-    mFastbootDeclinedMsgInfo[4].FgColor = BGR_CYAN;
+    mFastbootDeclinedMsgInfo[4].FgColor = BGR_WHITE;
 
     AsciiSPrint (mFastbootDeclinedMsgInfo[5].Msg,
                  sizeof (mFastbootDeclinedMsgInfo[5].Msg),
@@ -1130,7 +1128,7 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
                  sizeof (mFastbootDeclinedMsgInfo[7].Msg),
                  PablStr (STR_INFO_DEVICE_STATE_FMT),
                  IsUnlocked () ? PablStr (STR_INFO_UNLOCKED) : PablStr (STR_INFO_LOCKED));
-    mFastbootDeclinedMsgInfo[7].FgColor = IsUnlocked () ? BGR_YELLOW : BGR_RED;
+    mFastbootDeclinedMsgInfo[7].FgColor = BGR_WHITE;
 
     for (i = 0; i < ARRAY_SIZE (mFastbootDeclinedMsgInfo); i++) {
       mFastbootDeclinedMsgInfo[i].Location = Location;

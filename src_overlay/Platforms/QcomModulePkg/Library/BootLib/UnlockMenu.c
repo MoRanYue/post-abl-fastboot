@@ -834,7 +834,7 @@ FormatLicenseTermsAcceptLine (IN OUT MENU_MSG_INFO *Item,
     Item->FgColor = BGR_SILVER;
   } else {
     SetMenuLineFromId (Item, STR_TERMS_OPT_ACCEPT);
-    Item->FgColor = BGR_GREEN;
+    Item->FgColor = BGR_WHITE;
   }
 }
 
@@ -857,19 +857,19 @@ RenderLicenseTermsScreen (IN OUT OPTION_MENU_INFO *OptionMenuInfo,
 
   AsciiStrCpyS (mLicenseTermsMsgInfo[0].Msg, sizeof (mLicenseTermsMsgInfo[0].Msg), "<!>");
   mLicenseTermsMsgInfo[0].ScaleFactorType = BIG_FACTOR;
-  mLicenseTermsMsgInfo[0].FgColor = BGR_RED;
+  mLicenseTermsMsgInfo[0].FgColor = BGR_WHITE;
 
   SetMenuLineFromId (&mLicenseTermsMsgInfo[1], STR_TERMS_TITLE);
-  mLicenseTermsMsgInfo[1].FgColor = BGR_YELLOW;
+  mLicenseTermsMsgInfo[1].FgColor = BGR_WHITE;
 
   SetMenuLineFromId (&mLicenseTermsMsgInfo[2], STR_TERMS_P1);
   SetMenuLineFromId (&mLicenseTermsMsgInfo[3], STR_TERMS_P2);
 
   SetMenuLineFromId (&mLicenseTermsMsgInfo[4], STR_TERMS_HINT);
-  mLicenseTermsMsgInfo[4].FgColor = BGR_CYAN;
+  mLicenseTermsMsgInfo[4].FgColor = BGR_WHITE;
 
   SetMenuLineFromId (&mLicenseTermsMsgInfo[6], STR_TERMS_OPT_DECLINE);
-  mLicenseTermsMsgInfo[6].FgColor = BGR_ORANGE;
+  mLicenseTermsMsgInfo[6].FgColor = BGR_WHITE;
   mLicenseTermsMsgInfo[6].Attribute = OPTION_ITEM;
   mLicenseTermsMsgInfo[6].Action = LICENSE_TERMS_DECLINE;
 
@@ -878,7 +878,7 @@ RenderLicenseTermsScreen (IN OUT OPTION_MENU_INFO *OptionMenuInfo,
   mLicenseTermsMsgInfo[LICENSE_TERMS_ACCEPT_LINE].Action = LICENSE_TERMS_ACCEPT;
 
   SetMenuLineFromId (&mLicenseTermsMsgInfo[10], STR_TERMS_OPT_LANG);
-  mLicenseTermsMsgInfo[10].FgColor = BGR_LIGHTBLUE;
+  mLicenseTermsMsgInfo[10].FgColor = BGR_WHITE;
   mLicenseTermsMsgInfo[10].Attribute = OPTION_ITEM;
   mLicenseTermsMsgInfo[10].Action = LICENSE_TERMS_TOGGLE_LANG;
 

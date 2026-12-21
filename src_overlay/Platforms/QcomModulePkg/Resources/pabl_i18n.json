@@ -658,47 +658,47 @@
     "zh": "\nPABL-FB 非商业个人使用许可协议\n"
   },
   "STR_TERMS_P1": {
-    "en": "\nThis project is 100% FREE. Any sale, paid flashing service, or commercial pre-installation is strictly prohibited. If you paid for this, you encountered unauthorized resale - keep evidence and request a refund on the platform.\n",
+    "en": "\nThis project is completely free. Any sale, paid flashing service, or commercial pre-installation is prohibited. If you paid for this, you encountered unauthorized resale - please keep evidence and request a refund on the platform.\n",
     "zh": "\n本项目完全免费，严禁任何形式的售卖、付费代刷或商业预装。如果你为此支付了费用，说明你遭遇了违规倒卖，建议立即保留证据向平台投诉退款。\n"
   },
   "STR_TERMS_P2": {
-    "en": "\nPersonal non-commercial use only; redistributing prebuilt binaries is prohibited. Accepting binds you to the full LICENSE at your own risk; if you do not agree, select Decline to uninstall via Stock Restore Mode.\n",
-    "zh": "\n仅限个人非商业自用，禁止二次打包或分发预编译产物。接受即同意完整 LICENSE 条款并自担底层刷机风险；如不同意本许可协议，请选择拒绝并通过恢复原厂模式卸载。\n"
+    "en": "\nPersonal non-commercial use only; redistributing prebuilt binaries is not permitted. Continuing indicates you agree to the LICENSE at your own risk; if you do not agree, choose the option below to restore stock firmware.\n",
+    "zh": "\n仅限个人非商业自用，禁止二次打包或分发预编译产物。继续使用即表示同意完整 LICENSE 条款并自担刷机风险；如不同意本许可协议，可选择不同意并进入恢复原厂模式卸载。\n"
   },
   "STR_TERMS_HINT": {
-    "en": "\nUse Volume keys to select, Power key to confirm (Accept unlocks after 10s):\n",
-    "zh": "\n请按音量键选择，按电源键确认（接受条款需等待 10 秒倒计时）：\n"
+    "en": "\nUse Volume keys to select, Power key to confirm (Agree unlocks after 10s):\n",
+    "zh": "\n请按音量键选择，按电源键确认（同意条款需等待 10 秒倒计时）：\n"
   },
   "STR_TERMS_OPT_DECLINE": {
-    "en": "DECLINE TERMS (STOCK RESTORE ONLY)",
-    "zh": "拒绝条款 (仅恢复原厂模式)"
+    "en": "Do not agree (Stock Restore Mode)",
+    "zh": "不同意条款，进入恢复原厂模式"
   },
   "STR_TERMS_OPT_ACCEPT_WAIT_FMT": {
-    "en": "ACCEPT TERMS & CONTINUE (WAIT %us)",
-    "zh": "接受条款并继续 (请等待 %u 秒)"
+    "en": "Agree and continue (wait %us)",
+    "zh": "同意条款并继续 (请等待 %u 秒)"
   },
   "STR_TERMS_OPT_ACCEPT": {
-    "en": "ACCEPT TERMS & CONTINUE",
-    "zh": "接受条款并继续"
+    "en": "Agree and continue",
+    "zh": "同意条款并继续"
   },
   "STR_TERMS_OPT_LANG": {
-    "en": "Language: English / 中文 (RAM only)",
-    "zh": "语言: 中文 / English (仅内存态)"
+    "en": "Language: English / 中文",
+    "zh": "语言: 中文 / English"
   },
   "STR_DECLINED_TITLE": {
-    "en": " [!] TERMS DECLINED - STOCK RESTORE ONLY",
-    "zh": " [!] 已拒绝条款 - 仅限恢复原厂模式"
+    "en": "\nLicense Not Accepted - Stock Restore Mode\n",
+    "zh": "\n未同意许可条款 - 仅限恢复原厂模式\n"
   },
   "STR_DECLINED_TARGETS_FMT": {
     "en": "Allowed flash targets (unlock_critical bypassed): %a (with _a/_b/_ab)\n",
     "zh": "允许刷入目标 (已免关键分区门控): %a (支持 _a/_b/_ab 后缀)\n"
   },
   "STR_DECLINED_ORDER_WARN": {
-    "en": "RESTORE ORDER (GREEN/LOCKED): Flash partition:4 (and stock abl/xbl if modified) FIRST, then flash raw_boot LAST before rebooting! Flashing raw_boot first removes PABL-FB while vbmeta_a is still missing.\n",
-    "zh": "恢复顺序提示 (GREEN/已锁定设备): 请先刷入 partition:4 (及原厂 abl/xbl)，最后再刷入 raw_boot 并重启！若先刷 raw_boot 并重启，将失去 PABL-FB 且 vbmeta_a 尚未恢复，仍可能卡住。\n"
+    "en": "Restore order (GREEN/LOCKED): Flash partition:4 (and stock abl/xbl if modified) first, then flash raw_boot last before rebooting. Flashing raw_boot first removes PABL-FB while vbmeta_a is still missing.\n",
+    "zh": "恢复顺序说明 (GREEN/已锁定设备): 请先刷入 partition:4 (及原厂 abl/xbl)，最后再刷入 raw_boot 后重启。若先刷 raw_boot 并重启，将失去 PABL-FB 而 vbmeta_a 尚未恢复，可能导致无法开机。\n"
   },
   "STR_DECLINED_VOLATILE_NOTE": {
-    "en": "Decline is RAM-only (no persistent lock). Use 'Re-read Terms Now' or reboot to review terms again.\n\n",
-    "zh": "拒绝状态仅保存在内存中（不写入封禁标记）。可选择「立即重新阅读条款」或重启后重新阅读条款。\n\n"
+    "en": "This choice is temporary. You can review the terms again at any time or after rebooting.\n\n",
+    "zh": "此选择不会永久锁定设备，可随时选择「立即重新阅读条款」或重启后再决定。\n\n"
   }
 }

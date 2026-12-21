@@ -370,14 +370,14 @@ fastboot oem super-partition-state all  # 展开输出每个逻辑分区的全�
 - Extent 与魔数健康度检查：检查线性 Extent 是否越界或相互重叠；对所有非空逻辑分区按逻辑偏移读取头部 4 KiB，识别 `erofs`（`0xE0F5E1E2`）、`ext4`（`0xEF53`）、`f2fs`（`0xF2F52010`）、`squashfs`（`hsqs`）及 VAB `*-cow`（`CowC` 或全零），并探测末尾 64 字节 `AVBf` Footer。当处于 Virtual A/B `snapshotted` / `merging` 未合并状态时，底层 base Extent 无法匹配文件系统魔数会被标记为 `vab-unmerged` 以避免误报；非活跃槽位 0-extent 分区标记为 `inactive-empty`。
 - 结束状态码与缓存刷新：所有健康检查均通过时返回 `OKAY super partition healthy`，任一项异常均返回 `FAIL Super partition unhealthy`；在 `flash super`、`erase super`、`flash partition:<LUN>`、`set_active` 与 `snapshot-update cancel` 之后会自动失效缓存并刷新屏幕状态。
 
-## 首次启动许可条款提示与“拒绝条款 — 仅限恢复原厂”受限模式
+## 首次启动许可条款提示与“未同意条款 — 仅限恢复原厂”受限模式
 
-PABL-FB 在 `misc + 0x1000`（`POST_ABL_MISC_CFG.LicenseTermsAccepted`）记录用户是否已接受本项目非商业个人使用许可协议。首次启动（或 `misc` 配置未记录已接受标志）时，系统在引导 Android / UEFI ESP 或进入正常 Fastboot 主界面前会先撤防硬件看门狗并复用 Bootloader 解锁确认屏（`UnlockMenu.c`）展示许可条款提示页：
+PABL-FB 在 `misc + 0x1000`（`POST_ABL_MISC_CFG.LicenseTermsAccepted`）记录用户是否已同意本项目非商业个人使用许可协议。首次启动（或 `misc` 配置未记录已同意标志）时，系统在引导 Android / UEFI ESP 或进入正常 Fastboot 主界面前会先撤防硬件看门狗并复用 Bootloader 解锁确认屏（`UnlockMenu.c`）以普通白色字体展示许可条款提示页：
 
 - 反倒卖与买家保护提示：明确告知项目完全免费、严禁售卖/付费代刷/商业预装，若用户为此付费则遭遇了违规倒卖，应保留证据向平台投诉退款。
-- 10 秒强制阅读倒计时：「接受条款并继续」选项在进入页面 10 秒内呈灰显不可选状态，倒计时每秒原地刷新；倒计时结束变为绿色后按电源键确认，才将 `LicenseTermsAccepted = 1` 与当前内存选定的界面语言一并持久化写入 `misc + 0x1000`。
-- 内存态语言切换：提供「语言: 中文 / English (仅内存态)」选项，可随时在中文与英文之间切换而不写入 `misc`，且切换语言不会重置剩余的 10 秒倒计时。
-- 拒绝条款与反悔路径：「拒绝条款 (仅恢复原厂模式)」可立即选择，且仅置位易失内存标志（不向 `misc` 或 RPMB 写入任何持久化封禁标记）。随后进入醒目标注 `[!] TERMS DECLINED - STOCK RESTORE ONLY` / `[!] 已拒绝条款 - 仅限恢复原厂模式` 的受限 Fastboot 主界面，提供「重启 / 重新阅读条款」、「立即重新阅读条款」、「关机」、「语言切换（内存态）」、「重启 > Bootloader」与次级手动「重启 > 9008 (EDL)」选项，防止手滑误触且不自动触发 EDL。
+- 10 秒阅读倒计时：「同意条款并继续」选项在进入页面 10 秒内呈灰显不可选状态，倒计时每秒原地刷新；倒计时结束恢复白色后按电源键确认，才将 `LicenseTermsAccepted = 1` 与当前选定的界面语言一并持久化写入 `misc + 0x1000`。
+- 界面语言切换：提供「语言: 中文 / English」选项，可随时在中文与英文之间临时切换而不写入 `misc`，且切换语言不会重置剩余的 10 秒倒计时。
+- 不同意条款与反悔路径：「不同意条款，进入恢复原厂模式」可立即选择，且仅在本次运行有效（不向 `misc` 或 RPMB 写入任何持久化封禁标记）。随后进入标注「未同意许可条款 - 仅限恢复原厂模式」/ `License Not Accepted - Stock Restore Mode` 的受限 Fastboot 主界面，提供「重启 / 重新阅读条款」、「立即重新阅读条款」、「关机」、「语言切换」、「重启 > Bootloader」与次级手动「重启 > 9008 (EDL)」选项，防止手滑误触且不自动触发 EDL。
 
 受限模式下的 USB Fastboot 命令放行与安全门控边界：
 

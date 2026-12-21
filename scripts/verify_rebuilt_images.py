@@ -769,10 +769,10 @@ def verify_universal_core(
         b"Terms declined: target not in stock restore list\x00",
         b"Stock restore mode: unlock_critical bypassed\x00",
         b"Meta image not allowed in stock restore mode\x00",
-        b" [!] TERMS DECLINED - STOCK RESTORE ONLY\x00",
-        " [!] 已拒绝条款 - 仅限恢复原厂模式".encode("utf-8") + b"\x00",
-        b"ACCEPT TERMS & CONTINUE (WAIT %us)\x00",
-        "接受条款并继续 (请等待 %u 秒)".encode("utf-8") + b"\x00",
+        b"\nLicense Not Accepted - Stock Restore Mode\n\x00",
+        "\n未同意许可条款 - 仅限恢复原厂模式\n".encode("utf-8") + b"\x00",
+        b"Agree and continue (wait %us)\x00",
+        "同意条款并继续 (请等待 %u 秒)".encode("utf-8") + b"\x00",
     ]
     supports_no_avb = bool(cfg["oem_profile"].get("supports_no_avb", True))
     if supports_no_avb:
