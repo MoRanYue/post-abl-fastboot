@@ -38,6 +38,16 @@ if [[ -z "$NDK_BIN" || ! -d "$NDK_BIN" ]]; then
     exit 1
 fi
 
+NDK_ROOT="$(cd "$NDK_BIN/../../../../.." 2>/dev/null && pwd || true)"
+ACTUAL_NDK_REVISION=""
+if [[ -n "$NDK_ROOT" && -f "$NDK_ROOT/source.properties" ]]; then
+    ACTUAL_NDK_REVISION="$(awk -F= '/^[[:space:]]*Pkg\.Revision[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "$NDK_ROOT/source.properties")"
+fi
+if [[ -n "${EXPECTED_NDK_REVISION:-}" && "$ACTUAL_NDK_REVISION" != "$EXPECTED_NDK_REVISION" ]]; then
+    echo "ERROR: Android NDK revision mismatch: got '${ACTUAL_NDK_REVISION:-unknown}' (from $NDK_BIN), expected '${EXPECTED_NDK_REVISION}'" >&2
+    exit 1
+fi
+
 CC=""
 CXX=""
 if [[ -x "${NDK_BIN}/aarch64-linux-android35-clang" && -x "${NDK_BIN}/aarch64-linux-android35-clang++" ]]; then
@@ -57,7 +67,7 @@ if [[ -z "$CC" || -z "$CXX" ]]; then
     echo "ERROR: AArch64 Android NDK clang compiler (>= API 30) not found in $NDK_BIN" >&2
     exit 1
 fi
-echo "Using NDK compilers: $CC"
+echo "Using NDK compilers: $CC (revision: ${ACTUAL_NDK_REVISION:-unknown})"
 
 BUILD_DIR="$SCRIPT_DIR/build"
 STAGE_DIR="$BUILD_DIR/module_stage"

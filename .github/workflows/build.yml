@@ -43,6 +43,9 @@ env:
   CLO_ABL_COMMIT: c63d5920b04d93c182adeb764d8befa796406ae6
   NUGET_VERSION: "8.0.1"
   NUGET_SHA256: 9d5477e6945035f9200391f20e42446590f8eab173a0fef5dd34c00e6f2e67b7
+  ANDROID_NDK_RELEASE: r29
+  ANDROID_NDK_REVISION: "29.0.14206865"
+  ANDROID_NDK_SHA256: 4abbbcdc842f3d4879206e9695d52709603e52dd68d3c1fff04b3b5e7a308ecf
   CLANG_BIN: /usr/lib/llvm-14/bin/
   CLANGPDB_BIN: /usr/lib/llvm-14/bin/
 
@@ -270,7 +273,73 @@ jobs:
       - name: Install host test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang llvm zlib1g-dev python3
+          sudo apt-get install -y --no-install-recommends clang llvm zlib1g-dev python3 curl unzip
+
+      - name: Check preinstalled pinned Android NDK
+        id: check-ndk
+        run: |
+          set -euo pipefail
+          PRE_DIR="/usr/local/lib/android/sdk/ndk/${ANDROID_NDK_REVISION}"
+          PRE_REV=""
+          if [[ -f "${PRE_DIR}/source.properties" ]]; then
+            PRE_REV="$(awk -F= '/^[[:space:]]*Pkg\.Revision[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "${PRE_DIR}/source.properties")"
+          fi
+          if [[ "${PRE_REV}" == "${ANDROID_NDK_REVISION}" ]] && \
+             [[ -x "${PRE_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang" ]]; then
+            echo "Found preinstalled Android NDK ${ANDROID_NDK_REVISION} at ${PRE_DIR}"
+            echo "preinstalled=true" >> "${GITHUB_OUTPUT}"
+            echo "ndk_root=${PRE_DIR}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Preinstalled Android NDK ${ANDROID_NDK_REVISION} not found on runner"
+            echo "preinstalled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Cache pinned Android NDK
+        if: steps.check-ndk.outputs.preinstalled != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.WORK_DIR }}/ndk/android-ndk-${{ env.ANDROID_NDK_RELEASE }}
+          key: android-ndk-${{ env.ANDROID_NDK_RELEASE }}-${{ env.ANDROID_NDK_REVISION }}-${{ env.ANDROID_NDK_SHA256 }}
+
+      - name: Provision pinned Android NDK
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.check-ndk.outputs.preinstalled }}" == "true" ]]; then
+            NDK_ROOT="${{ steps.check-ndk.outputs.ndk_root }}"
+          else
+            NDK_BASE="${WORK_DIR}/ndk"
+            NDK_ROOT="${NDK_BASE}/android-ndk-${ANDROID_NDK_RELEASE}"
+            mkdir -p "${NDK_BASE}"
+            CACHED_REV=""
+            if [[ -f "${NDK_ROOT}/source.properties" ]]; then
+              CACHED_REV="$(awk -F= '/^[[:space:]]*Pkg\.Revision[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "${NDK_ROOT}/source.properties")"
+            fi
+            if [[ "${CACHED_REV}" != "${ANDROID_NDK_REVISION}" ]]; then
+              rm -rf "${NDK_ROOT}" "${NDK_BASE}/.unpack.tmp"
+              ZIP_TMP="/tmp/android-ndk-${ANDROID_NDK_RELEASE}-linux.zip"
+              NDK_URL="https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_RELEASE}-linux.zip"
+              echo "Downloading ${NDK_URL}..."
+              curl -fsSL --retry 3 --retry-delay 5 -o "${ZIP_TMP}" "${NDK_URL}"
+              echo "${ANDROID_NDK_SHA256}  ${ZIP_TMP}" | sha256sum -c -
+              mkdir -p "${NDK_BASE}/.unpack.tmp"
+              unzip -q "${ZIP_TMP}" -d "${NDK_BASE}/.unpack.tmp"
+              rm -f "${ZIP_TMP}"
+              mv "${NDK_BASE}/.unpack.tmp/android-ndk-${ANDROID_NDK_RELEASE}" "${NDK_ROOT}"
+              rm -rf "${NDK_BASE}/.unpack.tmp"
+            else
+              echo "Verified cached Android NDK ${ANDROID_NDK_REVISION} at ${NDK_ROOT}"
+            fi
+          fi
+          ACTUAL_REV="$(awk -F= '/^[[:space:]]*Pkg\.Revision[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}' "${NDK_ROOT}/source.properties")"
+          if [[ "${ACTUAL_REV}" != "${ANDROID_NDK_REVISION}" ]]; then
+            echo "ERROR: Provisioned NDK revision '${ACTUAL_REV}' != expected '${ANDROID_NDK_REVISION}'" >&2
+            exit 1
+          fi
+          NDK_BIN_PATH="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          test -x "${NDK_BIN_PATH}/aarch64-linux-android35-clang"
+          echo "NDK_BIN=${NDK_BIN_PATH}" >> "${GITHUB_ENV}"
+          echo "EXPECTED_NDK_REVISION=${ANDROID_NDK_REVISION}" >> "${GITHUB_ENV}"
+          cat "${NDK_ROOT}/source.properties"
 
       - name: Build module & run host tests
         run: |
