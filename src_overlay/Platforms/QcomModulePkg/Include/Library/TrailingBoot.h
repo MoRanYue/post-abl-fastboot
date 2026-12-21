@@ -1,6 +1,7 @@
 /*
- * Copyright (c) 2026, Project Mu / Pakala Post-ABL Fastboot contributors.
- * SPDX-License-Identifier: BSD-2-Clause-Patent
+ * Copyright (c) 2026 WASDDestroy and PABL-FB Contributors.
+ * SPDX-License-Identifier: LicenseRef-PABL-FB-NonCommercial
+ * See LICENSE in the repository root for full terms.
  */
 
 #ifndef _TRAILING_BOOT_H_

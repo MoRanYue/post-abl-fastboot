@@ -182,6 +182,12 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"ERROR: Missing {gpt_tool_src}")
         shutil.copy2(gpt_tool_src, dist_dir / "gpt_tool.py")
 
+    # Bundle LICENSE and THIRD_PARTY_NOTICES.md alongside release artifacts
+    for legal_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        legal_src = ROOT / legal_name
+        if legal_src.is_file():
+            shutil.copy2(legal_src, dist_dir / legal_name)
+
     # Optional update.json
     if args.generate_update_json:
         cmd = [

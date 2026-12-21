@@ -189,3 +189,21 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [Fastboot 扩展命令与安全门控](docs/fastboot-commands.md)：分区导出、按 LUN 刷入分区表、分级解锁门控、RPMB 与扩展 OEM 命令速查。
 - [日志持久化与排障](docs/logging-and-troubleshooting.md)：保留内存窗口、`logfs` 目录布局、接力刷盘时机与日志导出方式。
 - [构建、校验、目录结构与刷入指南](docs/build-and-flashing.md)：仓库结构、WSL2 编译校验流程、多设备发布打包与多种刷入方式详解。
+
+## 参与贡献
+
+欢迎社区开发者提交代码改进、文档完善以及新机型适配支持。提交 Pull Request 前请先阅读 [贡献指南](CONTRIBUTING.md) 中的贡献者许可条款、合规红线与校验流程。
+
+## 许可证与合规声明
+
+本项目采用自定义非商业个人使用许可协议，完整条款请参阅 [LICENSE](LICENSE)：
+
+- 允许个人免费下载、学习研究、从源码构建，以及刷入并运行于本人合法拥有的个人设备；
+- 严禁将本项目用于任何直接或间接的盈利或商业用途，明确禁止售卖或变相收费分发、预装至待售/改装设备，以及提供任何形式的付费刷机、远程代刷或有偿协助服务（无论收费名义为手工费、远程费、教程费或赞助门槛）；
+- 本项目基于 CodeLinaro `QcomModulePkg`（`BSD-3-Clause-Clear` 等）、TianoCore EDK2 / Microsoft Project Mu（`BSD-2-Clause-Patent`）与 `Project-Aloha/mu_aloha_platforms`（`BSD-2-Clause`、`MIT`）等上游开源项目构建，上游原始代码继续受各自原开源协议约束，完整归属与声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+关于仓内闭源 DXE 文件的说明与规划：
+
+- 当前仓库部分机型目录下暂存的原厂高通/OEM 闭源 DXE 驱动、硬件配置与分区表模板归高通及对应设备厂商所有，明确排除在本项目许可授权范围之外（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）；
+- 本项目后续将逐步移除仓库内所有闭源 DXE 二进制文件，转为通过自动化脚本从用户本地持有的原厂固件包中自动提取并应用补丁。
+

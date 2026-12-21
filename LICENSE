@@ -1,0 +1,253 @@
+PABL-FB 非商业个人使用许可协议
+PABL-FB Non-Commercial Personal Use License
+
+版权所有 (c) 2026 WASDDestroy 及 PABL-FB 贡献者。保留所有权利。
+Copyright (c) 2026 WASDDestroy and PABL-FB Contributors. All rights reserved.
+
+===============================================================================
+中文正文（以下中英文文本如有任何歧义或冲突，以本中文正文为准）
+===============================================================================
+
+在下载、复制、构建、修改、刷入、运行或以任何方式使用本仓库或本项目发布的任何软件、脚本、固件、模块或文档（合称“本项目”）之前，请仔细阅读本许可协议（“本协议”）。使用本项目的任何受本协议约束之部分，即表示你同意受本协议全部条款的约束；如你不同意本协议任何条款，你无权使用或分发本项目的任何受本协议约束之部分。
+
+一、适用范围与三层权利边界
+
+1.1 受本协议约束的内容（“本软件”）
+本协议仅适用于由本项目作者及贡献者原创的源代码、构建与校验脚本、设备声明式配置、补丁、Android OTA Bridge 源码与二进制程序、WebUI、模拟器代码、文档、图标与设计资源，以及本项目对上游开源代码所作的增量修改与整体组合成果（均包含源代码形式及对应的编译/目标代码构建产物）。
+
+1.2 上游开源组件
+本项目包含或构建依赖于若干第三方开源项目的代码与资源，包括但不限于：
+- CodeLinaro（Qualcomm Innovation Center / The Linux Foundation）`QcomModulePkg`（`BSD-3-Clause-Clear`、`BSD-3-Clause` 等）；
+- TianoCore EDK2 与 Microsoft Project Mu（`BSD-2-Clause-Patent`）；
+- `Project-Aloha/mu_aloha_platforms`（`BSD-2-Clause`、`MIT`）与 `mu_libufdt`（`BSD-2-Clause`）；
+- AOSP `libavb`（`MIT`）、`font5x12.h`（`BSD-2-Clause`）、`open-dice` / `SparseFormat.h` / `DroidSansFallbackFull.ttf`（`Apache-2.0`）、`libfdt`（按双许可中的 `BSD-2-Clause` 选用）、`zlib`（Zlib）以及上游基线中的 OpenSSL / SSLeay / `lz4` 相关代码等。
+
+上述第三方开源组件的原始部分继续受其各自原有开源许可证约束。本协议第二条与第三条所设定的非商业限制仅适用于第 1.1 条所定义的“本软件”（即本项目原创代码、本项目增量修改以及整合后的整体发行物），**不改变、不限制、不取代亦不试图重新许可任何上游开源代码原始部分自身的许可与分发条款**（包括完整尊重并遵守 Eric Young / SSLeay 等上游许可的不可变更条款）。任何人使用或再分发本项目时，必须同时完整履行仓库根目录 `THIRD_PARTY_NOTICES.md` 中列明的全部上游版权声明、免责声明与 `NOTICE` 保留义务。
+
+1.3 明确排除的第三方闭源专有资产（“排除项”）
+本仓库在过渡期内现存的、或编译固件镜像中可能包含的、从原厂固件中提取的高通（Qualcomm Technologies, Inc.）及设备厂商（包括但不限于 Lenovo、Xiaomi、Nubia 等）闭源专有文件——包括但不限于各机型 `Binaries/` 目录下的 `.efi` DXE 驱动、`.depex`、面板 `.xml`、`.cfg`、`.csv`、`logo*.bmp`、`DeviceTreeBlob/*.dtb`、`ACPI/DSDT.aml` 以及 `partition_table/*.bin` 等——完全排除在本协议授权范围之外。
+
+本项目作者及贡献者不对上述排除项主张任何版权或其他知识产权，亦不就上述排除项向任何第三方授予使用、复制、修改或再分发许可；其全部权利归各自原版权方所有。用户应仅在本人合法拥有对应正版硬件设备且自行评估并遵守适用法律与原厂固件权利的前提下使用。本项目正逐步将上述闭源二进制文件移出仓库并改为由自动化脚本从用户本地持有的原厂固件中提取。
+
+二、有限许可授予（仅限个人非商业使用）
+
+在你严格遵守本协议全部条款及 `THIRD_PARTY_NOTICES.md` 中所列上游开源许可义务的前提下，版权方授予你一项非独占、不可转让、不可再许可、免版税、可撤销的有限许可，仅允许你出于纯个人、非商业、非盈利目的从事以下行为：
+
+2.1 个人学习与研究
+仅出于纯个人、非商业、非盈利之目的，下载、阅读、审计和研究本软件的源代码与文档。
+
+2.2 个人构建、自有设备刷入与亲友无偿互助
+从源代码构建本软件，或从本项目官方发布渠道下载构建产物，并将其刷入、安装及运行于：
+（a）你本人合法拥有且供个人非商业自用的设备上；或
+（b）在完全免费、无任何直接或间接金钱/非金钱报酬且无任何商业附加条件的前提下，为亲友提供纯个人非商业协助，安装于该亲友本人合法拥有且供个人非商业自用的设备上。
+
+2.3 个人修改与非商业源码分享
+为个人设备适配、缺陷修复或非商业技术研究之目的修改本软件，并仅在同时满足以下全部条件时，以源代码形式（例如在代码托管平台公开 Fork 或向本项目提交 Pull Request）非商业分享你对本软件原创及上游开源部分的修改：
+（a）不得违反第三条的任何非商业及禁止盈利规定；
+（b）你所分享的任何基于本软件的修改版本、分支（Fork）或衍生作品，就本软件及衍生整合部分而言，必须继续完全按本协议相同条款对外发布，不得删减、弱化或绕过第三条的非商业与禁止付费代刷限制；
+（c）完整保留本 `LICENSE` 文件、所有原始版权声明及 `THIRD_PARTY_NOTICES.md`；
+（d）每位通过你的非商业源码分享获取本软件的下游接收者，均直接从原版权方处依据本协议获得同等有限许可（而非由你进行再许可）；
+（e）本款仅授权源码形式的非商业分享，不授予任何预编译二进制或打包产物的再分发权（见第 2.4 条）。
+
+2.4 禁止擅自再分发任何预编译二进制与打包产物
+未经版权方事先书面许可，本协议不授权你向第三方重新打包、镜像搬运、网盘二次分流或公开再分发本软件的任何预编译二进制构建产物，包括但不限于固件镜像（如 `.img`、`.fd`）、Android OTA Bridge 模块包（如 `pabl_ota_bridge.zip`）或一键刷机包；其中包含第 1.3 条所述排除项的编译固件镜像还额外涉及第三方高通及 OEM 厂商的专有固件权利。非商业分享推荐内容时，应直接链接至本项目官方仓库或官方 Release 页面，且不得附加任何付费门槛、广告跳转墙或二次打包行为。
+
+三、严禁一切商业与盈利行为（包括付费代刷服务）
+
+除非事先获得版权方明确书面许可，绝对禁止任何自然人、工作室、商户、维修店、公司或其他组织直接或间接利用本软件（含源代码、补丁、脚本、设备配置、预编译固件、Android OTA Bridge 模块、WebUI、文档或任何衍生作品）从事任何以直接或间接经济利益、商业优势、商业目的、或任何金钱/非金钱报酬（含虚拟货币、积分、流量置换等）为目的的活动，包括但不限于：
+
+3.1 禁止售卖、变相收费与商业工具集成
+- 出售、出租、分销或有偿提供本软件的源码、预编译镜像、OTA 模块、脚本、刷机工具包、配置文件或衍生固件；
+- 将本软件或其下载链接、编译产物、使用教程作为付费课程、付费图文/视频专栏、付费社群/会员群、赞助解锁门槛（Paywall）、付费网盘提取码、积分兑换墙或商业广告/引流变现的标的物或附带赠品；
+- 禁止以“服务器成本分摊费”“进群门槛费”“维护费”等成本回收名义收费，或以索取红包、打赏、赞助作为获取刷机协助、下载链接或技术支持的交换条件；
+- 禁止任何商业、付费、订阅制或广告变现的第三方刷机工具、工具箱、自动化脚本、加密狗或下载器封装、调用或实时拉取本软件（包括在运行时自动从本项目官方 Release 下载并刷入客户设备）。
+（注：在不设置付费墙、不提供收费/二次打包下载链接、不推广或引流任何付费代刷服务的前提下，个人玩家在公开视频或技术平台发布完全免费的评测、经验分享或教程，不因平台本身的默认创作者流量激励而被视为违反本款。）
+
+3.2 严禁提供任何形式的付费刷机与有偿服务（禁止代刷条款）
+- 严禁向他人提供任何有偿服务以协助将本项目刷入、安装、部署、升级、配置、救砖、解回锁或适配到他人设备上；
+- 上述禁止涵盖一切线上远程代刷、线下门店代刷、有偿代编译、有偿定制适配、有偿排障或有偿技术支持服务——无论收费名义为“手工费”“远程费”“时间成本费”“咨询费”“教程费”“代下载费”“风险保证金”“进群费”“成本分摊费”还是“强制/门槛式红包打赏”，亦无论接受服务的终端用户本人是否仅出于个人非商业目的使用该设备；
+- 严禁在任何有偿服务订单或交易中（包括但不限于付费 9008/EDL 授权、付费解锁 Bootloader、付费 Root、付费刷机、付费救砖或付费硬件维修）将刷入或配置本项目作为“免费附赠项”“0 元增值服务”或“可选附带项”一并提供或操作，无论其是否单独计价。
+
+3.3 禁止硬件预装与商业改装销售
+- 禁止将本软件预装、刷入或附带于任何用于销售、转售、出租、拍卖或商业展示的新机、二手设备、改装设备或样机中（包括但不限于“已刷入 PABL-FB / 双系统 / 解锁增强版”的加价售卖设备）。
+
+3.4 禁止商业机构与业务用途
+- 禁止任何企业、商业工作室、手机/平板维修商、代工厂、商业测试外包机构、商业工具开发商或商业培训机构在其经营活动、客户服务、产线工具链、商业软件集成或内部商业研发中使用本软件。
+
+3.5 禁止规避限制与移除声明
+- 禁止删除、隐藏、屏蔽或篡改本软件源代码、构建产物、Bootloader 界面或 WebUI 中的版权声明、本许可协议文本、上游 `NOTICE` 或免费/非商业提示；
+- 禁止通过拆分交易或捆绑伪装（例如宣称“软件免费赠送”或“免费顺手刷入”，但要求或伴随购买高价数据线、教程、远程工具、会员资格、9008/EDL 授权、解锁或其他收费服务）的方式规避本条限制。
+
+四、无专利许可与无商标授权
+
+4.1 无专利许可
+本协议不以明示、默示、禁反言或其他任何方式授予任何专利许可（与上游 CodeLinaro `BSD-3-Clause-Clear` 的无专利授权原则保持一致）。
+
+4.2 无商标与背书授权
+本协议不授予使用“PABL-FB”“Post-ABL Fastboot”、本项目图标、作者或贡献者名义，或任何第三方商标（包括但不限于 Qualcomm、Lenovo、Xiaomi、Nubia、Android、Linux Foundation、Microsoft 等）进行宣传、背书或暗示关联关系的权利。
+
+五、社区贡献
+
+向本项目提交任何 Pull Request、代码补丁、新机型适配配置或文档，即视为贡献者已阅读并同意遵守本项目根目录 `CONTRIBUTING.md` 中的贡献者许可条款，并同意其贡献按本协议条款对外发布与统一维护。
+
+六、违约、许可自动终止与条款存续
+
+6.1 自动终止
+一旦你违反本协议任何条款（尤其是第三条所列商业与有偿服务禁令），你依据本协议获得的一切许可将无需另行通知即自动且立即终止。许可终止后，你必须立即停止一切使用、复制、修改、分发或提供基于本软件的服务，并彻底删除或下架你所控制的全部相关副本、镜像及发布页面。
+
+6.2 维权保留
+许可终止不影响版权方依据适用法律追究违约与著作权侵权责任的全部权利，包括但不限于向代码托管平台、电商平台、网盘与社交平台提交 DMCA 或知识产权侵权下架通知，以及主张停止侵害、消除影响与损害赔偿。
+
+6.3 条款存续
+本协议第一条、第三条、第四条、第五条、第六条、第七条及第八条在本协议项下许可终止后继续有效。
+
+七、免责声明与责任限制
+
+7.1 按“现状”提供（NO WARRANTY）
+本软件按“现状”（"AS IS"）及“现有可用”（"AS AVAILABLE"）基础提供，不附带任何明示、默示或法定的保证，包括但不限于对适销性、特定用途适用性、准确性、完整性、不侵权、无错误/无缺陷或硬件安全性的任何保证。
+
+7.2 底层固件与硬件安全风险自担
+本软件涉及移动设备底层 UEFI/Bootloader 引导、EDL 刷写、GPT 分区表修改、UFS 读写、RPMB 操作及电池温控与充电驱动补丁。任何不当操作、固件版本不匹配或软硬件异常均可能导致设备永久变砖（不可逆硬件损坏）、个人数据永久丢失、设备失去官方保修，或在充电/温控异常场景下引发电池过热、热失控、火灾甚至人身安全风险。你确认充分知悉上述风险，并自行承担刷入、编译、修改与运行本软件的全部后果。
+
+7.3 责任限制与强制法例外（LIMITATION OF LIABILITY）
+在适用法律允许的最大范围内，无论基于合同、侵权（包括过失）、严格责任或其他任何法律理论，本项目版权方及所有贡献者在任何情况下均不对因使用、误用、修改或无法使用本软件而引起的任何直接、间接、偶然、特殊、惩戒性或后果性损害（包括但不限于硬件损毁、设备变砖、数据丢失、保修失效、业务中断、利润损失或人身损害）承担任何赔偿或法律责任，即使版权方或贡献者事先已被告知发生此类损害的可能性。
+
+本协议的任何内容均不排除或限制依据强制性适用法律不得排除或限制的责任（例如适用法律强制规定不得免除的故意、重大过失或法定人身损害责任）；在强制性法律未作相反规定的全部范围内，前述免责与责任限制条款应最大限度生效。
+
+八、权利保留、可分割性、适用文本与适用法律
+
+8.1 保留所有未明示授予的权利
+除本协议明确书面授予的有限非商业个人使用许可外，版权方保留对本软件的一切其他权利（All Rights Reserved）。任何商业使用授权须另行与版权方签署书面协议。
+
+8.2 可分割性
+如本协议的任何条款被有管辖权的法院或仲裁机构认定为全部或部分无效或不可执行，该条款应在法律允许的最大限度内作有效解释或缩减适用，且不影响本协议其余条款的完全法律效力。
+
+8.3 适用文本
+本协议同时提供中文正文与英文译文。如两种语言文本之间存在任何不一致或理解分歧，以中文正文为准。
+
+8.4 适用法律与维权管辖
+本协议受中华人民共和国法律管辖并按其解释（不适用冲突法规则），但不影响任何侵权行为地、平台所在地或用户所在地强制性法律的适用，亦不限制版权方在任何有管辖权的法院、执法机构或在线平台寻求禁令救济、下架通知或其他法定救济的权利。
+
+===============================================================================
+English Version (For Reference; Chinese Version Prevails in Case of Discrepancy)
+===============================================================================
+
+Please read this License ("License") carefully before downloading, copying, building, modifying, flashing, running, or otherwise using any software, scripts, firmware, modules, or documentation distributed in or from this repository (collectively, the "Project"). By using any portion of the Project governed by this License, you agree to be bound by all terms and conditions herein. If you do not agree to any term of this License, you are not authorized to use or distribute any governed portion of the Project.
+
+1. Scope and Three-Tier Rights Boundary
+
+1.1 Covered Work ("the Software")
+This License applies solely to the original source code, build and verification scripts, declarative device configurations, patches, Android OTA Bridge source code and binaries, WebUI, simulator code, documentation, logos, and artwork authored by the Project maintainers and contributors, together with the Project's incremental modifications to and overall integration of upstream open-source code (in both source form and compiled/object build artifact form).
+
+1.2 Upstream Open-Source Components
+This Project incorporates or builds upon code and assets from third-party open-source projects, including without limitation:
+- CodeLinaro (Qualcomm Innovation Center / The Linux Foundation) `QcomModulePkg` (`BSD-3-Clause-Clear`, `BSD-3-Clause`, etc.);
+- TianoCore EDK2 and Microsoft Project Mu (`BSD-2-Clause-Patent`);
+- `Project-Aloha/mu_aloha_platforms` (`BSD-2-Clause`, `MIT`) and `mu_libufdt` (`BSD-2-Clause`);
+- AOSP `libavb` (`MIT`), `font5x12.h` (`BSD-2-Clause`), `open-dice` / `SparseFormat.h` / `DroidSansFallbackFull.ttf` (`Apache-2.0`), `libfdt` (elected under the `BSD-2-Clause` option of its dual license), `zlib` (Zlib), and OpenSSL / SSLeay / `lz4` routines present in the upstream baseline.
+
+The original portions of such upstream open-source components remain governed by their respective upstream licenses. The non-commercial restrictions in Sections 2 and 3 of this License apply solely to the Covered Work defined in Section 1.1 (the Project's original code, incremental modifications, and combined distribution as a whole) and **do NOT change, restrict, supersede, or purport to relicense the license or distribution terms of any upstream open-source code itself** (expressly respecting anti-relicensing clauses such as Eric Young / SSLeay). Any use or redistribution must fully comply with all upstream copyright notices, disclaimers, and `NOTICE` obligations listed in `THIRD_PARTY_NOTICES.md`.
+
+1.3 Excluded Third-Party Proprietary Binaries ("Excluded Materials")
+Proprietary files extracted from stock firmware belonging to Qualcomm Technologies, Inc. and device OEMs (including without limitation Lenovo, Xiaomi, Nubia, etc.) that may currently reside in this repository during the transition period or be packaged into compiled firmware images—including without limitation `.efi` DXE drivers, `.depex`, panel `.xml`, `.cfg`, `.csv`, `logo*.bmp` under device `Binaries/` directories, `DeviceTreeBlob/*.dtb`, `ACPI/DSDT.aml`, and `partition_table/*.bin`—are EXPRESSLY EXCLUDED from the scope of this License.
+
+The Project authors and contributors claim NO copyright or ownership over the Excluded Materials and grant NO license to use, copy, modify, or redistribute them. All rights in the Excluded Materials remain with their respective owners. You are solely responsible for ensuring lawful ownership of corresponding genuine hardware and compliance with applicable laws and OEM firmware terms. The Project is progressively migrating away from storing closed-source DXE binaries in-tree toward automated local extraction scripts operating on user-supplied stock firmware.
+
+2. Limited License Grant (Non-Commercial Personal Use Only)
+
+Subject to your strict compliance with all terms of this License and all upstream obligations in `THIRD_PARTY_NOTICES.md`, the copyright holders grant you a non-exclusive, non-transferable, non-sublicensable, royalty-free, revocable, limited license solely for personal, non-commercial, non-profit purposes to:
+
+2.1 Personal Study and Research
+Solely for personal, non-commercial, non-profit purposes, download, view, audit, and study the source code and documentation of the Software.
+
+2.2 Personal Building, Own-Device Flashing, and Unpaid Friends/Family Assistance
+Build the Software from source, or download official build artifacts published by the Project, and flash, install, and run them solely on:
+(a) personal hardware devices lawfully owned by you for your own personal non-commercial use; or
+(b) personal hardware devices lawfully owned by friends or family members for their own personal non-commercial use, solely as genuinely unpaid personal assistance without any direct or indirect monetary/non-monetary compensation or commercial condition.
+
+2.3 Personal Modification and Non-Commercial Source Sharing
+Modify the Software for personal device adaptation, bug fixing, or non-commercial technical research, and share your source-code modifications to the Covered Work and upstream open-source portions non-commercially (such as via public repository forks or Pull Requests), strictly subject to ALL of the following conditions:
+(a) you do not violate any non-commercial or anti-profit prohibition in Section 3;
+(b) any shared modification, fork, or derivative work based on the Software must remain licensed solely under the same terms of this License with respect to the Software and combined derivative work, without stripping, weakening, or circumventing Section 3;
+(c) you retain this `LICENSE`, all original copyright notices, and `THIRD_PARTY_NOTICES.md` intact;
+(d) each downstream recipient of your non-commercial source sharing receives their limited license directly from the original copyright holders under this License (not via sublicense from you); and
+(e) this subsection authorizes source-form non-commercial sharing only and grants no right to redistribute compiled binaries or packaged bundles (see Section 2.4).
+
+2.4 No Redistribution of Any Precompiled Binaries or Packaged Artifacts
+Without prior written permission from the copyright holders, this License does NOT authorize you to repackage, mirror, re-host on file-sharing portals, or redistribute to third parties ANY precompiled binary build artifacts of the Software, including without limitation firmware images (e.g., `.img`, `.fd`), Android OTA Bridge modules (e.g., `pabl_ota_bridge.zip`), or flashable bundles; compiled firmware images containing Section 1.3 Excluded Materials additionally implicate proprietary rights of Qualcomm and device OEMs. Non-commercial recommendations should link directly to the official Project repository or official Release pages without paywalls, ad-gates, or repackaging.
+
+3. Strict Prohibition of Commercial and Profit-Making Activities (Including Paid Flashing Services)
+
+Without prior express written permission from the copyright holders, NO individual, studio, merchant, repair shop, company, or other entity may directly or indirectly use the Software (including source code, patches, scripts, device configs, compiled firmware, Android OTA Bridge module, WebUI, documentation, or any derivative work) for any commercial advantage, business purpose, or monetary/non-monetary compensation (including virtual currency, points/credits, or traffic exchange), including without limitation:
+
+3.1 No Sale, Monetized Distribution, or Commercial Tool Integration
+- Selling, renting, licensing, or charging for access to the Software's source code, prebuilt images, OTA modules, scripts, flashable packages, configs, or derivative firmware;
+- Offering the Software, download links, builds, or tutorials as or bundled as a freebie/gift with paid courses, paid articles/videos, paid chat groups/memberships, paywalls, paid file-hosting links, points/credit redemption walls, or commercial advertising / lead-generation monetization;
+- Charging fees under "cost-recovery", "server cost", "group-entry fee", or "maintenance fee" pretexts, or soliciting tips, red packets, or donations in exchange for flashing assistance, download links, or technical support;
+- Wrapping, invoking, or fetching the Software (including on-the-fly downloading from official Project releases to flash customer devices) inside any commercial, paid, subscription-based, or ad-monetized third-party flashing tool, toolbox, automation script, dongle, or downloader.
+(Note: Genuinely free, public community reviews, write-ups, or tutorials hosted on public video or tech platforms—with no paywall, no paid/repackaged download links, and no promotion or lead-generation for paid flashing services—are not prohibited solely because the hosting platform pays standard platform-default creator ad revenue.)
+
+3.2 No Paid Flashing or Compensated Assistance Services (Anti-Paid-Flashing Clause)
+- Providing any compensated service to assist others in flashing, installing, deploying, upgrading, configuring, unbricking, unlocking/relocking, or adapting the Project onto another person's device;
+- This prohibition covers all remote flashing services, in-store/offline flashing services, paid builds, paid device porting, paid troubleshooting, and paid technical support—regardless of whether the fee is labeled a "labor fee", "remote fee", "time cost", "consultation fee", "tutorial fee", "download fee", "deposit", "group-entry fee", "cost-recovery fee", or "mandatory/gated tip or red packet", and regardless of whether the end-user uses the device for personal non-commercial purposes;
+- Offering, bundling, or performing installation or configuration of the Project as a "free bonus", "0-cost add-on", or complimentary part of any paid service order or session (including paid EDL/9008 auth, paid bootloader unlocking, paid rooting, paid ROM flashing, paid unbricking, or paid hardware repair), regardless of whether labeled optional or billed separately.
+
+3.3 No Pre-Installation on Hardware for Sale
+- Pre-installing, flashing, or bundling the Software onto any new, used, refurbished, modified, or demonstration hardware offered for sale, resale, lease, or auction (such as selling devices at a markup with PABL-FB pre-installed).
+
+3.4 No Commercial or Enterprise Operations
+- Using the Software in any commercial business, repair shop, studio, factory/production line, customer service operation, commercial testing service, commercial tool development, commercial training institution, or corporate R&D workflow.
+
+3.5 No Circumvention or Removal of Notices
+- Removing, obscuring, disabling, or altering copyright notices, this License, upstream `NOTICE` files, or free/non-commercial banners in source code, build artifacts, firmware UI, or WebUI;
+- Attempting to circumvent this Section by split-billing or bundled disguises (e.g., claiming the Software or flashing is "free" while requiring or pairing it with paid cables, guides, remote tools, memberships, EDL/9008 auth, unlocking, or other paid services).
+
+4. No Patent or Trademark License
+
+4.1 No Patent License
+NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE GRANTED BY THIS LICENSE (consistent with the upstream CodeLinaro `BSD-3-Clause-Clear` license).
+
+4.2 No Trademark License
+This License grants no permission to use the names "PABL-FB", "Post-ABL Fastboot", project logos, author/contributor names, or any third-party trademarks (including Qualcomm, Lenovo, Xiaomi, Nubia, Android, The Linux Foundation, Microsoft, etc.) for endorsement, promotion, or implied affiliation.
+
+5. Contributions
+
+By submitting any Pull Request, patch, device configuration, or documentation to the Project, you agree to the Contributor License Terms in `CONTRIBUTING.md` and agree that your contribution may be distributed and maintained under this License.
+
+6. Breach, Automatic Termination, and Survival
+
+6.1 Automatic Termination
+Upon any breach of this License (in particular any commercial activity or paid flashing service prohibited under Section 3), all rights granted to you under this License shall terminate automatically and immediately without notice. Upon termination, you must immediately cease all use, copying, modification, distribution, or service provision involving the Software and destroy or take down all copies, mirrors, and published pages/listings under your control.
+
+6.2 Enforcement
+Termination does not limit any legal or equitable remedies available to the copyright holders, including filing DMCA or intellectual-property takedown notices with code hosts, e-commerce platforms, file hosts, or social platforms, and seeking injunctive relief and damages.
+
+6.3 Survival
+Sections 1, 3, 4, 5, 6, 7, and 8 shall survive any termination of rights under this License.
+
+7. Disclaimer of Warranty and Limitation of Liability
+
+7.1 AS-IS Disclaimer
+THE SOFTWARE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY KIND, EXPRESS, IMPLIED, OR STATUTORY, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, ACCURACY, COMPLETENESS, NON-INFRINGEMENT, FREEDOM FROM ERRORS OR DEFECTS, OR HARDWARE SAFETY.
+
+7.2 Low-Level Firmware and Hardware Safety Risks
+THE SOFTWARE OPERATES ON LOW-LEVEL UEFI/BOOTLOADER CODE, EDL FLASHING, GPT PARTITION TABLES, UFS STORAGE, RPMB OPERATIONS, AND BATTERY THERMAL/CHARGING DRIVER PATCHES. IMPROPER USE, FIRMWARE MISMATCHES, OR HARDWARE/SOFTWARE DEFECTS MAY RESULT IN PERMANENT DEVICE BRICKING (IRREVERSIBLE HARDWARE DAMAGE), PERMANENT DATA LOSS, VOIDED WARRANTY, OR BATTERY OVERHEATING, THERMAL RUNAWAY, FIRE, OR PERSONAL INJURY. YOU ASSUME ALL RISKS ASSOCIATED WITH BUILDING, MODIFYING, FLASHING, AND RUNNING THE SOFTWARE.
+
+7.3 Limitation of Liability and Statutory Law Carve-Out
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT AND UNDER NO LEGAL THEORY (WHETHER IN CONTRACT, TORT INCLUDING NEGLIGENCE, STRICT LIABILITY, OR OTHERWISE) SHALL THE COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING HARDWARE DAMAGE, BRICKED DEVICES, DATA LOSS, LOSS OF WARRANTY, BUSINESS INTERRUPTION, LOSS OF PROFITS, OR PERSONAL INJURY) ARISING OUT OF OR IN CONNECTION WITH THE USE, MISUSE, MODIFICATION, OR INABILITY TO USE THE SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+NOTHING IN THIS LICENSE EXCLUDES OR LIMITS ANY LIABILITY THAT CANNOT LAWFULLY BE EXCLUDED OR LIMITED UNDER MANDATORY APPLICABLE LAW (SUCH AS DELIBERATE MISCONDUCT, GROSS NEGLIGENCE, OR STATUTORY LIABILITY FOR PERSONAL INJURY WHERE EXCLUSION IS PROHIBITED); TO THE FULLEST EXTENT OTHERWISE PERMITTED BY LAW, THE FOREGOING DISCLAIMERS AND LIMITATIONS SHALL APPLY.
+
+8. Reservation of Rights, Severability, Governing Text, and Governing Law
+
+8.1 All Other Rights Reserved
+Except for the limited non-commercial personal-use rights expressly granted herein, all rights in the Software are reserved by the copyright holders. Any commercial use requires a separate written license agreement signed by the copyright holders.
+
+8.2 Severability
+If any provision of this License is held invalid or unenforceable by a court or arbitral tribunal of competent jurisdiction, such provision shall be enforced to the maximum extent permissible under applicable law, and the remaining provisions shall remain in full force and effect.
+
+8.3 Governing Text
+In the event of any discrepancy or conflict between the Chinese version and the English version of this License, the Chinese version shall prevail.
+
+8.4 Governing Law and Enforcement Jurisdiction
+This License is governed by and construed in accordance with the laws of the People's Republic of China (excluding its conflict-of-law rules), without prejudice to mandatory local laws or the copyright holders' right to seek injunctive relief, platform takedowns, or other legal remedies in any competent jurisdiction, enforcement authority, or online platform where infringement occurs.

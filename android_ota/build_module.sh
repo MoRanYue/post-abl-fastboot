@@ -88,6 +88,11 @@ mkdir -p "$BUILD_DIR" "$OUT_DIR"
 cp -a "$SCRIPT_DIR/module_template" "$STAGE_DIR"
 rm -rf "$STAGE_DIR/system"
 mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/lib64" "$STAGE_DIR/webroot"
+for legal_file in LICENSE THIRD_PARTY_NOTICES.md; do
+    if [[ -f "$REPO_ROOT/$legal_file" ]]; then
+        cp -f "$REPO_ROOT/$legal_file" "$STAGE_DIR/$legal_file"
+    fi
+done
 
 sed -i "s/^version=.*/version=${MOD_VERSION_NAME}/" "$STAGE_DIR/module.prop"
 sed -i "s/^versionCode=.*/versionCode=${MOD_VERSION_CODE}/" "$STAGE_DIR/module.prop"
@@ -821,6 +826,11 @@ chmod 0755 "$STAGE_DIR/bin/pabld" "$STAGE_DIR/bin/pabl_ue_shim" \
     "$STAGE_DIR/hotinstall.sh" "$STAGE_DIR/post-fs-data.sh" "$STAGE_DIR/service.sh" \
     "$STAGE_DIR/customize.sh" "$STAGE_DIR/uninstall.sh"
 chmod 0644 "$STAGE_DIR/lib64/libpabl_ue_hook.so" "$STAGE_DIR/module.prop" "$STAGE_DIR/sepolicy.rule"
+for legal_file in LICENSE THIRD_PARTY_NOTICES.md; do
+    if [[ -f "$STAGE_DIR/$legal_file" ]]; then
+        chmod 0644 "$STAGE_DIR/$legal_file"
+    fi
+done
 find "$STAGE_DIR/webroot" -type d -exec chmod 0755 {} +
 find "$STAGE_DIR/webroot" -type f -exec chmod 0644 {} +
 
@@ -851,6 +861,8 @@ with zipfile.ZipFile(out, 'r') as zf:
         'webroot/i18n.js',
         'webroot/locales/en.js',
         'webroot/locales/zh-CN.js',
+        'LICENSE',
+        'THIRD_PARTY_NOTICES.md',
     }
     if 'bin/pabl_otad' in names:
         print('ERROR: stale bin/pabl_otad entry found in zip', file=sys.stderr)
