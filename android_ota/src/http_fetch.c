@@ -615,7 +615,8 @@ static int host_is_no_proxy(const char *host)
 
     char copy[512];
     snprintf(copy, sizeof(copy), "%s", np);
-    char *tok = strtok(copy, ",");
+    char *saveptr = NULL;
+    char *tok = strtok_r(copy, ",", &saveptr);
     while (tok) {
         char *t = trim_ascii(tok);
         if (strcmp(t, "*") == 0) return 1;
@@ -629,7 +630,7 @@ static int host_is_no_proxy(const char *host)
                 return 1;
             }
         }
-        tok = strtok(NULL, ",");
+        tok = strtok_r(NULL, ",", &saveptr);
     }
     return 0;
 }
@@ -759,7 +760,8 @@ static int find_curl_bin(char *out_path, size_t out_sz)
     if (path_env && path_env[0]) {
         char copy[1024];
         snprintf(copy, sizeof(copy), "%s", path_env);
-        char *dir = strtok(copy, ":");
+        char *saveptr = NULL;
+        char *dir = strtok_r(copy, ":", &saveptr);
         while (dir) {
             if (dir[0]) {
                 char cand[PATH_MAX];
@@ -769,7 +771,7 @@ static int find_curl_bin(char *out_path, size_t out_sz)
                     return 0;
                 }
             }
-            dir = strtok(NULL, ":");
+            dir = strtok_r(NULL, ":", &saveptr);
         }
     }
     return -1;
