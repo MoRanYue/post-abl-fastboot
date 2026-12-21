@@ -87,10 +87,12 @@
 #include <Protocol/SimpleFileSystem.h>
 #include <Library/DevicePathLib.h>
 #include <Library/FastbootMenu.h>
+#include <Library/MenuKeysDetection.h>
 #include <Library/OemPlatformLib.h>
 #include <Library/PablHwWdog.h>
 #include <Library/TrailingBoot.h>
 #include <Library/UefiLib.h>
+#include <Library/UnlockMenu.h>
 
 #define MAX_APP_STR_LEN 64
 #define MAX_NUM_FS 10
@@ -667,6 +669,26 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
           "[PABL-TIME] ll: e=%lu c=%lu cfg=%lu b=%lu d=%lu p=%lu brd=%lu prv=%lu\n",
           T0, TC - T0, TCfg - TC, TBan - TCfg, TDev - TBan,
           TPtn - TDev, TBrd - TPtn, TPrev - TBrd));
+
+  if (!IsLicenseTermsAccepted () && IsEnableDisplayMenuFlagSupported ()) {
+    DEBUG ((EFI_D_WARN,
+            "LinuxLoader: first-boot license terms not yet accepted; showing prompt\n"));
+    if (PablGhWdogIsEnabled ()) {
+      PablGhWdogDisarm ();
+      DEBUG ((EFI_D_WARN, "LinuxLoader: HW WDOG guard disarmed for license terms\n"));
+    }
+    Status = DisplayLicenseTermsMenu (FALSE);
+    if (!EFI_ERROR (Status)) {
+      WaitForExitKeysDetection ();
+    }
+    if (IsLicenseTermsDeclined ()) {
+      DEBUG ((EFI_D_WARN,
+              "LinuxLoader: license terms declined; entering stock-restore-only Fastboot\n"));
+      BootIntoFastboot = TRUE;
+    } else if (IsLicenseTermsAccepted () && !BootIntoFastboot && IsBootHwWdogEnabled ()) {
+      PablGhWdogArm (FixedPcdGet32 (PcdBootHwWdogTimeoutMs), NULL, NULL);
+    }
+  }
 
   if (!BootIntoFastboot) {
     if (OneShotAction == POST_ABL_ONESHOT_ESP) {

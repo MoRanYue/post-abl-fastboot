@@ -44,9 +44,21 @@ EFI_STATUS
 DisplayRpmbConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
                         IN CONST CHAR8 *CurrentRegion OPTIONAL,
                         IN CONST CHAR8 *TargetRegion OPTIONAL);
+#define PABL_LICENSE_TERMS_DELAY_MS 10000ULL
+
 EFI_STATUS
 DisplayVbModeConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
                           IN BOOLEAN TargetEnable);
 BOOLEAN
 GetPendingVbModeConfirmTarget (VOID);
+EFI_STATUS
+DisplayLicenseTermsMenu (IN BOOLEAN FromFastbootMenu);
+EFI_STATUS
+RefreshLicenseTermsLanguage (IN OPTION_MENU_INFO *OptionMenuInfo);
+VOID
+UpdateLicenseTermsCountdown (IN OPTION_MENU_INFO *OptionMenuInfo);
+BOOLEAN
+IsLicenseTermsDelayElapsed (VOID);
+BOOLEAN
+IsLicenseTermsLaunchedFromFastboot (VOID);
 #endif

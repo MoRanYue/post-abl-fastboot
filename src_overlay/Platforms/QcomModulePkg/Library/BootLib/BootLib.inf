@@ -163,6 +163,7 @@
 	gAndromedaPkgTokenSpaceGuid.PcdBootHwWdogTimeoutMs
 	gQcomTokenSpaceGuid.PcdPablNoAvbSupported
 	gQcomTokenSpaceGuid.PcdPablSuperRequiredPartitions
+	gQcomTokenSpaceGuid.PcdPablDeclinedRestoreTargets
 
 [Depex]
 	TRUE

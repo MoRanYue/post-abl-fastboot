@@ -42,6 +42,7 @@ typedef enum {
   FASTBOOT_MENU_PAGE_MAIN = 0,
   FASTBOOT_MENU_PAGE_REBOOT,
   FASTBOOT_MENU_PAGE_RPMB,
+  FASTBOOT_MENU_PAGE_TERMS_DECLINED,
   FASTBOOT_MENU_PAGE_MAX
 } FASTBOOT_MENU_PAGE_ID;
 
@@ -143,6 +144,11 @@ BOOLEAN IsAvb2PassthroughEnabled (VOID);
 EFI_STATUS SetAvb2PassthroughEnabled (IN BOOLEAN Enabled);
 BOOLEAN IsNoAvbOrangeModeEnabled (VOID);
 EFI_STATUS SetNoAvbOrangeModeEnabled (IN BOOLEAN Enabled);
+BOOLEAN IsLicenseTermsAccepted (VOID);
+EFI_STATUS SetLicenseTermsAccepted (IN BOOLEAN Accepted);
+BOOLEAN IsLicenseTermsDeclined (VOID);
+VOID SetLicenseTermsDeclined (IN BOOLEAN Declined);
+VOID SetScreenLogTemporarySuppress (IN BOOLEAN Suppress);
 EFI_STATUS RequestPostAblOneShotAction (IN UINT8 OneShotAction);
 EFI_STATUS RequestPostAblFastbootOneShot (VOID);
 VOID RebootToPostAblFastboot (VOID);

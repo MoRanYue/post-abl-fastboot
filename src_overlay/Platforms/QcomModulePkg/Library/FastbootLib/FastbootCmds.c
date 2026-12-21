@@ -96,6 +96,7 @@ found at
 #include <Library/PartitionTableUpdate.h>
 #include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
+#include <Library/ShutdownServices.h>
 #include <Library/ThreadStack.h>
 #include <Library/UefiApplicationEntryPoint.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -268,6 +269,7 @@ STATIC BOOLEAN LunSet;
 STATIC FASTBOOT_CMD *cmdlist;
 STATIC UINT32 IsAllowUnlock;
 STATIC BOOLEAN mAllowRpmbOperations = FALSE;
+STATIC CHAR8 TermsStatusVarStr[16] = "accepted";
 #ifdef ENABLE_UPDATE_PARTITIONS_CMDS
 STATIC CONST CHAR8 mEmergencyUnlockStageMagic[] = "emergencyunlockplz";
 #endif
@@ -276,6 +278,129 @@ STATIC BOOLEAN
 IsRpmbOperationAllowed (VOID)
 {
   return mAllowRpmbOperations;
+}
+
+STATIC VOID
+RefreshTermsStatusVar (VOID)
+{
+  CONST CHAR8 *StatusStr = "pending";
+  if (IsLicenseTermsDeclined ()) {
+    StatusStr = "declined";
+  } else if (IsLicenseTermsAccepted ()) {
+    StatusStr = "accepted";
+  }
+  AsciiStrCpyS (TermsStatusVarStr, sizeof (TermsStatusVarStr), StatusStr);
+}
+
+STATIC BOOLEAN
+IsDeclinedRestoreFlashTargetAscii (IN CONST CHAR8 *Target)
+{
+  CONST CHAR8 *Csv;
+  CONST CHAR8 *Cursor;
+  UINTN        TargetLen;
+
+  if ((Target == NULL) || (Target[0] == '\0')) {
+    return FALSE;
+  }
+  TargetLen = AsciiStrLen (Target);
+
+  Csv = (CONST CHAR8 *)FixedPcdGetPtr (PcdPablDeclinedRestoreTargets);
+  if ((Csv == NULL) || (Csv[0] == '\0')) {
+    Csv = "raw_boot,abl,xbl,partition:4";
+  }
+
+  Cursor = Csv;
+  while (*Cursor != '\0') {
+    CONST CHAR8 *TokStart;
+    CONST CHAR8 *TokEnd;
+    UINTN        TokLen;
+    BOOLEAN      HasColon = FALSE;
+    UINTN        Idx;
+
+    while ((*Cursor == ' ') || (*Cursor == '\t') || (*Cursor == ',')) {
+      Cursor++;
+    }
+    if (*Cursor == '\0') {
+      break;
+    }
+
+    TokStart = Cursor;
+    while ((*Cursor != '\0') && (*Cursor != ',')) {
+      Cursor++;
+    }
+    TokEnd = Cursor;
+    while ((TokEnd > TokStart) &&
+           ((TokEnd[-1] == ' ') || (TokEnd[-1] == '\t'))) {
+      TokEnd--;
+    }
+
+    TokLen = (UINTN)(TokEnd - TokStart);
+    if (TokLen == 0U) {
+      continue;
+    }
+
+    for (Idx = 0U; Idx < TokLen; Idx++) {
+      if (TokStart[Idx] == ':') {
+        HasColon = TRUE;
+        break;
+      }
+    }
+
+    if ((TargetLen == TokLen) &&
+        (AsciiStrnCmp (Target, TokStart, TokLen) == 0)) {
+      return TRUE;
+    }
+
+    if (!HasColon && (TargetLen > TokLen) &&
+        (AsciiStrnCmp (Target, TokStart, TokLen) == 0)) {
+      CONST CHAR8 *Suffix = Target + TokLen;
+      if ((AsciiStrCmp (Suffix, "_a") == 0) ||
+          (AsciiStrCmp (Suffix, "_b") == 0) ||
+          (AsciiStrCmp (Suffix, "_ab") == 0)) {
+        return TRUE;
+      }
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC BOOLEAN
+IsCmdAllowedWhenTermsDeclined (IN  CONST CHAR8  *CmdLine,
+                               OUT CONST CHAR8 **RejectReason)
+{
+  if (RejectReason != NULL) {
+    *RejectReason = "Terms declined: stock restore mode only";
+  }
+  if ((CmdLine == NULL) || (CmdLine[0] == '\0')) {
+    return FALSE;
+  }
+
+  if ((AsciiStrnCmp (CmdLine, "getvar:", 7) == 0) ||
+      (AsciiStrnCmp (CmdLine, "download:", 9) == 0)) {
+    return TRUE;
+  }
+
+  if (AsciiStrnCmp (CmdLine, "flash:", 6) == 0) {
+    if (IsDeclinedRestoreFlashTargetAscii (CmdLine + 6)) {
+      return TRUE;
+    }
+    if (RejectReason != NULL) {
+      *RejectReason = "Terms declined: target not in stock restore list";
+    }
+    return FALSE;
+  }
+
+  if ((AsciiStrCmp (CmdLine, "reboot") == 0) ||
+      (AsciiStrCmp (CmdLine, "reboot-bootloader") == 0) ||
+      (AsciiStrCmp (CmdLine, "reboot-recovery") == 0) ||
+      (AsciiStrCmp (CmdLine, "oem reboot-post-abl") == 0) ||
+      (AsciiStrCmp (CmdLine, "oem reboot-edl") == 0) ||
+      (AsciiStrCmp (CmdLine, "oem poweroff") == 0)) {
+    return TRUE;
+  }
+
+  return FALSE;
 }
 
 STATIC EFI_STATUS
@@ -1463,6 +1588,11 @@ HandleMetaImgFlash (IN CHAR16 *PartitionName,
     }
     AsciiStrToUnicodeStrS (img_header_entry[i].ptn_name, PartitionNameFromMeta, MAX_GPT_NAME_SIZE);
 
+    if (IsLicenseTermsDeclined ()) {
+      FastbootFail ("Meta image not allowed in stock restore mode");
+      return EFI_ACCESS_DENIED;
+    }
+
     if (!IsUnlockCritical () &&
         IsCriticalPartition (PartitionNameFromMeta)) {
       FastbootFail ("Flashing is not allowed for Critical Partitions\n");
@@ -2086,6 +2216,7 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   UINT32 SlotIdx;
   VirtualAbMergeStatus SnapshotMergeStatus;
   BOOLEAN EraseLun = FALSE;
+  BOOLEAN DeclinedRestoreExempt = FALSE;
 
   ExchangeFlashAndUsbDataBuf ();
   if (mFlashDataBuffer == NULL) {
@@ -2100,9 +2231,19 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
   }
   AsciiStrToUnicodeStrS (arg, PartitionName, MAX_GPT_NAME_SIZE);
 
-  if (!IsUnlockCritical () && IsCriticalPartition (PartitionName)) {
+  DeclinedRestoreExempt = IsLicenseTermsDeclined () &&
+                          IsDeclinedRestoreFlashTargetAscii (arg);
+
+  if (!DeclinedRestoreExempt && !IsUnlockCritical () &&
+      IsCriticalPartition (PartitionName)) {
     FastbootFail ("Flashing is not allowed for Critical Partitions\n");
     return;
+  }
+
+  if (DeclinedRestoreExempt && !IsUnlockCritical () &&
+      IsCriticalPartition (PartitionName)) {
+    FastbootInfo ("Stock restore mode: unlock_critical bypassed");
+    WaitForTransferComplete ();
   }
 
   if (IsDynamicPartitionSupport ()) {
@@ -2432,7 +2573,8 @@ CmdFlash (IN CONST CHAR8 *arg, IN VOID *data, IN UINT32 sz)
         DEBUG ((EFI_D_INFO, "update partition GPT (don't erase LUN data)\n"));
       }
       Status = UpdatePartitionTable (mFlashDataBuffer, mFlashNumDataBytes,
-                        Lun, Ptable, EraseLun, IsUnlockCritical (),
+                        Lun, Ptable, EraseLun,
+                        (IsUnlockCritical () || DeclinedRestoreExempt),
                         &GptKind, FastbootGptInfoCallback,
                         GptErrMsg, sizeof (GptErrMsg));
       /* Signal the Block IO to update and reenumerate the parition table */
@@ -3732,6 +3874,7 @@ STATIC VOID UpdateGetVarVariable (VOID)
                IsChargingScreenEnable ());
   RefreshVbModeVars ();
   RefreshTrailingBootVars ();
+  RefreshTermsStatusVar ();
 }
 
 STATIC EFI_STATUS
@@ -5443,6 +5586,22 @@ CmdOemRebootEdl (CONST CHAR8 *arg, VOID *data, UINT32 sz)
 }
 
 STATIC VOID
+CmdOemPowerOff (CONST CHAR8 *arg, VOID *data, UINT32 sz)
+{
+  if ((arg != NULL) && (arg[0] != '\0')) {
+    FastbootFail ("Unknown command");
+    return;
+  }
+
+  DEBUG ((EFI_D_INFO, "Shutting down the device\n"));
+  FastbootOkay ("");
+  ShutdownDevice ();
+
+  // Shouldn't get here
+  FastbootFail ("Failed to shutdown");
+}
+
+STATIC VOID
 LaunchTrailingBootFromOem (CONST CHAR8 *Arg, BOOLEAN IntoRecovery)
 {
   EFI_STATUS              Status;
@@ -6335,6 +6494,19 @@ AcceptCmd (IN UINT64 Size, IN CHAR8 *Data)
     }
   }
 
+  if (IsLicenseTermsDeclined ()) {
+    CONST CHAR8 *DeclineRejectReason = NULL;
+    if (!IsCmdAllowedWhenTermsDeclined (Data, &DeclineRejectReason)) {
+      DEBUG ((EFI_D_WARN,
+              "Fastboot: rejected '%a' while license terms declined\n",
+              Data));
+      FastbootFail ((DeclineRejectReason != NULL)
+                        ? DeclineRejectReason
+                        : "Terms declined: stock restore mode only");
+      return;
+    }
+  }
+
   if (FixedPcdGetBool (EnableBatteryVoltageCheck)) {
     /* Check battery voltage before erase or flash image
      * It gets partition type once when to flash or erase image,
@@ -6809,6 +6981,7 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
 #endif
       {"oem reboot-post-abl", CmdOemRebootPostAbl},
       {"oem reboot-edl", CmdOemRebootEdl},
+      {"oem poweroff", CmdOemPowerOff},
       {"oem boot-android", CmdOemBootAndroid},
       {"oem boot-recovery", CmdOemBootRecovery},
       {"oem toggle-log-display", CmdOemToggleLogDisplay},
@@ -6863,6 +7036,10 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   FastbootPublishVar ("boot-wdog", BootWdogVarStr);
   RefreshUiLangVar ();
   FastbootPublishVar ("ui-lang", UiLangVarStr);
+  RefreshTermsStatusVar ();
+  FastbootPublishVar ("terms-status", TermsStatusVarStr);
+  FastbootPublishVar ("stock-restore-targets",
+                      (CONST CHAR8 *)FixedPcdGetPtr (PcdPablDeclinedRestoreTargets));
   RefreshVbModeVars ();
   FastbootPublishVar ("avb2-passthrough", Avb2PassthroughVarStr);
   FastbootPublishVar ("noavb-orange", NoAvbOrangeVarStr);

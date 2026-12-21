@@ -70,6 +70,7 @@
 #include <Library/DeviceInfo.h>
 #include <Library/DrawUI.h>
 #include <Library/FastbootMenu.h>
+#include <Library/LinuxLoaderLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/MenuKeysDetection.h>
 #include <Library/PablI18n.h>
@@ -412,10 +413,12 @@ Exit:
 STATIC MENU_MSG_INFO mRpmbConfirmMsgInfo[RPMB_CONFIRM_LINE_COUNT];
 
 STATIC EFI_STATUS
-RenderTwoOptionConfirmScreen (OPTION_MENU_INFO *OptionMenuInfo,
-                              MENU_MSG_INFO *MsgInfo,
-                              UINT32 MaxLine,
-                              DISPLAY_MENU_TYPE MenuType)
+RenderConfirmScreen (OPTION_MENU_INFO *OptionMenuInfo,
+                     MENU_MSG_INFO *MsgInfo,
+                     UINT32 MaxLine,
+                     DISPLAY_MENU_TYPE MenuType,
+                     UINT32 OptionCount,
+                     UINT32 InitialOptionIndex)
 {
   EFI_STATUS Status = EFI_SUCCESS;
   UINT32 Location = 0;
@@ -423,7 +426,8 @@ RenderTwoOptionConfirmScreen (OPTION_MENU_INFO *OptionMenuInfo,
   UINT32 i = 0;
   UINT32 j = 0;
 
-  if ((OptionMenuInfo == NULL) || (MsgInfo == NULL) || (MaxLine == 0U)) {
+  if ((OptionMenuInfo == NULL) || (MsgInfo == NULL) || (MaxLine == 0U) ||
+      (OptionCount == 0U) || (OptionCount > OPTION_ACTION_MAX)) {
     return EFI_INVALID_PARAMETER;
   }
 
@@ -432,7 +436,7 @@ RenderTwoOptionConfirmScreen (OPTION_MENU_INFO *OptionMenuInfo,
 
   for (i = 0; i < MaxLine; i++) {
     if (OptionMenuInfo->Info.MsgInfo[i].Attribute == OPTION_ITEM) {
-      if (j < UNLOCK_OPTION_NUM) {
+      if (j < OptionCount) {
         OptionMenuInfo->Info.OptionItems[j] = i;
         j++;
       }
@@ -446,10 +450,30 @@ RenderTwoOptionConfirmScreen (OPTION_MENU_INFO *OptionMenuInfo,
   }
 
   OptionMenuInfo->Info.MenuType = MenuType;
-  OptionMenuInfo->Info.OptionNum = UNLOCK_OPTION_NUM;
-  OptionMenuInfo->Info.OptionIndex = UNLOCK_OPTION_NUM;
+  OptionMenuInfo->Info.OptionNum = OptionCount;
+  if (InitialOptionIndex < OptionCount) {
+    UINT32 SelectedLine = OptionMenuInfo->Info.OptionItems[InitialOptionIndex];
+    OptionMenuInfo->Info.OptionIndex = InitialOptionIndex;
+    UpdateMsgBackground (&OptionMenuInfo->Info.MsgInfo[SelectedLine], BGR_BLUE);
+  } else {
+    OptionMenuInfo->Info.OptionIndex = OptionCount;
+  }
 
   return Status;
+}
+
+STATIC EFI_STATUS
+RenderTwoOptionConfirmScreen (OPTION_MENU_INFO *OptionMenuInfo,
+                              MENU_MSG_INFO *MsgInfo,
+                              UINT32 MaxLine,
+                              DISPLAY_MENU_TYPE MenuType)
+{
+  return RenderConfirmScreen (OptionMenuInfo,
+                              MsgInfo,
+                              MaxLine,
+                              MenuType,
+                              UNLOCK_OPTION_NUM,
+                              UNLOCK_OPTION_NUM);
 }
 
 STATIC VOID
@@ -753,4 +777,199 @@ DisplayVbModeConfirmMenu (IN DISPLAY_MENU_TYPE MenuType,
   MenuKeysDetectionInit (OptionMenuInfo);
   DEBUG ((EFI_D_VERBOSE, "Creating VB mode confirm keys detect event\n"));
   return Status;
+}
+
+#define LICENSE_TERMS_LINE_COUNT     12U
+#define LICENSE_TERMS_OPTION_NUM     3U
+#define LICENSE_TERMS_ACCEPT_OPT_IDX 1U
+#define LICENSE_TERMS_ACCEPT_LINE    8U
+
+STATIC MENU_MSG_INFO mLicenseTermsMsgInfo[LICENSE_TERMS_LINE_COUNT];
+STATIC UINT64        mLicenseTermsStartMs = 0ULL;
+STATIC UINT32        mLicenseTermsLastRemSec = 0xFFFFFFFFU;
+STATIC BOOLEAN       mLicenseTermsFromFastboot = FALSE;
+
+STATIC UINT32
+ComputeLicenseTermsRemainingSec (VOID)
+{
+  UINT64 NowMs = GetTimerCountms ();
+  UINT64 ElapsedMs;
+
+  if (NowMs <= mLicenseTermsStartMs) {
+    ElapsedMs = 0ULL;
+  } else {
+    ElapsedMs = NowMs - mLicenseTermsStartMs;
+  }
+
+  if (ElapsedMs >= PABL_LICENSE_TERMS_DELAY_MS) {
+    return 0U;
+  }
+
+  return (UINT32)(((PABL_LICENSE_TERMS_DELAY_MS - ElapsedMs) + 999ULL) / 1000ULL);
+}
+
+BOOLEAN
+IsLicenseTermsDelayElapsed (VOID)
+{
+  return (ComputeLicenseTermsRemainingSec () == 0U);
+}
+
+BOOLEAN
+IsLicenseTermsLaunchedFromFastboot (VOID)
+{
+  return mLicenseTermsFromFastboot;
+}
+
+STATIC VOID
+FormatLicenseTermsAcceptLine (IN OUT MENU_MSG_INFO *Item,
+                              IN UINT32 RemainingSec)
+{
+  if (Item == NULL) {
+    return;
+  }
+  if (RemainingSec > 0U) {
+    AsciiSPrint (Item->Msg, sizeof (Item->Msg),
+                 PablStr (STR_TERMS_OPT_ACCEPT_WAIT_FMT),
+                 RemainingSec);
+    Item->FgColor = BGR_SILVER;
+  } else {
+    SetMenuLineFromId (Item, STR_TERMS_OPT_ACCEPT);
+    Item->FgColor = BGR_GREEN;
+  }
+}
+
+STATIC EFI_STATUS
+RenderLicenseTermsScreen (IN OUT OPTION_MENU_INFO *OptionMenuInfo,
+                          IN UINT32 InitialOptionIndex)
+{
+  UINT32 i;
+  UINT32 RemSec = ComputeLicenseTermsRemainingSec ();
+
+  ZeroMem (mLicenseTermsMsgInfo, sizeof (mLicenseTermsMsgInfo));
+  for (i = 0; i < LICENSE_TERMS_LINE_COUNT; i++) {
+    mLicenseTermsMsgInfo[i].ScaleFactorType = COMMON_FACTOR;
+    mLicenseTermsMsgInfo[i].FgColor = BGR_WHITE;
+    mLicenseTermsMsgInfo[i].BgColor = BGR_BLACK;
+    mLicenseTermsMsgInfo[i].Attribute = COMMON;
+    mLicenseTermsMsgInfo[i].Location = 0;
+    mLicenseTermsMsgInfo[i].Action = NOACTION;
+  }
+
+  AsciiStrCpyS (mLicenseTermsMsgInfo[0].Msg, sizeof (mLicenseTermsMsgInfo[0].Msg), "<!>");
+  mLicenseTermsMsgInfo[0].ScaleFactorType = BIG_FACTOR;
+  mLicenseTermsMsgInfo[0].FgColor = BGR_RED;
+
+  SetMenuLineFromId (&mLicenseTermsMsgInfo[1], STR_TERMS_TITLE);
+  mLicenseTermsMsgInfo[1].FgColor = BGR_YELLOW;
+
+  SetMenuLineFromId (&mLicenseTermsMsgInfo[2], STR_TERMS_P1);
+  SetMenuLineFromId (&mLicenseTermsMsgInfo[3], STR_TERMS_P2);
+
+  SetMenuLineFromId (&mLicenseTermsMsgInfo[4], STR_TERMS_HINT);
+  mLicenseTermsMsgInfo[4].FgColor = BGR_CYAN;
+
+  SetMenuLineFromId (&mLicenseTermsMsgInfo[6], STR_TERMS_OPT_DECLINE);
+  mLicenseTermsMsgInfo[6].FgColor = BGR_ORANGE;
+  mLicenseTermsMsgInfo[6].Attribute = OPTION_ITEM;
+  mLicenseTermsMsgInfo[6].Action = LICENSE_TERMS_DECLINE;
+
+  FormatLicenseTermsAcceptLine (&mLicenseTermsMsgInfo[LICENSE_TERMS_ACCEPT_LINE], RemSec);
+  mLicenseTermsMsgInfo[LICENSE_TERMS_ACCEPT_LINE].Attribute = OPTION_ITEM;
+  mLicenseTermsMsgInfo[LICENSE_TERMS_ACCEPT_LINE].Action = LICENSE_TERMS_ACCEPT;
+
+  SetMenuLineFromId (&mLicenseTermsMsgInfo[10], STR_TERMS_OPT_LANG);
+  mLicenseTermsMsgInfo[10].FgColor = BGR_LIGHTBLUE;
+  mLicenseTermsMsgInfo[10].Attribute = OPTION_ITEM;
+  mLicenseTermsMsgInfo[10].Action = LICENSE_TERMS_TOGGLE_LANG;
+
+  for (i = 5; i <= 11; i += 2) {
+    AsciiStrCpyS (mLicenseTermsMsgInfo[i].Msg, sizeof (mLicenseTermsMsgInfo[i].Msg),
+                  "__________");
+    mLicenseTermsMsgInfo[i].Attribute = LINEATION;
+  }
+
+  mLicenseTermsLastRemSec = RemSec;
+  return RenderConfirmScreen (OptionMenuInfo,
+                              mLicenseTermsMsgInfo,
+                              LICENSE_TERMS_LINE_COUNT,
+                              DISPLAY_MENU_LICENSE_TERMS,
+                              LICENSE_TERMS_OPTION_NUM,
+                              InitialOptionIndex);
+}
+
+EFI_STATUS
+DisplayLicenseTermsMenu (IN BOOLEAN FromFastbootMenu)
+{
+  EFI_STATUS Status = EFI_SUCCESS;
+  OPTION_MENU_INFO *OptionMenuInfo;
+
+  if (!IsEnableDisplayMenuFlagSupported ()) {
+    DEBUG ((EFI_D_INFO, "Display menu is not enabled!\n"));
+    return EFI_NOT_STARTED;
+  }
+
+  mLicenseTermsFromFastboot = FromFastbootMenu;
+  mLicenseTermsStartMs = GetTimerCountms ();
+  mLicenseTermsLastRemSec = 0xFFFFFFFFU;
+
+  OptionMenuInfo = &gMenuInfo;
+  if (FromFastbootMenu) {
+    SuspendFastbootMenuDisplay ();
+  }
+  SetScreenLogTemporarySuppress (TRUE);
+  DrawMenuInit ();
+
+  OptionMenuInfo->LastMenuType = OptionMenuInfo->Info.MenuType;
+  Status = RenderLicenseTermsScreen (OptionMenuInfo, LICENSE_TERMS_OPTION_NUM);
+  if (Status != EFI_SUCCESS) {
+    SetScreenLogTemporarySuppress (FALSE);
+    DEBUG ((EFI_D_ERROR, "Unable to show license terms menu on screen: %r\n", Status));
+    return Status;
+  }
+
+  MenuKeysDetectionInit (OptionMenuInfo);
+  DEBUG ((EFI_D_VERBOSE, "Creating license terms keys detect event\n"));
+  return Status;
+}
+
+EFI_STATUS
+RefreshLicenseTermsLanguage (IN OPTION_MENU_INFO *OptionMenuInfo)
+{
+  UINT32 SavedIndex = LICENSE_TERMS_OPTION_NUM;
+
+  if (!IsEnableDisplayMenuFlagSupported ()) {
+    return EFI_NOT_STARTED;
+  }
+
+  if (OptionMenuInfo == NULL) {
+    OptionMenuInfo = &gMenuInfo;
+  }
+  SavedIndex = OptionMenuInfo->Info.OptionIndex;
+  DrawMenuInit ();
+  return RenderLicenseTermsScreen (OptionMenuInfo, SavedIndex);
+}
+
+VOID
+UpdateLicenseTermsCountdown (IN OPTION_MENU_INFO *OptionMenuInfo)
+{
+  UINT32 RemSec;
+  UINT32 BgColor;
+
+  if ((OptionMenuInfo == NULL) ||
+      (OptionMenuInfo->Info.MenuType != DISPLAY_MENU_LICENSE_TERMS) ||
+      (OptionMenuInfo->Info.MsgInfo != mLicenseTermsMsgInfo)) {
+    return;
+  }
+
+  RemSec = ComputeLicenseTermsRemainingSec ();
+  if (RemSec == mLicenseTermsLastRemSec) {
+    return;
+  }
+
+  mLicenseTermsLastRemSec = RemSec;
+  FormatLicenseTermsAcceptLine (&mLicenseTermsMsgInfo[LICENSE_TERMS_ACCEPT_LINE], RemSec);
+  BgColor = (OptionMenuInfo->Info.OptionIndex == LICENSE_TERMS_ACCEPT_OPT_IDX)
+                ? BGR_BLUE
+                : BGR_BLACK;
+  UpdateMsgBackground (&mLicenseTermsMsgInfo[LICENSE_TERMS_ACCEPT_LINE], BgColor);
 }

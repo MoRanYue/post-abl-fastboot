@@ -289,6 +289,7 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot oem record-early-klog <0\|1>` | 持久化切换是否录制 `t=0` 早期内核 `ramoops`（默认 `0` 使用原厂 `/soc/qcom_ramoops`；设 `1` 时注入 `0xF3000000` 参数并禁用 `/soc/qcom_ramoops` 以归档 `\KERNEL\KLOG*.TXT`） |
 | `fastboot oem set-primary-boot <android\|esp\|pabl>` | 持久化切换 `misc + 0x1000` 默认启动目标（亦接受 `fastboot` 别名，不带参数查询当前目标），立即刷新 `getvar primary-boot-os` 与屏幕 `Primary Boot OS -` 状态行 |
 | `fastboot oem reboot-edl` | 调用 UEFI `ResetSystem(EfiResetPlatformSpecific, L"EDL")` 暖重启进入高通 9008（EDL）模式（亦可通过 Fastboot 菜单 `Reboot > EDL` 触发，锁定态与解锁态均可用） |
+| `fastboot oem poweroff` | 调用 `ShutdownDevice()` 立即关闭设备电源（正常模式与拒绝条款后的恢复原厂模式均可用） |
 | `fastboot oem oemowninfo-get <field>` | 只读读取 `oemowninfo` 分区中指定的原厂字段（锁定态与解锁态均可用）；不传参数返回 `FAIL No arg input,please check`，未知字段名返回 `INFO \tnull` + `OKAY` |
 | `fastboot oem verify-oem-rot` | 只读检查当前生效的 `NO_AVB` OEM Root of Trust 来源、公钥 SHA-256、RoT 摘要、`OsVer`/`SPL`、`frs_devinfo` 种子状态与尾随内核公钥覆写状态，返回详细 `INFO` 与 `OEM RoT PASS` / `FAIL` |
 | `fastboot oem super-partition-state [all]` | 解析 AOSP `liblp` 元数据并核验 `super` 主/备 Geometry 与 Metadata SHA-256、组配额、各逻辑分区偏移范围及文件系统魔数、TB522 当前槽位 7 个必需逻辑分区完整性与 VAB 快照态；健康返回 `OKAY`，检出异常返回 `FAIL`（传入 `all` 展开每个 Extent 明细） |
@@ -327,6 +328,8 @@ fastboot getvar primary-boot-os                        # 查询持久化默认�
 | `fastboot getvar rollback-index:0` ~ `31` | 按需动态只读查询 RPMB `DeviceInfo.rollback_index[0..31]`（`0` 为 `vbmeta`、`1` 为 `recovery`、`2` 为 `vbmeta_system`、`3` 为 `boot`）；非 RPMB 数据源时返回 `unavailable`（已从 `getvar all` 静态列表移除，批量查看请使用 `fastboot oem rpmb-info`） |
 | `fastboot getvar battery-voltage` | 通过 `ChargerExDxe`（只读 I2C MM8013 电量计）读取当前电池电压（单位 mV） |
 | `fastboot getvar battery-soc-ok` | 返回当前电量是否达到刷机安全阈值：`yes` / `no`（`TargetBatterySocOk()`；传感器读取失败时默认放行） |
+| `fastboot getvar terms-status` | 查询首次启动许可条款确认状态：`accepted`（已持久化同意）、`declined`（本次启动已拒绝，处于仅恢复原厂受限模式）或 `pending` |
+| `fastboot getvar stock-restore-targets` | 查询当前机型声明的拒绝条款恢复原厂白名单基础目标列表（默认 `raw_boot,abl,xbl,partition:4`） |
 
 > [!CAUTION]
 > `battery-soc-ok` 仅代表当前电池电压是否达到刷机最低电压阈值（`3150 mV`），不包含电池温度安全校验：`QcomChargerDxeLA.efi` 在 Post-ABL 环境下已跳过 `BATT_THERM` 采样并恒定返回 `25` °C，UEFI 阶段的软件电池温控保护处于失效状态。**切勿在异常环境温度、散热不良或无人值守情况下长时间停留在 Post-ABL Fastboot 界面供电或充电，以免引发电池过热、永久损坏设备硬件甚至人身伤害事故**。
@@ -366,6 +369,22 @@ fastboot oem super-partition-state all  # 展开输出每个逻辑分区的全�
 - 必需逻辑分区缺失检测：针对 TB522 当前活动槽位（或非 A/B 设备的裸名称），核验 `odm`、`product`、`system`、`system_ext`、`system_dlkm`、`vendor`、`vendor_dlkm` 共 7 个动态分区是否全部存在且非空，缺失任一分区即判定不健康并列出 `missing_required`。
 - Extent 与魔数健康度检查：检查线性 Extent 是否越界或相互重叠；对所有非空逻辑分区按逻辑偏移读取头部 4 KiB，识别 `erofs`（`0xE0F5E1E2`）、`ext4`（`0xEF53`）、`f2fs`（`0xF2F52010`）、`squashfs`（`hsqs`）及 VAB `*-cow`（`CowC` 或全零），并探测末尾 64 字节 `AVBf` Footer。当处于 Virtual A/B `snapshotted` / `merging` 未合并状态时，底层 base Extent 无法匹配文件系统魔数会被标记为 `vab-unmerged` 以避免误报；非活跃槽位 0-extent 分区标记为 `inactive-empty`。
 - 结束状态码与缓存刷新：所有健康检查均通过时返回 `OKAY super partition healthy`，任一项异常均返回 `FAIL Super partition unhealthy`；在 `flash super`、`erase super`、`flash partition:<LUN>`、`set_active` 与 `snapshot-update cancel` 之后会自动失效缓存并刷新屏幕状态。
+
+## 首次启动许可条款提示与“拒绝条款 — 仅限恢复原厂”受限模式
+
+PABL-FB 在 `misc + 0x1000`（`POST_ABL_MISC_CFG.LicenseTermsAccepted`）记录用户是否已接受本项目非商业个人使用许可协议。首次启动（或 `misc` 配置未记录已接受标志）时，系统在引导 Android / UEFI ESP 或进入正常 Fastboot 主界面前会先撤防硬件看门狗并复用 Bootloader 解锁确认屏（`UnlockMenu.c`）展示许可条款提示页：
+
+- 反倒卖与买家保护提示：明确告知项目完全免费、严禁售卖/付费代刷/商业预装，若用户为此付费则遭遇了违规倒卖，应保留证据向平台投诉退款。
+- 10 秒强制阅读倒计时：「接受条款并继续」选项在进入页面 10 秒内呈灰显不可选状态，倒计时每秒原地刷新；倒计时结束变为绿色后按电源键确认，才将 `LicenseTermsAccepted = 1` 与当前内存选定的界面语言一并持久化写入 `misc + 0x1000`。
+- 内存态语言切换：提供「语言: 中文 / English (仅内存态)」选项，可随时在中文与英文之间切换而不写入 `misc`，且切换语言不会重置剩余的 10 秒倒计时。
+- 拒绝条款与反悔路径：「拒绝条款 (仅恢复原厂模式)」可立即选择，且仅置位易失内存标志（不向 `misc` 或 RPMB 写入任何持久化封禁标记）。随后进入醒目标注 `[!] TERMS DECLINED - STOCK RESTORE ONLY` / `[!] 已拒绝条款 - 仅限恢复原厂模式` 的受限 Fastboot 主界面，提供「重启 / 重新阅读条款」、「立即重新阅读条款」、「关机」、「语言切换（内存态）」、「重启 > Bootloader」与次级手动「重启 > 9008 (EDL)」选项，防止手滑误触且不自动触发 EDL。
+
+受限模式下的 USB Fastboot 命令放行与安全门控边界：
+
+- 基础协议与电源控制放行：允许只读 `getvar:*`（保障主机侧 `fastboot` 客户端正常查询 `max-download-size`、`has-slot`、`current-slot`、`partition-type`、`is-logical` 等）、`download:<size>`，以及 `reboot`、`reboot-bootloader`、`reboot-recovery`、`oem reboot-post-abl`、`oem reboot-edl` 与 `oem poweroff`。
+- 原厂恢复白名单：默认允许 `flash:` 写入 `PcdPablDeclinedRestoreTargets`（默认 `raw_boot,abl,xbl,partition:4`，可按机型在 `PcdsFixedAtBuild.dsc.inc` 中扩展）及其槽位变体（非 `partition:*` 目标自动允许 `<name>`、`<name>_a`、`<name>_b`、`<name>_ab`；`partition:4` 仅精确匹配，禁止 `partition-erase:4`），且拒绝 `META_HEADER_MAGIC` 复合包以防绕过白名单。
+- 关键分区与单端 GPT 免门控放行：在拒绝条款受限模式下，对上述白名单目标自动豁免 `flashing unlock_critical` 关键分区保护与单端主/备 GPT 合成门控（并输出 `INFO Stock restore mode: unlock_critical bypassed`），确保锁定设备也能直接执行 `fastboot flash partition:4 <gpt4.bin>`、`fastboot flash abl <abl.img>`、`fastboot flash xbl <xbl.img>` 与 `fastboot flash raw_boot <boot.img>`；其余一切命令（`erase:`、`boot`、`continue`、`set_active`、`fetch:`、`flashing *`、`snapshot-update`、非白名单 `flash:` 及其他 `oem *`）均返回 `FAIL Terms declined: ...`。
+- 恢复顺序要求：在 GREEN + LOCKED 设备上，界面会醒目提示先刷入原厂 `partition:4`（以及如曾改动过的原厂 `abl` / `xbl`），最后再刷入 `raw_boot` 后重启；**切勿在尚未恢复 `partition:4`（`vbmeta_a`）的情况下先刷入原厂 `raw_boot` 并重启，否则失去 PABL-FB 后可能因缺失 `vbmeta_a` 而无法启动**。
 
 ## RPMB 状态与回滚索引说明
 

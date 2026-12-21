@@ -77,7 +77,7 @@ WATCHED_HEADERS = [
     SRC_OVERLAY / "Platforms" / "QcomModulePkg" / "Library" / "OemPlatformLib" / "OemPlatformLibNull.c",
 ]
 
-VALID_SCENE_MODES = ("fastboot", "boot_executing", "boot_update", "boot_clean")
+VALID_SCENE_MODES = ("fastboot", "license_terms", "fastboot_declined", "boot_executing", "boot_update", "boot_clean")
 VALID_SPLASH_SOURCES = ("auto", "custom", "none")
 
 SYNC_KEYS_BOOL = (
@@ -113,6 +113,7 @@ SYNC_KEYS_INT = (
     "battery_req_mv",
     "late_night_hour",
     "late_night_min",
+    "terms_elapsed_sec",
 )
 
 CONFIG_KEY_ORDER = [
@@ -162,6 +163,7 @@ CONFIG_KEY_ORDER = [
     "late_night_enabled",
     "late_night_hour",
     "late_night_min",
+    "terms_elapsed_sec",
 ]
 
 
@@ -311,6 +313,7 @@ def default_config(presets: Dict[str, Dict[str, Any]], device_spec: Optional[str
         "late_night_enabled": False,
         "late_night_hour": 2,
         "late_night_min": 30,
+        "terms_elapsed_sec": 0,
         "scene_mode": "fastboot",
         "boot_splash_source": "auto",
         "boot_splash_imagefv": "",
@@ -803,7 +806,7 @@ class SimulatorSession:
         with self.lock:
             if norm == "RESET":
                 self._send_cmd_locked("RESET")
-            elif norm in ("UP", "DOWN", "ENTER"):
+            elif norm in ("UP", "DOWN", "ENTER", "WAIT10"):
                 self._send_cmd_locked(f"KEY {norm}")
             else:
                 raise ValueError(f"Unsupported key: {key!r}")

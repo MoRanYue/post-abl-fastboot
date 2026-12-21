@@ -35,6 +35,7 @@
 #include <Library/SuperPartition.h>
 #include <Library/TimerLib.h>
 #include <Library/TrailingBoot.h>
+#include <Library/UnlockMenu.h>
 #include <Library/VerifiedBootMenu.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/EFIChargerEx.h>
@@ -137,7 +138,8 @@ typedef struct {
   UINT32           LateNightHour;
   UINT32           LateNightMin;
 
-  CHAR8            SceneMode[32];           /* fastboot, boot_clean, boot_executing, boot_update */
+  CHAR8            SceneMode[32];           /* fastboot, license_terms, fastboot_declined, boot_clean, boot_executing, boot_update */
+  UINT32           TermsElapsedSec;
 } SIM_CONFIG;
 
 static SIM_CONFIG gCfg;
@@ -626,6 +628,9 @@ CONST VOID *SimGetPcdPtr_PcdPablSuperRequiredPartitions (VOID) {
   return gCfg.SupportsNoAvb
              ? "odm,product,system,system_ext,system_dlkm,vendor,vendor_dlkm"
              : "odm,product,system,system_ext,vendor,vendor_dlkm";
+}
+CONST VOID *SimGetPcdPtr_PcdPablDeclinedRestoreTargets (VOID) {
+  return "raw_boot,abl,xbl,partition:4";
 }
 BOOLEAN SimGetPcdBool_PcdOemLenovoHasOemOwnInfo (VOID) { return gCfg.HasOemOwnInfo; }
 BOOLEAN SimGetPcdBool_PcdOemLenovoHasRpmbRegion (VOID) { return gCfg.HasRpmbRegion; }
@@ -1521,6 +1526,10 @@ static void SyncConfigToVirtualStorage (void) {
   cfg[9] = 0U;
   cfg[10] = gCfg.UiLanguage;
   cfg[11] = POST_ABL_BOOT_WDOG_DEFAULT;
+  cfg[14] = (strcmp (gCfg.SceneMode, "license_terms") == 0 ||
+             strcmp (gCfg.SceneMode, "fastboot_declined") == 0)
+                ? 0U
+                : 1U;
   uint32_t crc = CalcCrc32Bytes (cfg, 28);
   memcpy (cfg + 28, &crc, 4);
 
@@ -1644,8 +1653,31 @@ static void ResetAndRedrawMenu (void) {
   if (strcmp (gCfg.SceneMode, "fastboot") == 0) {
     gSuppressFbSerial = FALSE;
     ConsumePostAblOneShotAndInitCfg (&oneShot);
+    SetLicenseTermsDeclined (FALSE);
     DisplayFastbootMenu ();
     /* Prime key release state */
+    if (gActiveKeyCallback) {
+      gSimKeyPressed = SCAN_NULL;
+      gActiveKeyCallback (gActiveKeyEvent, gActiveKeyContext);
+    }
+  } else if (strcmp (gCfg.SceneMode, "license_terms") == 0) {
+    gSuppressFbSerial = FALSE;
+    ConsumePostAblOneShotAndInitCfg (&oneShot);
+    SetLicenseTermsDeclined (FALSE);
+    gSimTimerMs = 1000ULL;
+    DisplayLicenseTermsMenu (FALSE);
+    if (gCfg.TermsElapsedSec > 0U) {
+      gSimTimerMs += (UINT64)gCfg.TermsElapsedSec * 1000ULL;
+    }
+    if (gActiveKeyCallback) {
+      gSimKeyPressed = SCAN_NULL;
+      gActiveKeyCallback (gActiveKeyEvent, gActiveKeyContext);
+    }
+  } else if (strcmp (gCfg.SceneMode, "fastboot_declined") == 0) {
+    gSuppressFbSerial = FALSE;
+    ConsumePostAblOneShotAndInitCfg (&oneShot);
+    SetLicenseTermsDeclined (TRUE);
+    DisplayFastbootMenu ();
     if (gActiveKeyCallback) {
       gSimKeyPressed = SCAN_NULL;
       gActiveKeyCallback (gActiveKeyEvent, gActiveKeyContext);
@@ -1695,6 +1727,13 @@ static void SimSendKey (UINT32 ScanCode) {
       ClearBootToRecoveryRequest ();
       DEBUG ((EFI_D_WARN, "[Sim] Intercepted Boot to Recovery\n"));
       ResumeFastbootMenu ();
+    } else if (strcmp (gCfg.SceneMode, "license_terms") == 0) {
+      if (IsLicenseTermsDeclined ()) {
+        RecordEvent ("License terms declined -> Stock Restore Only Fastboot");
+      } else {
+        RecordEvent ("License terms accepted -> Normal Fastboot");
+      }
+      DisplayFastbootMenu ();
     }
   }
 
@@ -1765,7 +1804,11 @@ static void EmitStateJson (BOOLEAN Ok, const char *ErrMsg) {
   printf (",\"width\":%u,\"height\":%u", gCfg.Width, gCfg.Height);
   printf (",\"display_mode\":%s", (gCfg.Width < gCfg.Height) ? "\"portrait\"" : "\"horizontal\"");
   printf (",\"scale_factor\":%u,\"max_cols\":%u,\"max_rows\":%u", sf, maxCols, maxRows);
-  printf (",\"ui_language\":%u,\"primary_boot_target\":%u", GetUiLanguage (), GetPrimaryBootTarget ());
+  printf (",\"ui_language\":%u,\"primary_boot_target\":%u", PablI18nGetLanguage (), GetPrimaryBootTarget ());
+  printf (",\"terms_accepted\":%s,\"terms_declined\":%s,\"terms_delay_elapsed\":%s",
+          IsLicenseTermsAccepted () ? "true" : "false",
+          IsLicenseTermsDeclined () ? "true" : "false",
+          IsLicenseTermsDelayElapsed () ? "true" : "false");
   printf (",\"is_unlocked\":%s,\"is_unlock_critical\":%s,\"allow_unlock\":%s",
           IsUnlocked () ? "true" : "false",
           IsUnlockCritical () ? "true" : "false",
@@ -1923,10 +1966,13 @@ static void SetConfigKV (const char *Key, const char *Val) {
   else if (strcmp (Key, "late_night_enabled") == 0) gCfg.LateNightEnabled = ParseBoolVal (Val);
   else if (strcmp (Key, "late_night_hour") == 0) gCfg.LateNightHour = (UINT32)strtoul (Val, NULL, 10);
   else if (strcmp (Key, "late_night_min") == 0) gCfg.LateNightMin = (UINT32)strtoul (Val, NULL, 10);
+  else if (strcmp (Key, "terms_elapsed_sec") == 0) gCfg.TermsElapsedSec = (UINT32)strtoul (Val, NULL, 10);
   else if (strcmp (Key, "scene_mode") == 0) {
     if (strcmp (Val, "boot_clean") == 0 ||
         strcmp (Val, "boot_executing") == 0 ||
-        strcmp (Val, "boot_update") == 0) {
+        strcmp (Val, "boot_update") == 0 ||
+        strcmp (Val, "license_terms") == 0 ||
+        strcmp (Val, "fastboot_declined") == 0) {
       snprintf (gCfg.SceneMode, sizeof (gCfg.SceneMode), "%s", Val);
     } else {
       snprintf (gCfg.SceneMode, sizeof (gCfg.SceneMode), "fastboot");
@@ -2030,8 +2076,10 @@ int main (int argc, char **argv) {
       EmitStateJson (TRUE, NULL);
     } else if (strncmp (line, "KEY ", 4) == 0) {
       const char *k = line + 4;
-      if (strcmp (gCfg.SceneMode, "fastboot") != 0) {
-        RecordEvent ("Keys are only active in Fastboot Menu scene");
+      if (strcmp (gCfg.SceneMode, "fastboot") != 0 &&
+          strcmp (gCfg.SceneMode, "license_terms") != 0 &&
+          strcmp (gCfg.SceneMode, "fastboot_declined") != 0) {
+        RecordEvent ("Keys are only active in Fastboot/Terms scenes");
         EmitStateJson (TRUE, NULL);
         continue;
       }
@@ -2044,6 +2092,13 @@ int main (int argc, char **argv) {
       } else if (strcmp (k, "ENTER") == 0) {
         RecordEvent ("Key: Power (Enter)");
         SimSendKey (SCAN_SUSPEND);
+      } else if (strcmp (k, "WAIT10") == 0) {
+        gSimTimerMs += 10000ULL;
+        RecordEvent ("Advanced simulated clock +10s");
+        if (gActiveKeyCallback) {
+          gSimKeyPressed = SCAN_NULL;
+          gActiveKeyCallback (gActiveKeyEvent, gActiveKeyContext);
+        }
       } else {
         EmitStateJson (FALSE, "Unknown key");
         continue;

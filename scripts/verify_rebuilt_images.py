@@ -760,6 +760,19 @@ def verify_universal_core(
         "PABL-FB 正在运行 - 若卡屏超过 30 秒，请长按电源键 + 音量减强制重启".encode("utf-8") + b"\x00",
         b"BootExecutingBanner:",
         b"Avoid flashing between 00:00 and 06:00!",
+        b"LinuxLoader: first-boot license terms not yet accepted; showing prompt\n",
+        b"LinuxLoader: license terms declined; entering stock-restore-only Fastboot\n",
+        b"terms-status\x00",
+        b"stock-restore-targets\x00",
+        b"oem poweroff\x00",
+        b"Terms declined: stock restore mode only\x00",
+        b"Terms declined: target not in stock restore list\x00",
+        b"Stock restore mode: unlock_critical bypassed\x00",
+        b"Meta image not allowed in stock restore mode\x00",
+        b" [!] TERMS DECLINED - STOCK RESTORE ONLY\x00",
+        " [!] 已拒绝条款 - 仅限恢复原厂模式".encode("utf-8") + b"\x00",
+        b"ACCEPT TERMS & CONTINUE (WAIT %us)\x00",
+        "接受条款并继续 (请等待 %u 秒)".encode("utf-8") + b"\x00",
     ]
     supports_no_avb = bool(cfg["oem_profile"].get("supports_no_avb", True))
     if supports_no_avb:
@@ -828,6 +841,15 @@ def verify_universal_core(
         if m_sup:
             expected_super_csv = m_sup.group(1)
     core_ll_strings.append(expected_super_csv.encode("ascii") + b"\x00")
+    expected_restore_csv = "raw_boot,abl,xbl,partition:4"
+    if pcd_inc.is_file():
+        m_rst = re.search(
+            r'PcdPablDeclinedRestoreTargets\s*\|\s*"([^"]+)"',
+            pcd_inc.read_text(encoding="utf-8", errors="ignore"),
+        )
+        if m_rst:
+            expected_restore_csv = m_rst.group(1)
+    core_ll_strings.append(expected_restore_csv.encode("ascii") + b"\x00")
     if banner_model:
         core_ll_strings.append(banner_model.encode("ascii") + b"\x00")
     if abl_product:

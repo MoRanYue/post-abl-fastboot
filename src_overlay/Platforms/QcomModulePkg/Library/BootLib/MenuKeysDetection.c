@@ -111,6 +111,9 @@ STATIC UINT8   mUiLanguageCached = PABL_UI_LANG_EN;
 STATIC UINT8   mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
 STATIC BOOLEAN mAvb2PassthroughCached = FALSE;
 STATIC BOOLEAN mNoAvbOrangeModeCached = FALSE;
+STATIC BOOLEAN mLicenseTermsAcceptedCached = FALSE;
+STATIC BOOLEAN mLicenseTermsDeclined = FALSE;
+STATIC BOOLEAN mScreenLogTempSuppressed = FALSE;
 
 #define POST_ABL_MISC_OFFSET   0x1000U
 #define POST_ABL_MISC_MAGIC    0x4C424150U /* 'PABL' */
@@ -127,7 +130,8 @@ typedef struct {
   UINT8  BootWdogMode;
   UINT8  Avb2Passthrough;
   UINT8  NoAvbOrangeMode;
-  UINT8  Reserved[14];
+  UINT8  LicenseTermsAccepted;
+  UINT8  Reserved[13];
   UINT32 Crc32;
 } POST_ABL_MISC_CFG;
 
@@ -140,14 +144,24 @@ ApplyScreenLogDisplaySetting (
   IN BOOLEAN Enabled
   )
 {
-  if (Enabled) {
+  BOOLEAN Effective = Enabled && !mScreenLogTempSuppressed;
+  if (Effective) {
     BackUpBootLogoBltBuffer ();
   }
 #if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
-  FbConSetScreenLogEnabled (Enabled);
+  FbConSetScreenLogEnabled (Effective);
 #else
-  (VOID)Enabled;
+  (VOID)Effective;
 #endif
+}
+
+VOID
+SetScreenLogTemporarySuppress (
+  IN BOOLEAN Suppress
+  )
+{
+  mScreenLogTempSuppressed = Suppress;
+  ApplyScreenLogDisplaySetting (mScreenLogDisplayCached);
 }
 
 STATIC EFI_STATUS
@@ -208,7 +222,8 @@ ReadPostAblMiscCfg (
   OUT UINT8   *OutUiLanguage,
   OUT UINT8   *OutBootWdogMode,
   OUT BOOLEAN *OutAvb2Passthrough,
-  OUT BOOLEAN *OutNoAvbOrangeMode
+  OUT BOOLEAN *OutNoAvbOrangeMode,
+  OUT BOOLEAN *OutLicenseTermsAccepted
   )
 {
   EFI_STATUS            Status;
@@ -243,6 +258,9 @@ ReadPostAblMiscCfg (
   }
   if (OutNoAvbOrangeMode != NULL) {
     *OutNoAvbOrangeMode = FALSE;
+  }
+  if (OutLicenseTermsAccepted != NULL) {
+    *OutLicenseTermsAccepted = FALSE;
   }
 
   Status = LocateMiscPartitionBlkIo (&BlkIo);
@@ -320,6 +338,9 @@ ReadPostAblMiscCfg (
                               ? FALSE
                               : (Cfg.NoAvbOrangeMode != 0U);
   }
+  if (OutLicenseTermsAccepted != NULL) {
+    *OutLicenseTermsAccepted = (Cfg.LicenseTermsAccepted != 0U);
+  }
   return EFI_SUCCESS;
 }
 
@@ -332,7 +353,8 @@ WritePostAblMiscCfg (
   IN UINT8   UiLanguage,
   IN UINT8   BootWdogMode,
   IN BOOLEAN Avb2Passthrough,
-  IN BOOLEAN NoAvbOrangeMode
+  IN BOOLEAN NoAvbOrangeMode,
+  IN BOOLEAN LicenseTermsAccepted
   )
 {
   EFI_STATUS            Status;
@@ -391,6 +413,7 @@ WritePostAblMiscCfg (
   Cfg.BootWdogMode = ClampedWdogMode;
   Cfg.Avb2Passthrough = Avb2Passthrough ? 1U : 0U;
   Cfg.NoAvbOrangeMode = NoAvbOrangeMode ? 1U : 0U;
+  Cfg.LicenseTermsAccepted = LicenseTermsAccepted ? 1U : 0U;
   Status = gBS->CalculateCrc32 (&Cfg, OFFSET_OF (POST_ABL_MISC_CFG, Crc32), &Cfg.Crc32);
   if (EFI_ERROR (Status)) {
     FreePool (Buf);
@@ -416,6 +439,7 @@ WritePostAblMiscCfg (
   mBootWdogModeCached = ClampedWdogMode;
   mAvb2PassthroughCached = Avb2Passthrough;
   mNoAvbOrangeModeCached = NoAvbOrangeMode;
+  mLicenseTermsAcceptedCached = LicenseTermsAccepted;
   PablI18nSetLanguage (ClampedLang);
   mPostAblCfgLoaded = TRUE;
   return EFI_SUCCESS;
@@ -480,6 +504,7 @@ ConsumePostAblOneShotAndInitCfg (
   UINT8      BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
   BOOLEAN    Avb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported);
   BOOLEAN    NoAvbOrangeMode = FALSE;
+  BOOLEAN    LicenseTermsAccepted = FALSE;
 
   Status = ReadPostAblMiscCfg (&PrimaryBootTarget,
                                &OneShotAction,
@@ -488,7 +513,8 @@ ConsumePostAblOneShotAndInitCfg (
                                &UiLanguage,
                                &BootWdogMode,
                                &Avb2Passthrough,
-                               &NoAvbOrangeMode);
+                               &NoAvbOrangeMode,
+                               &LicenseTermsAccepted);
   if (EFI_ERROR (Status)) {
     mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
     mScreenLogDisplayCached = TRUE;
@@ -497,6 +523,7 @@ ConsumePostAblOneShotAndInitCfg (
     mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
     mAvb2PassthroughCached = !FixedPcdGetBool (PcdPablNoAvbSupported);
     mNoAvbOrangeModeCached = FALSE;
+    mLicenseTermsAcceptedCached = FALSE;
     PablI18nSetLanguage (PABL_UI_LANG_EN);
     mPostAblCfgLoaded = TRUE;
     ApplyScreenLogDisplaySetting (TRUE);
@@ -513,6 +540,7 @@ ConsumePostAblOneShotAndInitCfg (
   mBootWdogModeCached = BootWdogMode;
   mAvb2PassthroughCached = Avb2Passthrough;
   mNoAvbOrangeModeCached = NoAvbOrangeMode;
+  mLicenseTermsAcceptedCached = LicenseTermsAccepted;
   PablI18nSetLanguage (UiLanguage);
   mPostAblCfgLoaded = TRUE;
   ApplyScreenLogDisplaySetting (ScreenLogDisplay);
@@ -525,7 +553,8 @@ ConsumePostAblOneShotAndInitCfg (
                                   UiLanguage,
                                   BootWdogMode,
                                   Avb2Passthrough,
-                                  NoAvbOrangeMode);
+                                  NoAvbOrangeMode,
+                                  LicenseTermsAccepted);
     if (EFI_ERROR (Status)) {
       DEBUG ((EFI_D_ERROR,
               "Failed to clear Post-ABL one-shot flag (%u): %r\n",
@@ -550,6 +579,7 @@ EnsurePostAblMiscCfgLoaded (VOID)
     UINT8   BootWdogMode = POST_ABL_BOOT_WDOG_DEFAULT;
     BOOLEAN Avb2Passthrough = !FixedPcdGetBool (PcdPablNoAvbSupported);
     BOOLEAN NoAvbOrangeMode = FALSE;
+    BOOLEAN LicenseTermsAccepted = FALSE;
     if (!EFI_ERROR (ReadPostAblMiscCfg (&PrimaryBootTarget,
                                          NULL,
                                          &ScreenLogDisplay,
@@ -557,7 +587,8 @@ EnsurePostAblMiscCfgLoaded (VOID)
                                          &UiLanguage,
                                          &BootWdogMode,
                                          &Avb2Passthrough,
-                                         &NoAvbOrangeMode))) {
+                                         &NoAvbOrangeMode,
+                                         &LicenseTermsAccepted))) {
       mPrimaryBootTargetCached = PrimaryBootTarget;
       mScreenLogDisplayCached = ScreenLogDisplay;
       mRecordEarlyKlogCached = RecordEarlyKlog;
@@ -565,6 +596,7 @@ EnsurePostAblMiscCfgLoaded (VOID)
       mBootWdogModeCached = BootWdogMode;
       mAvb2PassthroughCached = Avb2Passthrough;
       mNoAvbOrangeModeCached = NoAvbOrangeMode;
+      mLicenseTermsAcceptedCached = LicenseTermsAccepted;
     } else {
       mPrimaryBootTargetCached = POST_ABL_PRIMARY_BOOT_FASTBOOT;
       mScreenLogDisplayCached = TRUE;
@@ -573,6 +605,7 @@ EnsurePostAblMiscCfgLoaded (VOID)
       mBootWdogModeCached = POST_ABL_BOOT_WDOG_DEFAULT;
       mAvb2PassthroughCached = !FixedPcdGetBool (PcdPablNoAvbSupported);
       mNoAvbOrangeModeCached = FALSE;
+      mLicenseTermsAcceptedCached = FALSE;
     }
     PablI18nSetLanguage (mUiLanguageCached);
     mPostAblCfgLoaded = TRUE;
@@ -678,6 +711,22 @@ BOOLEAN IsNoAvbOrangeModeEnabled (VOID)
   return mNoAvbOrangeModeCached;
 }
 
+BOOLEAN IsLicenseTermsAccepted (VOID)
+{
+  EnsurePostAblMiscCfgLoaded ();
+  return mLicenseTermsAcceptedCached;
+}
+
+BOOLEAN IsLicenseTermsDeclined (VOID)
+{
+  return mLicenseTermsDeclined;
+}
+
+VOID SetLicenseTermsDeclined (IN BOOLEAN Declined)
+{
+  mLicenseTermsDeclined = Declined;
+}
+
 EFI_STATUS
 SetPrimaryBootTarget (
   IN UINT8 Target
@@ -690,6 +739,7 @@ SetPrimaryBootTarget (
   UINT8      BootWdogMode = GetBootHwWdogMode ();
   BOOLEAN    Avb2Passthrough = IsAvb2PassthroughEnabled ();
   BOOLEAN    NoAvbOrangeMode = IsNoAvbOrangeModeEnabled ();
+  BOOLEAN    LicenseTermsAccepted = IsLicenseTermsAccepted ();
 
   if (Target > POST_ABL_PRIMARY_BOOT_ANDROID) {
     return EFI_INVALID_PARAMETER;
@@ -697,7 +747,8 @@ SetPrimaryBootTarget (
 
   Status = WritePostAblMiscCfg (Target, POST_ABL_ONESHOT_NONE, ScreenLogDisplay,
                                 RecordEarlyKlog, UiLanguage, BootWdogMode,
-                                Avb2Passthrough, NoAvbOrangeMode);
+                                Avb2Passthrough, NoAvbOrangeMode,
+                                LicenseTermsAccepted);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetPrimaryBootTarget: persist to misc failed: %r\n",
@@ -720,10 +771,12 @@ SetScreenLogDisplayEnabled (
   UINT8      BootWdogMode = GetBootHwWdogMode ();
   BOOLEAN    Avb2Passthrough = IsAvb2PassthroughEnabled ();
   BOOLEAN    NoAvbOrangeMode = IsNoAvbOrangeModeEnabled ();
+  BOOLEAN    LicenseTermsAccepted = IsLicenseTermsAccepted ();
 
   Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, Enabled,
                                 RecordEarlyKlog, UiLanguage, BootWdogMode,
-                                Avb2Passthrough, NoAvbOrangeMode);
+                                Avb2Passthrough, NoAvbOrangeMode,
+                                LicenseTermsAccepted);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetScreenLogDisplayEnabled: persist to misc failed: %r\n",
@@ -747,10 +800,12 @@ SetRecordEarlyKlogEnabled (
   UINT8      BootWdogMode = GetBootHwWdogMode ();
   BOOLEAN    Avb2Passthrough = IsAvb2PassthroughEnabled ();
   BOOLEAN    NoAvbOrangeMode = IsNoAvbOrangeModeEnabled ();
+  BOOLEAN    LicenseTermsAccepted = IsLicenseTermsAccepted ();
 
   Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay,
                                 Enabled, UiLanguage, BootWdogMode,
-                                Avb2Passthrough, NoAvbOrangeMode);
+                                Avb2Passthrough, NoAvbOrangeMode,
+                                LicenseTermsAccepted);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetRecordEarlyKlogEnabled: persist to misc failed: %r\n",
@@ -773,6 +828,7 @@ SetUiLanguage (
   UINT8      BootWdogMode = GetBootHwWdogMode ();
   BOOLEAN    Avb2Passthrough = IsAvb2PassthroughEnabled ();
   BOOLEAN    NoAvbOrangeMode = IsNoAvbOrangeModeEnabled ();
+  BOOLEAN    LicenseTermsAccepted = IsLicenseTermsAccepted ();
 
   if (Lang >= PABL_UI_LANG_MAX) {
     return EFI_INVALID_PARAMETER;
@@ -780,7 +836,8 @@ SetUiLanguage (
 
   Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay,
                                 RecordEarlyKlog, Lang, BootWdogMode,
-                                Avb2Passthrough, NoAvbOrangeMode);
+                                Avb2Passthrough, NoAvbOrangeMode,
+                                LicenseTermsAccepted);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetUiLanguage: persist to misc failed: %r\n",
@@ -803,6 +860,7 @@ SetBootHwWdogMode (
   UINT8      UiLanguage = GetUiLanguage ();
   BOOLEAN    Avb2Passthrough = IsAvb2PassthroughEnabled ();
   BOOLEAN    NoAvbOrangeMode = IsNoAvbOrangeModeEnabled ();
+  BOOLEAN    LicenseTermsAccepted = IsLicenseTermsAccepted ();
 
   if (Mode > POST_ABL_BOOT_WDOG_ON) {
     return EFI_INVALID_PARAMETER;
@@ -810,7 +868,8 @@ SetBootHwWdogMode (
 
   Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay,
                                 RecordEarlyKlog, UiLanguage, Mode,
-                                Avb2Passthrough, NoAvbOrangeMode);
+                                Avb2Passthrough, NoAvbOrangeMode,
+                                LicenseTermsAccepted);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetBootHwWdogMode: persist to misc failed: %r\n",
@@ -836,10 +895,12 @@ SetAvb2PassthroughEnabled (
   UINT8      UiLanguage = GetUiLanguage ();
   UINT8      BootWdogMode = GetBootHwWdogMode ();
   BOOLEAN    NoAvbOrangeMode = IsNoAvbOrangeModeEnabled ();
+  BOOLEAN    LicenseTermsAccepted = IsLicenseTermsAccepted ();
 
   Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay,
                                 RecordEarlyKlog, UiLanguage, BootWdogMode,
-                                Enabled, NoAvbOrangeMode);
+                                Enabled, NoAvbOrangeMode,
+                                LicenseTermsAccepted);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetAvb2PassthroughEnabled: persist to misc failed: %r\n",
@@ -865,13 +926,43 @@ SetNoAvbOrangeModeEnabled (
   UINT8      UiLanguage = GetUiLanguage ();
   UINT8      BootWdogMode = GetBootHwWdogMode ();
   BOOLEAN    Avb2Passthrough = IsAvb2PassthroughEnabled ();
+  BOOLEAN    LicenseTermsAccepted = IsLicenseTermsAccepted ();
 
   Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay,
                                 RecordEarlyKlog, UiLanguage, BootWdogMode,
-                                Avb2Passthrough, Enabled);
+                                Avb2Passthrough, Enabled,
+                                LicenseTermsAccepted);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
             "SetNoAvbOrangeModeEnabled: persist to misc failed: %r\n",
+            Status));
+    return Status;
+  }
+
+  return EFI_SUCCESS;
+}
+
+EFI_STATUS
+SetLicenseTermsAccepted (
+  IN BOOLEAN Accepted
+  )
+{
+  EFI_STATUS Status;
+  UINT8      PrimaryBootTarget = GetPrimaryBootTarget ();
+  BOOLEAN    ScreenLogDisplay = IsScreenLogDisplayEnabled ();
+  BOOLEAN    RecordEarlyKlog = IsRecordEarlyKlogEnabled ();
+  UINT8      UiLanguage = PablI18nGetLanguage ();
+  UINT8      BootWdogMode = GetBootHwWdogMode ();
+  BOOLEAN    Avb2Passthrough = IsAvb2PassthroughEnabled ();
+  BOOLEAN    NoAvbOrangeMode = IsNoAvbOrangeModeEnabled ();
+
+  Status = WritePostAblMiscCfg (PrimaryBootTarget, POST_ABL_ONESHOT_NONE, ScreenLogDisplay,
+                                RecordEarlyKlog, UiLanguage, BootWdogMode,
+                                Avb2Passthrough, NoAvbOrangeMode,
+                                Accepted);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((EFI_D_ERROR,
+            "SetLicenseTermsAccepted: persist to misc failed: %r\n",
             Status));
     return Status;
   }
@@ -1178,7 +1269,8 @@ RequestPostAblOneShotAction (IN UINT8 OneShotAction)
                               GetUiLanguage (),
                               GetBootHwWdogMode (),
                               IsAvb2PassthroughEnabled (),
-                              IsNoAvbOrangeModeEnabled ());
+                              IsNoAvbOrangeModeEnabled (),
+                              IsLicenseTermsAccepted ());
 }
 
 EFI_STATUS
@@ -1708,6 +1800,64 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
     ResumeFastbootMenu ();
     DEBUG ((EFI_D_WARN, "[Fastboot] VB mode change cancelled\n"));
     return;
+  case LICENSE_TERMS_TOGGLE_LANG:
+    {
+      UINT8 NewLang = (PablI18nGetLanguage () == PABL_UI_LANG_ZH)
+                          ? PABL_UI_LANG_EN
+                          : PABL_UI_LANG_ZH;
+      PablI18nSetLanguage (NewLang);
+      mWaitForKeyRelease = TRUE;
+      RefreshLicenseTermsLanguage (MsgInfo);
+    }
+    return;
+  case LICENSE_TERMS_ACCEPT:
+    if (!IsLicenseTermsDelayElapsed ()) {
+      mWaitForKeyRelease = TRUE;
+      UpdateLicenseTermsCountdown (MsgInfo);
+      return;
+    }
+    SetScreenLogTemporarySuppress (FALSE);
+    Status = SetLicenseTermsAccepted (TRUE);
+    if (EFI_ERROR (Status)) {
+      DEBUG ((EFI_D_ERROR,
+              "[Terms] Failed to persist acceptance to misc (%r), continuing in RAM\n",
+              Status));
+      mLicenseTermsAcceptedCached = TRUE;
+      mPostAblCfgLoaded = TRUE;
+    }
+    SetLicenseTermsDeclined (FALSE);
+    if (IsLicenseTermsLaunchedFromFastboot ()) {
+      DisplayFastbootMenu ();
+    } else {
+      ExitMenuKeysDetection ();
+    }
+    return;
+  case LICENSE_TERMS_DECLINE:
+    SetScreenLogTemporarySuppress (FALSE);
+    SetLicenseTermsDeclined (TRUE);
+    if (IsLicenseTermsLaunchedFromFastboot ()) {
+      DisplayFastbootMenu ();
+    } else {
+      ExitMenuKeysDetection ();
+    }
+    return;
+  case REREAD_LICENSE_TERMS:
+    mWaitForKeyRelease = TRUE;
+    DisplayLicenseTermsMenu (TRUE);
+    return;
+  case TOGGLE_UI_LANGUAGE_VOLATILE:
+    {
+      UINT8 NewLang = (PablI18nGetLanguage () == PABL_UI_LANG_ZH)
+                          ? PABL_UI_LANG_EN
+                          : PABL_UI_LANG_ZH;
+      PablI18nSetLanguage (NewLang);
+      mWaitForKeyRelease = TRUE;
+      RefreshFastbootMenuLanguage ();
+    }
+    return;
+  case REBOOT_NORMAL:
+    RebootDevice (NORMAL_MODE);
+    return;
   case REBOOT_RECOVERY:
     RebootToRecoveryCold ();
     return;
@@ -1942,6 +2092,7 @@ PowerKeyFunc (OPTION_MENU_INFO *MenuInfo)
   case DISPLAY_MENU_RPMB_TOGGLE_REGION:
   case DISPLAY_MENU_CONFIRM_AVB2_PASSTHROUGH:
   case DISPLAY_MENU_CONFIRM_NOAVB_ORANGE:
+  case DISPLAY_MENU_LICENSE_TERMS:
   case DISPLAY_MENU_FASTBOOT:
     if (OptionIndex < MenuInfo->Info.OptionNum) {
       OptionItem = MenuInfo->Info.OptionItems[OptionIndex];
@@ -2011,6 +2162,10 @@ STATIC PAGES_ACTION MenuPagesAction[] = {
             {
                 MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
             },
+        [DISPLAY_MENU_LICENSE_TERMS] =
+            {
+                MenuVolumeUpFunc, MenuVolumeDownFunc, PowerKeyFunc,
+            },
 };
 
 /* Start key detection timer
@@ -2045,6 +2200,10 @@ MenuKeysHandler (IN EFI_EVENT Event, IN VOID *Context)
   UINT32 CurrentKey = SCAN_NULL;
   STATIC UINT32 LastKey = SCAN_NULL;
   STATIC UINT64 KeyPressStartTime;
+
+  if (MenuInfo->Info.MenuType == DISPLAY_MENU_LICENSE_TERMS) {
+    UpdateLicenseTermsCountdown (MenuInfo);
+  }
 
   if (MenuInfo->Info.TimeoutTime > 0) {
     TimerDiff = GetTimerCountms () - StartTimer;
@@ -2111,7 +2270,9 @@ MenuKeysHandler (IN EFI_EVENT Event, IN VOID *Context)
   }
 
   LastKey = CurrentKey;
-  StartKeyDetectTimer ();
+  if (CallbackKeyDetection != NULL) {
+    StartKeyDetectTimer ();
+  }
   return;
 
 Exit:

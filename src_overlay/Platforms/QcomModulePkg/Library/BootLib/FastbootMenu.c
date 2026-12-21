@@ -185,9 +185,20 @@ STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecLockCrit = {
 STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootRpmbSpecBack = {
     STR_MENU_RPMB_BACK, BGR_YELLOW, FASTBOOT_SUBMENU_BACK};
 
+STATIC CONST FASTBOOT_MENU_ITEM_SPEC mFastbootDeclinedSpecs[] = {
+    {STR_MENU_DECLINED_REBOOT,   BGR_YELLOW,    REBOOT_NORMAL},
+    {STR_MENU_DECLINED_REREAD,   BGR_GREEN,     REREAD_LICENSE_TERMS},
+    {STR_MENU_DECLINED_POWEROFF, BGR_WHITE,     POWEROFF},
+    {STR_MENU_TOGGLE_LANG,       BGR_LIGHTBLUE, TOGGLE_UI_LANGUAGE_VOLATILE},
+    {STR_MENU_REBOOT_BOOTLOADER, BGR_CYAN,      FASTBOOT},
+    {STR_MENU_REBOOT_EDL,        BGR_RED,       REBOOT_EDL},
+};
+
 STATIC MENU_MSG_INFO mFastbootMainOptions[ARRAY_SIZE (mFastbootMainSpecs) + 1];
 STATIC MENU_MSG_INFO mFastbootRebootOptions[ARRAY_SIZE (mFastbootRebootSpecs)];
 STATIC MENU_MSG_INFO mFastbootRpmbOptions[6];
+STATIC MENU_MSG_INFO mFastbootDeclinedOptions[ARRAY_SIZE (mFastbootDeclinedSpecs)];
+STATIC MENU_MSG_INFO mFastbootDeclinedMsgInfo[8];
 
 typedef struct {
   FASTBOOT_MENU_PAGE_ID PageId;
@@ -215,6 +226,12 @@ STATIC FASTBOOT_MENU_PAGE mFastbootMenuPages[FASTBOOT_MENU_PAGE_MAX] = {
         FASTBOOT_MENU_PAGE_MAIN,
         mFastbootRpmbOptions,
         0U,
+        0U},
+    [FASTBOOT_MENU_PAGE_TERMS_DECLINED] = {
+        FASTBOOT_MENU_PAGE_TERMS_DECLINED,
+        FASTBOOT_MENU_PAGE_TERMS_DECLINED,
+        mFastbootDeclinedOptions,
+        (UINT32)ARRAY_SIZE (mFastbootDeclinedOptions),
         0U},
 };
 
@@ -852,6 +869,9 @@ InitFastbootStaticPages (VOID)
   for (i = 0U; i < ARRAY_SIZE (mFastbootRebootSpecs); i++) {
     PopulateMenuItemFromSpec (&mFastbootRebootOptions[i], &mFastbootRebootSpecs[i]);
   }
+  for (i = 0U; i < ARRAY_SIZE (mFastbootDeclinedSpecs); i++) {
+    PopulateMenuItemFromSpec (&mFastbootDeclinedOptions[i], &mFastbootDeclinedSpecs[i]);
+  }
 }
 
 STATIC VOID
@@ -1019,7 +1039,10 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
 
   InitFastbootStaticPages ();
   InitFastbootRpmbPage ();
-  if (InitialPage >= FASTBOOT_MENU_PAGE_MAX) {
+  if (IsLicenseTermsDeclined ()) {
+    InitialPage = FASTBOOT_MENU_PAGE_TERMS_DECLINED;
+  } else if ((InitialPage >= FASTBOOT_MENU_PAGE_MAX) ||
+             (InitialPage == FASTBOOT_MENU_PAGE_TERMS_DECLINED)) {
     InitialPage = FASTBOOT_MENU_PAGE_MAIN;
   }
 
@@ -1033,6 +1056,112 @@ FastbootMenuShowScreen (OPTION_MENU_INFO *OptionMenuInfo,
                                   &Location);
   if (Status != EFI_SUCCESS)
     return Status;
+
+  if (IsLicenseTermsDeclined ()) {
+    CONST CHAR8 *TargetsCsv = (CONST CHAR8 *)FixedPcdGetPtr (PcdPablDeclinedRestoreTargets);
+
+    if ((TargetsCsv == NULL) || (TargetsCsv[0] == '\0')) {
+      TargetsCsv = "raw_boot,abl,xbl,partition:4";
+    }
+
+    mTrailingBootRefreshInitialized = FALSE;
+    mRegionRefreshInitialized = FALSE;
+    mSuperRefreshInitialized = FALSE;
+    mLateNightRefreshInitialized = FALSE;
+    for (i = 0; i < ARRAY_SIZE (mFastbootCommonMsgInfo); i++) {
+      mFastbootCommonMsgInfo[i].Location = 0;
+    }
+
+    ZeroMem (mFastbootDeclinedMsgInfo, sizeof (mFastbootDeclinedMsgInfo));
+    for (i = 0; i < ARRAY_SIZE (mFastbootDeclinedMsgInfo); i++) {
+      mFastbootDeclinedMsgInfo[i].ScaleFactorType = COMMON_FACTOR;
+      mFastbootDeclinedMsgInfo[i].FgColor = BGR_WHITE;
+      mFastbootDeclinedMsgInfo[i].BgColor = BGR_BLACK;
+      mFastbootDeclinedMsgInfo[i].Attribute = COMMON;
+      mFastbootDeclinedMsgInfo[i].Location = 0;
+      mFastbootDeclinedMsgInfo[i].Action = NOACTION;
+    }
+
+    AsciiStrnCpyS (mFastbootDeclinedMsgInfo[0].Msg,
+                   sizeof (mFastbootDeclinedMsgInfo[0].Msg),
+                   PablStr (STR_DECLINED_TITLE),
+                   sizeof (mFastbootDeclinedMsgInfo[0].Msg) - 1U);
+    mFastbootDeclinedMsgInfo[0].FgColor = BGR_WHITE;
+    mFastbootDeclinedMsgInfo[0].BgColor = BGR_RED;
+    mFastbootDeclinedMsgInfo[0].Attribute = ALIGN_LEFT;
+
+    AsciiStrnCpyS (mFastbootDeclinedMsgInfo[1].Msg,
+                   sizeof (mFastbootDeclinedMsgInfo[1].Msg),
+                   PablStr (STR_FB_KEY_HINT),
+                   sizeof (mFastbootDeclinedMsgInfo[1].Msg) - 1U);
+    mFastbootDeclinedMsgInfo[1].FgColor = BGR_WHITE;
+
+    AsciiSPrint (mFastbootDeclinedMsgInfo[2].Msg,
+                 sizeof (mFastbootDeclinedMsgInfo[2].Msg),
+                 PablStr (STR_DECLINED_TARGETS_FMT),
+                 TargetsCsv);
+    mFastbootDeclinedMsgInfo[2].FgColor = BGR_YELLOW;
+
+    AsciiStrnCpyS (mFastbootDeclinedMsgInfo[3].Msg,
+                   sizeof (mFastbootDeclinedMsgInfo[3].Msg),
+                   PablStr (STR_DECLINED_ORDER_WARN),
+                   sizeof (mFastbootDeclinedMsgInfo[3].Msg) - 1U);
+    mFastbootDeclinedMsgInfo[3].FgColor = BGR_ORANGE;
+
+    AsciiStrnCpyS (mFastbootDeclinedMsgInfo[4].Msg,
+                   sizeof (mFastbootDeclinedMsgInfo[4].Msg),
+                   PablStr (STR_DECLINED_VOLATILE_NOTE),
+                   sizeof (mFastbootDeclinedMsgInfo[4].Msg) - 1U);
+    mFastbootDeclinedMsgInfo[4].FgColor = BGR_CYAN;
+
+    AsciiSPrint (mFastbootDeclinedMsgInfo[5].Msg,
+                 sizeof (mFastbootDeclinedMsgInfo[5].Msg),
+                 PablStr (STR_INFO_PRODUCT_FMT),
+                 (CONST CHAR8 *)FixedPcdGetPtr (PcdABLProduct));
+
+    UnicodeStrToAsciiStrS (GetCurrentSlotSuffix ().Suffix,
+                           SlotSuffix, sizeof (SlotSuffix));
+    AsciiSPrint (mFastbootDeclinedMsgInfo[6].Msg,
+                 sizeof (mFastbootDeclinedMsgInfo[6].Msg),
+                 PablStr (STR_INFO_CURRENT_SLOT_FMT),
+                 SlotSuffix[0] != '\0' ? SlotSuffix : PablStr (STR_INFO_NON_AB));
+
+    AsciiSPrint (mFastbootDeclinedMsgInfo[7].Msg,
+                 sizeof (mFastbootDeclinedMsgInfo[7].Msg),
+                 PablStr (STR_INFO_DEVICE_STATE_FMT),
+                 IsUnlocked () ? PablStr (STR_INFO_UNLOCKED) : PablStr (STR_INFO_LOCKED));
+    mFastbootDeclinedMsgInfo[7].FgColor = IsUnlocked () ? BGR_YELLOW : BGR_RED;
+
+    for (i = 0; i < ARRAY_SIZE (mFastbootDeclinedMsgInfo); i++) {
+      mFastbootDeclinedMsgInfo[i].Location = Location;
+      Status = DrawMenu (&mFastbootDeclinedMsgInfo[i], &Height);
+      if (Status != EFI_SUCCESS) {
+        return Status;
+      }
+      Location += Height;
+    }
+
+    FormatFastbootBatteryInfo (LineBuf, sizeof (LineBuf),
+                               &mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].FgColor);
+    AsciiStrCpyS (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg,
+                  sizeof (mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Msg),
+                  LineBuf);
+    mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].Location = Location;
+    Status = DrawMenu (&mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX], &Height);
+    if (Status != EFI_SUCCESS) {
+      return Status;
+    }
+    AsciiStrCpyS (mLastBatteryRawMsg, sizeof (mLastBatteryRawMsg), LineBuf);
+    mLastBatteryFgColor = mFastbootCommonMsgInfo[FASTBOOT_BATTERY_INFO_INDEX].FgColor;
+    mLastBatteryRefreshMs = GetTimerCountms ();
+    mBatteryRefreshInitialized = TRUE;
+
+    OptionMenuInfo->Info.MenuType = DISPLAY_MENU_FASTBOOT;
+    OptionMenuInfo->Info.OptionNum =
+        mFastbootMenuPages[InitialPage].OptionCount;
+    mFastbootMenuVisible = TRUE;
+    return Status;
+  }
 
   for (i = 0; i < ARRAY_SIZE (mFastbootCommonMsgInfo); i++) {
     switch (i) {
@@ -1480,8 +1609,11 @@ DisplayFastbootMenuInternal (IN FASTBOOT_MENU_PAGE_ID InitialPage,
 
 VOID DisplayFastbootMenu (VOID)
 {
-  mReturnFastbootPage = FASTBOOT_MENU_PAGE_MAIN;
-  DisplayFastbootMenuInternal (FASTBOOT_MENU_PAGE_MAIN, 0U, TRUE);
+  FASTBOOT_MENU_PAGE_ID Page = IsLicenseTermsDeclined ()
+                                   ? FASTBOOT_MENU_PAGE_TERMS_DECLINED
+                                   : FASTBOOT_MENU_PAGE_MAIN;
+  mReturnFastbootPage = Page;
+  DisplayFastbootMenuInternal (Page, 0U, TRUE);
 }
 
 VOID ResumeFastbootMenu (VOID)
@@ -1489,7 +1621,11 @@ VOID ResumeFastbootMenu (VOID)
   FASTBOOT_MENU_PAGE_ID Page = FASTBOOT_MENU_PAGE_MAIN;
   UINT32                Idx = 0U;
 
-  if (mReturnFastbootPage < FASTBOOT_MENU_PAGE_MAX) {
+  if (IsLicenseTermsDeclined ()) {
+    Page = FASTBOOT_MENU_PAGE_TERMS_DECLINED;
+    Idx = mFastbootMenuPages[Page].SavedIndex;
+  } else if ((mReturnFastbootPage < FASTBOOT_MENU_PAGE_MAX) &&
+             (mReturnFastbootPage != FASTBOOT_MENU_PAGE_TERMS_DECLINED)) {
     Page = mReturnFastbootPage;
     Idx = mFastbootMenuPages[Page].SavedIndex;
   }
@@ -1507,7 +1643,10 @@ VOID RefreshFastbootMenuLanguage (VOID)
     return;
   }
 
-  if (mActiveFastbootPage < FASTBOOT_MENU_PAGE_MAX) {
+  if (IsLicenseTermsDeclined ()) {
+    Page = FASTBOOT_MENU_PAGE_TERMS_DECLINED;
+  } else if ((mActiveFastbootPage < FASTBOOT_MENU_PAGE_MAX) &&
+             (mActiveFastbootPage != FASTBOOT_MENU_PAGE_TERMS_DECLINED)) {
     Page = mActiveFastbootPage;
   }
   Idx = gMenuInfo.Info.OptionIndex;
