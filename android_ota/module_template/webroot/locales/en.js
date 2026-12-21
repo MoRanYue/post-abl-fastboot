@@ -10,6 +10,23 @@ window.PablI18n.register("en", {
   "banner.ksuNoRestoreNeeded": "Tip: Before installing a system update (OTA), you do not need to click \"Restore Images / Uninstall\" in KernelSU Manager. This module automatically prepares a clean stock backup for updates and keeps Root after updating.",
   "banner.dismissBtn": "Dismiss",
 
+  "license.title": "Software Notice & Non-Commercial License",
+  "license.langSwitchBtn": "简体中文",
+  "license.alertLead": "FREE SOFTWARE WARNING: PABL-FB and this module are 100% free for personal non-commercial use only. If you paid money for this software, a download link, a paid group, or any flashing/remote service, you encountered unauthorized resale or license infringement — keep payment & chat evidence, request a refund, and report the seller on the platform immediately.",
+  "license.itemNoPaidDist": "No Paid Distribution or Repackaging (LICENSE §2.4, §3.1): Selling, renting, paywalling, charging \"server/maintenance/group-entry fees\", demanding tips/red packets for downloads or support, repackaging/re-hosting prebuilt binaries, or bundling into commercial/paid/ad-monetized flashing tools is strictly prohibited.",
+  "license.itemNoPaidFlash": "No Paid Flashing Services or Commercial Pre-Install (LICENSE §3.2, §3.3, §3.5): All paid remote or in-store flashing, paid builds, paid porting/troubleshooting/support services are strictly banned — regardless of label (\"labor fee\", \"remote fee\", \"consultation fee\", \"tutorial fee\", etc.) or disguise as a \"free bonus\" bundled with paid EDL/9008 auth, unlocking, rooting, or repair orders. Pre-installing on hardware for sale or resale is also prohibited.",
+  "license.itemPermitted": "Permitted Use & Official Source (LICENSE §2.1–§2.2): Free only for personal study, building, and flashing on hardware you lawfully own, or genuinely unpaid assistance for friends and family. Obtain releases only from the official repository.",
+  "license.itemIntegrityRisk": "Notice Integrity & Risk (LICENSE §3.5, §7): Removing or tampering with copyright or non-commercial notices is prohibited. Continued use indicates agreement to the full LICENSE (the Chinese text prevails in case of discrepancy) and acceptance of all low-level flashing risks.",
+  "license.fullTextLabel": "Full License & Official Repo:",
+  "license.fullTextLink": "View LICENSE on GitHub",
+  "license.waitHint": "Please read the notice carefully. Close unlocks in {sec}s.",
+  "license.readyHint": "You can close this notice now and review it anytime from the page footer.",
+  "license.closeWaitBtn": "I Understand & Close ({sec}s)",
+  "license.closeReadyBtn": "I Understand & Close",
+
+  "footer.licenseSummary": "PABL-FB is free for personal non-commercial use only. Paid sales & paid flashing services are strictly prohibited.",
+  "footer.openLicenseBtn": "Software Notice",
+
   "sec1.title": "1. Device & Version Status",
   "sec1.device": "Device",
   "sec1.moduleVersion": "Module Version",

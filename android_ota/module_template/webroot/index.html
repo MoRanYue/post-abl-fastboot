@@ -52,6 +52,19 @@
   .banner-info { background: #eef6ff; border: 1px solid #4a86c8; padding: 8px 10px; margin-bottom: 10px; display: flex; align-items: flex-start; gap: 10px; }
   .banner-info .banner-body { flex: 1 1 auto; line-height: 1.45; }
   .banner-info .banner-close { flex: 0 0 auto; margin: 0; }
+  .license-backdrop { z-index: 10050; background: rgba(0,0,0,0.65); }
+  .license-box { max-width: 620px; border: 2px solid #8b1a1a; }
+  .license-hdr { background: #fbeaea; border: 1px solid #c97a7a; color: #7a0e0e; }
+  .license-body { overflow-y: auto; flex: 1 1 auto; padding: 4px 2px; line-height: 1.55; font-size: 12px; }
+  .license-alert { background: #fff6e6; border: 1px solid #d48806; border-left: 4px solid #b00; padding: 8px 10px; margin: 0 0 8px 0; color: #222; font-weight: bold; }
+  .license-list { margin: 0 0 8px 0; padding-left: 18px; }
+  .license-list li { margin-bottom: 6px; }
+  .license-link-row { background: #f5f5f5; border: 1px solid #ccc; padding: 5px 8px; font-size: 12px; word-break: break-all; }
+  .license-footer { border-top: 1px solid #ccc; padding-top: 8px; margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .license-hint { font-size: 11px; color: #555; flex: 1 1 200px; }
+  .license-close-btn { margin: 0; font-weight: bold; padding: 5px 12px; }
+  .footer-bar { background: #fff; border: 1px solid #888; padding: 6px 10px; margin-bottom: 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: #444; }
+  .footer-bar button { margin: 0; }
   a { color: #00e; }
 </style>
 </head>
@@ -245,6 +258,39 @@
   <pre id="status_pre">(click Refresh Status)</pre>
 </div>
 
+<div class="footer-bar">
+  <span data-i18n="footer.licenseSummary">PABL-FB is free for personal non-commercial use only. Paid sales &amp; paid flashing services are strictly prohibited.</span>
+  <button type="button" onclick="openLicenseNoticeModal(false)" data-i18n="footer.openLicenseBtn">Software Notice</button>
+</div>
+
+<div id="license_modal" class="modal-backdrop license-backdrop" onclick="onLicenseBackdropClick(event)">
+  <div class="modal-box license-box" role="dialog" aria-modal="true" aria-labelledby="license_modal_title">
+    <div class="modal-hdr license-hdr">
+      <b id="license_modal_title" data-i18n="license.title">Software Notice &amp; Non-Commercial License</b>
+      <button id="btn_license_lang" type="button" onclick="toggleLicenseModalLang()">简体中文</button>
+    </div>
+    <div class="license-body">
+      <div class="license-alert" data-i18n="license.alertLead">
+        FREE SOFTWARE WARNING: PABL-FB and this module are 100% free for personal non-commercial use only. If you paid money for this software, a download link, a paid group, or any flashing/remote service, you encountered unauthorized resale or license infringement — keep payment &amp; chat evidence, request a refund, and report the seller on the platform immediately.
+      </div>
+      <ul class="license-list">
+        <li data-i18n="license.itemNoPaidDist">No Paid Distribution or Repackaging (LICENSE §2.4, §3.1): Selling, renting, paywalling, charging "server/maintenance/group-entry fees", demanding tips/red packets for downloads or support, repackaging/re-hosting prebuilt binaries, or bundling into commercial/paid/ad-monetized flashing tools is strictly prohibited.</li>
+        <li data-i18n="license.itemNoPaidFlash">No Paid Flashing Services or Commercial Pre-Install (LICENSE §3.2, §3.3, §3.5): All paid remote or in-store flashing, paid builds, paid porting/troubleshooting/support services are strictly banned — regardless of label ("labor fee", "remote fee", "consultation fee", "tutorial fee", etc.) or disguise as a "free bonus" bundled with paid EDL/9008 auth, unlocking, rooting, or repair orders. Pre-installing on hardware for sale or resale is also prohibited.</li>
+        <li data-i18n="license.itemPermitted">Permitted Use &amp; Official Source (LICENSE §2.1–§2.2): Free only for personal study, building, and flashing on hardware you lawfully own, or genuinely unpaid assistance for friends and family. Obtain releases only from the official repository.</li>
+        <li data-i18n="license.itemIntegrityRisk">Notice Integrity &amp; Risk (LICENSE §3.5, §7): Removing or tampering with copyright or non-commercial notices is prohibited. Continued use indicates agreement to the full LICENSE (the Chinese text prevails in case of discrepancy) and acceptance of all low-level flashing risks.</li>
+      </ul>
+      <div class="license-link-row">
+        <span data-i18n="license.fullTextLabel">Full License &amp; Official Repo:</span>
+        <a href="https://github.com/WASDDestroy/post-abl-fastboot/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="license.fullTextLink">View LICENSE on GitHub</a>
+      </div>
+    </div>
+    <div class="license-footer">
+      <span id="license_wait_hint" class="license-hint"></span>
+      <button id="btn_license_close" class="license-close-btn" type="button" onclick="closeLicenseNoticeModal()" disabled></button>
+    </div>
+  </div>
+</div>
+
 <div id="fb_modal" class="modal-backdrop" onclick="onFileBrowserBackdropClick(event)">
   <div class="modal-box" role="dialog" aria-modal="true">
     <div class="modal-hdr">
@@ -273,6 +319,15 @@ var PABLD_BIN = "/data/adb/modules/pabl_ota_bridge/bin/pabld";
 var STAGE_IMG = "/data/adb/pabl_ota/work/pabl_stage.img";
 var IMPORT_STAGE_IMG = "/data/adb/pabl_ota/work/import_stage.img";
 var KSU_BANNER_LS_KEY = "pabl_ota_dismiss_ksu_restore_banner_v1";
+var LICENSE_NOTICE_LS_KEY = "pabl_ota_license_notice_ack_v1";
+var LICENSE_NOTICE_DELAY_SEC = 10;
+var gLicenseNotice = {
+  open: false,
+  mandatory: false,
+  remaining: 0,
+  endAt: 0,
+  timerId: null
+};
 var gState = null;
 var gConfig = null;
 var gRemotePabl = null;
@@ -350,6 +405,122 @@ function dismissKsuBanner() {
     }
   } catch (_) {}
   renderKsuBanner();
+}
+
+function isLicenseNoticeAcked() {
+  try {
+    return !!(window.localStorage && window.localStorage.getItem(LICENSE_NOTICE_LS_KEY) === "1");
+  } catch (_) {
+    return false;
+  }
+}
+
+function stopLicenseNoticeTimer() {
+  if (gLicenseNotice.timerId !== null) {
+    clearInterval(gLicenseNotice.timerId);
+    gLicenseNotice.timerId = null;
+  }
+}
+
+function renderLicenseNoticeModal() {
+  var modal = document.getElementById("license_modal");
+  if (!modal) return;
+  modal.style.display = gLicenseNotice.open ? "flex" : "none";
+  if (document.body) {
+    document.body.style.overflow = gLicenseNotice.open ? "hidden" : "";
+  }
+  if (!gLicenseNotice.open) return;
+
+  var langBtn = document.getElementById("btn_license_lang");
+  if (langBtn) {
+    langBtn.textContent = t("license.langSwitchBtn");
+  }
+  var hintEl = document.getElementById("license_wait_hint");
+  var closeBtn = document.getElementById("btn_license_close");
+  var rem = gLicenseNotice.remaining;
+  if (rem > 0) {
+    if (hintEl) hintEl.textContent = t("license.waitHint", { sec: rem });
+    if (closeBtn) {
+      closeBtn.disabled = true;
+      closeBtn.textContent = t("license.closeWaitBtn", { sec: rem });
+    }
+  } else {
+    if (hintEl) hintEl.textContent = t("license.readyHint");
+    if (closeBtn) {
+      closeBtn.disabled = false;
+      closeBtn.textContent = t("license.closeReadyBtn");
+    }
+  }
+}
+
+function nowMonotonicMs() {
+  return (window.performance && typeof window.performance.now === "function")
+    ? window.performance.now()
+    : Date.now();
+}
+
+function openLicenseNoticeModal(mandatory) {
+  if (gLicenseNotice.open && gLicenseNotice.mandatory && !mandatory) return;
+  stopLicenseNoticeTimer();
+  var enforceDelay = !!mandatory;
+  gLicenseNotice.open = true;
+  gLicenseNotice.mandatory = enforceDelay;
+  if (enforceDelay) {
+    gLicenseNotice.remaining = LICENSE_NOTICE_DELAY_SEC;
+    gLicenseNotice.endAt = nowMonotonicMs() + LICENSE_NOTICE_DELAY_SEC * 1000;
+    gLicenseNotice.timerId = setInterval(function() {
+      var leftMs = gLicenseNotice.endAt - nowMonotonicMs();
+      var leftSec = leftMs > 0 ? Math.ceil(leftMs / 1000) : 0;
+      if (leftSec > LICENSE_NOTICE_DELAY_SEC) leftSec = LICENSE_NOTICE_DELAY_SEC;
+      if (leftSec !== gLicenseNotice.remaining) {
+        gLicenseNotice.remaining = leftSec;
+        renderLicenseNoticeModal();
+      }
+      if (leftSec <= 0) {
+        stopLicenseNoticeTimer();
+      }
+    }, 250);
+  } else {
+    gLicenseNotice.remaining = 0;
+    gLicenseNotice.endAt = 0;
+  }
+  renderLicenseNoticeModal();
+}
+
+function closeLicenseNoticeModal() {
+  if (!gLicenseNotice.open) return;
+  if (gLicenseNotice.remaining > 0) return;
+  stopLicenseNoticeTimer();
+  if (gLicenseNotice.mandatory) {
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem(LICENSE_NOTICE_LS_KEY, "1");
+      }
+    } catch (_) {}
+  }
+  gLicenseNotice.open = false;
+  gLicenseNotice.mandatory = false;
+  gLicenseNotice.remaining = 0;
+  gLicenseNotice.endAt = 0;
+  renderLicenseNoticeModal();
+}
+
+function onLicenseBackdropClick(ev) {
+  if (!ev || !ev.target || ev.target.id !== "license_modal") return;
+  if (gLicenseNotice.mandatory || gLicenseNotice.remaining > 0) return;
+  closeLicenseNoticeModal();
+}
+
+function toggleLicenseModalLang() {
+  var cur = window.PablI18n.getLocale();
+  var next = (cur === "zh-CN") ? "en" : "zh-CN";
+  window.PablI18n.setLocale(next, { persist: true });
+}
+
+function maybeShowFirstOpenLicenseNotice() {
+  if (!isLicenseNoticeAcked()) {
+    openLicenseNoticeModal(true);
+  }
 }
 
 function renderMsgBar() {
@@ -835,6 +1006,7 @@ function selectFileFromBrowser(fullPath) {
 
 function renderDynamicUi() {
   renderKsuBanner();
+  renderLicenseNoticeModal();
   renderEnvWarn();
   renderMsgBar();
   renderTargetPolicy();
@@ -1784,8 +1956,16 @@ function escapeAttr(s) {
 }
 
 window.addEventListener("keydown", function(ev) {
-  if (ev.key === "Escape" && gBrowser.open) {
-    closeFileBrowser();
+  if (ev.key === "Escape") {
+    if (gLicenseNotice.open) {
+      if (!gLicenseNotice.mandatory && gLicenseNotice.remaining <= 0) {
+        closeLicenseNoticeModal();
+      }
+      return;
+    }
+    if (gBrowser.open) {
+      closeFileBrowser();
+    }
   }
 });
 
@@ -1801,6 +1981,7 @@ window.addEventListener("DOMContentLoaded", async function() {
     loadInitialData();
     await i18nPromise;
   }
+  maybeShowFirstOpenLicenseNotice();
 });
 </script>
 </body>

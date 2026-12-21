@@ -791,6 +791,11 @@ assert not unused_en and not unused_zh, (
 assert "gConfig.ksud_restore_init_boot" in html, "Banner must be gated on gConfig.ksud_restore_init_boot"
 m_rcs = re.search(r"function\s+renderConfigStatus\s*\([^)]*\)\s*\{([^}]*)", html)
 assert m_rcs and "renderKsuBanner()" in m_rcs.group(1), "renderKsuBanner() must be called inside renderConfigStatus()"
+assert 'LICENSE_NOTICE_LS_KEY = "pabl_ota_license_notice_ack_v1"' in html, "Missing LICENSE_NOTICE_LS_KEY in index.html"
+assert "LICENSE_NOTICE_DELAY_SEC = 10" in html, "First-open license notice must enforce 10s delay"
+assert 'id="license_modal"' in html and "maybeShowFirstOpenLicenseNotice();" in html, "Missing first-open license notice modal hook"
+m_rdu = re.search(r"function\s+renderDynamicUi\s*\([^)]*\)\s*\{([^}]*)", html)
+assert m_rdu and "renderLicenseNoticeModal()" in m_rdu.group(1), "renderLicenseNoticeModal() must be called inside renderDynamicUi()"
 
 forbidden_locale_terms = (
     "misc+0x1000",

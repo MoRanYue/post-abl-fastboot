@@ -10,6 +10,23 @@ window.PablI18n.register("zh-CN", {
   "banner.ksuNoRestoreNeeded": "提示：安装系统 OTA 前无需在 KernelSU 管理器中点击“恢复原厂镜像 / 卸载”。本模块会自动准备好更新所需的原厂备份，并在更新后自动保留 Root。",
   "banner.dismissBtn": "不再提示",
 
+  "license.title": "软件声明与非商业许可提示",
+  "license.langSwitchBtn": "English",
+  "license.alertLead": "免费软件警示：PABL-FB 与本模块完全免费，仅限个人非商业使用。如果你为获取本软件、下载链接、进群门槛或任何刷机/远程协助支付了费用，说明你遭遇了违规倒卖或侵权代刷，请立即保留付款与聊天记录，向交易平台投诉退款！",
+  "license.itemNoPaidDist": "严禁收费分发与二次打包（LICENSE 第 2.4、3.1 条）：严禁售卖、付费下载、网盘收费提取、付费群/会员门槛，禁止以“服务器分摊费/维护费/进群费”或索取红包打赏换取下载与支持，禁止擅自二次打包搬运预编译产物或集成至收费/广告刷机工具箱。",
+  "license.itemNoPaidFlash": "严禁任何付费代刷与商业预装（LICENSE 第 3.2、3.3、3.5 条）：严禁提供线上远程代刷、线下门店代刷、有偿代编译、有偿适配或有偿排障支持——无论收费名义为“手工费”“远程费”“咨询费”“教程费”还是“红包打赏”，亦严禁在付费 9008/EDL 授权、付费解锁、付费 Root、付费救砖或维修订单中以“免费附赠/顺手刷入”名义一并提供，并禁止预装于待售或改装设备加价销售。",
+  "license.itemPermitted": "允许范围与官方来源（LICENSE 第 2.1–2.2 条）：仅允许个人免费学习研究、自行构建并刷入本人合法拥有的设备，或在完全无偿且无任何附加条件下为亲友提供纯个人协助；请仅通过官方仓库免费获取。",
+  "license.itemIntegrityRisk": "声明保护与风险自担（LICENSE 第 3.5、7 条）：禁止删除、隐藏或篡改版权声明与本非商业提示；继续使用即表示同意完整 LICENSE 条款（中英文如有歧义以中文正文为准）并自行承担底层固件刷写风险。",
+  "license.fullTextLabel": "完整许可协议与官方仓库：",
+  "license.fullTextLink": "在 GitHub 查看完整 LICENSE",
+  "license.waitHint": "请仔细阅读以上声明，{sec} 秒后可关闭。",
+  "license.readyHint": "现在可以关闭本声明，之后可随时在页面底部重新查看。",
+  "license.closeWaitBtn": "我已知悉并关闭（{sec} 秒）",
+  "license.closeReadyBtn": "我已知悉并关闭",
+
+  "footer.licenseSummary": "PABL-FB 完全免费，仅限个人非商业使用，严禁售卖与任何形式的付费代刷。",
+  "footer.openLicenseBtn": "查看软件声明",
+
   "sec1.title": "1. 设备与版本状态",
   "sec1.device": "设备",
   "sec1.moduleVersion": "模块版本",

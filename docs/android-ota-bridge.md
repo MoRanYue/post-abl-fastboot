@@ -153,6 +153,7 @@ bash android_ota/build_module.sh
     - `ksud` 还原 `init_boot`（`ksud_restore_init_boot`）：控制缺失时是否自动导出原厂 `init_boot` 到只读影子基线，并提供“立即导出原厂 `init_boot` 到影子基线”按钮（纯影子导出，不刷写物理分区、不移除 Root）。
     - 自动修补目标插槽保留 Root（`ksud_patch_ota` 与 `ksud_kmi`）：控制切槽前是否自动调用 `ksud` 修补目标槽位及可选 KMI 覆盖。
     - 镜像导入面板：与 PABL-FB 刷入复用同一套统一文件选择控件（内置本机文件浏览秒级导入、手动输入路径以及最大 128 MiB 的 SAF stdin 流式上传），直接导入纯净原厂 `init_boot`（写入 `stock/slot_<active>/init_boot.img`）、第三方 Recovery（写入 `pinned/recovery.img`，无需活动槽已刷入第三方 Recovery）以及原厂 `recovery`/`abl`/`xbl` 基线；导入过程自动附加 `--no-capture` 防止误抓现役分区覆盖 `pinned/`。
+  - 首次打开软件声明弹窗：首次打开 WebUI 时自动弹出带 10 秒倒计时的软件与非商业许可声明弹窗（支持弹窗内中/英实时切换，倒计时结束前禁止关闭或点击遮罩/ESC 跳过），明确向用户提示 `LICENSE` 中的反付费获取、反二次打包分发与反付费代刷/商业预装条款；确认关闭后将确认状态持久化至 `localStorage`，后续可随时通过页面底部的“查看软件声明”按钮重新查阅。
   - 页面顶部提供可关闭（状态持久化至 `localStorage`）的提示横幅：提醒用户无需在 KernelSU 管理器内点击“恢复原厂镜像 / 卸载”（即使点击也不会破坏功能）；该横幅受 `ksud_restore_init_boot` 配置门控，仅在配置已加载且开启 `ksud` 还原功能时展示，关闭时自动隐藏。
   - 支持刷新 `pabld status`（原手动 `misc+0x2000` 提示控制板块已从 WebUI 移除，调试与脚本场景仍保留 `pabld update-hint-*` CLI 子命令）。
 - 新增 `pabld` 策略管理、更新联动与刷入子命令：
