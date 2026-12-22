@@ -6863,6 +6863,8 @@ static void emit_plugins_json_array(void)
         printf("\"invalid_reason\":"); print_json_escaped(p->invalid_reason); printf(",");
         printf("\"failure_policy\":"); print_json_escaped(pabl_failure_policy_name(p->failure_policy)); printf(",");
         printf("\"allow_degrade\":%s,", p->allow_degrade ? "true" : "false");
+        printf("\"has_schema\":%s,", p->has_schema ? "true" : "false");
+        printf("\"has_web_ui\":%s,", p->has_web_ui ? "true" : "false");
         printf("\"events\":[");
         int ev_first = 1;
         for (int e = 0; e < PABL_EVT_COUNT; e++) {
@@ -9041,8 +9043,291 @@ static int cmd_plugins(int argc, char **argv)
         return (rc == 0 && !res.aborted) ? 0 : 1;
     }
 
+    if (strcmp(argv[2], "config-get") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "Usage: %s plugins config-get <id> [--json]\n", argv[0]);
+            return 1;
+        }
+        const char *pid = argv[3];
+        int json_out = 0;
+        for (int i = 4; i < argc; i++) {
+            if (strcmp(argv[i], "--json") == 0) json_out = 1;
+            else {
+                fprintf(stderr, "Usage: %s plugins config-get <id> [--json]\n", argv[0]);
+                return 1;
+            }
+        }
+        pabl_plugin_desc_t plugins[PABL_MAX_PLUGINS];
+        size_t pcnt = pabl_plugin_discover(&g_plugin_paths, plugins, PABL_MAX_PLUGINS);
+        const pabl_plugin_desc_t *found = NULL;
+        for (size_t i = 0; i < pcnt; i++) {
+            if (strcmp(plugins[i].id, pid) == 0) {
+                found = &plugins[i];
+                break;
+            }
+        }
+        if (!found) {
+            fprintf(stderr, "plugins config-get: plugin '%s' not found\n", pid);
+            return 1;
+        }
+
+        pabl_plugin_setting_kv_t kvs[PABL_PLUGIN_MAX_SETTINGS];
+        size_t kv_cnt = 0;
+        (void)pabl_plugin_read_settings(&g_plugin_paths, pid, kvs, PABL_PLUGIN_MAX_SETTINGS, &kv_cnt);
+
+        if (!json_out) {
+            for (size_t i = 0; i < kv_cnt; i++) {
+                printf("%s=%s\n", kvs[i].key, kvs[i].val);
+            }
+            return 0;
+        }
+
+        char *schema_buf = NULL;
+        size_t schema_len = 0;
+        char serr[128] = {0};
+        int has_schema = (pabl_plugin_read_asset(found, "settings.schema.json",
+                                                 PABL_PLUGIN_SCHEMA_MAX_BYTES,
+                                                 &schema_buf, &schema_len,
+                                                 serr, sizeof(serr)) == 0);
+        printf("{");
+        printf("\"plugin_id\":"); print_json_escaped(found->id); printf(",");
+        printf("\"name\":"); print_json_escaped(found->name); printf(",");
+        printf("\"has_schema\":%s,", has_schema ? "true" : "false");
+        printf("\"has_web_ui\":%s,", found->has_web_ui ? "true" : "false");
+        printf("\"schema_b64\":");
+        if (has_schema && schema_buf) {
+            char *b64 = pabl_b64_encode_alloc((const uint8_t *)schema_buf, schema_len);
+            print_json_escaped(b64 ? b64 : "");
+            free(b64);
+        } else {
+            printf("null");
+        }
+        free(schema_buf);
+        printf(",\"values\":{");
+        for (size_t i = 0; i < kv_cnt; i++) {
+            if (i > 0) putchar(',');
+            print_json_escaped(kvs[i].key);
+            putchar(':');
+            print_json_escaped(kvs[i].val);
+        }
+        printf("}}\n");
+        return 0;
+    }
+
+    if (strcmp(argv[2], "config-set") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "Usage: %s plugins config-set <id> [--set KEY=VAL]... [--unset KEY]... [--no-reload]\n",
+                    argv[0]);
+            return 1;
+        }
+        const char *pid = argv[3];
+        const char *set_keys[PABL_PLUGIN_MAX_SETTINGS];
+        const char *set_vals[PABL_PLUGIN_MAX_SETTINGS];
+        const char *unset_keys[PABL_PLUGIN_MAX_SETTINGS];
+        char *owned_bufs[PABL_PLUGIN_MAX_SETTINGS];
+        size_t set_cnt = 0, unset_cnt = 0, owned_cnt = 0;
+        int no_reload = 0;
+
+        for (int i = 4; i < argc; i++) {
+            if (strcmp(argv[i], "--set") == 0 && i + 1 < argc) {
+                if (set_cnt >= PABL_PLUGIN_MAX_SETTINGS) {
+                    fprintf(stderr, "plugins config-set: too many --set options\n");
+                    for (size_t o = 0; o < owned_cnt; o++) free(owned_bufs[o]);
+                    return 1;
+                }
+                char *dup = strdup(argv[++i]);
+                char *eq = dup ? strchr(dup, '=') : NULL;
+                if (!dup || !eq) {
+                    free(dup);
+                    fprintf(stderr, "plugins config-set: --set expects KEY=VAL\n");
+                    for (size_t o = 0; o < owned_cnt; o++) free(owned_bufs[o]);
+                    return 1;
+                }
+                *eq = '\0';
+                owned_bufs[owned_cnt++] = dup;
+                set_keys[set_cnt] = dup;
+                set_vals[set_cnt] = eq + 1;
+                set_cnt++;
+            } else if (strcmp(argv[i], "--unset") == 0 && i + 1 < argc) {
+                if (unset_cnt >= PABL_PLUGIN_MAX_SETTINGS) {
+                    fprintf(stderr, "plugins config-set: too many --unset options\n");
+                    for (size_t o = 0; o < owned_cnt; o++) free(owned_bufs[o]);
+                    return 1;
+                }
+                unset_keys[unset_cnt++] = argv[++i];
+            } else if (strcmp(argv[i], "--no-reload") == 0) {
+                no_reload = 1;
+            } else {
+                fprintf(stderr, "plugins config-set: unknown option '%s'\n", argv[i]);
+                for (size_t o = 0; o < owned_cnt; o++) free(owned_bufs[o]);
+                return 1;
+            }
+        }
+
+        pabl_plugin_desc_t plugins[PABL_MAX_PLUGINS];
+        size_t pcnt = pabl_plugin_discover(&g_plugin_paths, plugins, PABL_MAX_PLUGINS);
+        int found = 0;
+        for (size_t i = 0; i < pcnt; i++) {
+            if (strcmp(plugins[i].id, pid) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            fprintf(stderr, "plugins config-set: plugin '%s' not found\n", pid);
+            for (size_t o = 0; o < owned_cnt; o++) free(owned_bufs[o]);
+            return 1;
+        }
+
+        char err[256] = {0};
+        int wrc = pabl_plugin_write_settings(&g_plugin_paths, pid, set_keys, set_vals, set_cnt,
+                                             unset_keys, unset_cnt, err, sizeof(err));
+        for (size_t o = 0; o < owned_cnt; o++) free(owned_bufs[o]);
+        if (wrc != 0) {
+            fprintf(stderr, "plugins config-set: %s\n", err);
+            return 1;
+        }
+        if (!no_reload) {
+            char reply[256] = {0};
+            if (send_daemon_reload(reply, sizeof(reply)) == 0) {
+                printf("OK: saved settings for '%s' (%s)\n", pid, reply);
+                return 0;
+            }
+        }
+        printf("OK: saved settings for '%s'\n", pid);
+        return 0;
+    }
+
+    if (strcmp(argv[2], "web-read") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "Usage: %s plugins web-read <id> [--raw]\n", argv[0]);
+            return 1;
+        }
+        const char *pid = argv[3];
+        int raw_out = 0;
+        for (int i = 4; i < argc; i++) {
+            if (strcmp(argv[i], "--raw") == 0) raw_out = 1;
+            else {
+                fprintf(stderr, "Usage: %s plugins web-read <id> [--raw]\n", argv[0]);
+                return 1;
+            }
+        }
+        pabl_plugin_desc_t plugins[PABL_MAX_PLUGINS];
+        size_t pcnt = pabl_plugin_discover(&g_plugin_paths, plugins, PABL_MAX_PLUGINS);
+        const pabl_plugin_desc_t *found = NULL;
+        for (size_t i = 0; i < pcnt; i++) {
+            if (strcmp(plugins[i].id, pid) == 0) {
+                found = &plugins[i];
+                break;
+            }
+        }
+        if (!found) {
+            fprintf(stderr, "plugins web-read: plugin '%s' not found\n", pid);
+            return 1;
+        }
+        char *html_buf = NULL;
+        size_t html_len = 0;
+        char werr[160] = {0};
+        if (pabl_plugin_read_asset(found, "web/index.html", PABL_PLUGIN_WEBUI_MAX_BYTES,
+                                   &html_buf, &html_len, werr, sizeof(werr)) != 0) {
+            fprintf(stderr, "plugins web-read: %s\n", werr);
+            return 1;
+        }
+        if (raw_out) {
+            (void)fwrite(html_buf, 1, html_len, stdout);
+        } else {
+            char *b64 = pabl_b64_encode_alloc((const uint8_t *)html_buf, html_len);
+            if (!b64) {
+                free(html_buf);
+                fprintf(stderr, "plugins web-read: out of memory\n");
+                return 1;
+            }
+            printf("%s\n", b64);
+            free(b64);
+        }
+        free(html_buf);
+        return 0;
+    }
+
     fprintf(stderr, "plugins: unknown action '%s'\n", argv[2]);
     return 1;
+}
+
+static int cmd_notify(int argc, char **argv)
+{
+    const char *title = "PABL-FB OTA Bridge";
+    const char *tag = NULL;
+    const char *cmd_bin = NULL;
+    uint32_t uid = PABL_NOTIFY_DEFAULT_UID;
+    int force = 0;
+    int force_sync = 0;
+    char body[512] = {0};
+
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
+            title = argv[++i];
+        } else if (strcmp(argv[i], "--tag") == 0 && i + 1 < argc) {
+            tag = argv[++i];
+        } else if (strcmp(argv[i], "--uid") == 0 && i + 1 < argc) {
+            long u = strtol(argv[++i], NULL, 10);
+            if (u < 0 || u > 65535) {
+                fprintf(stderr, "notify: invalid --uid\n");
+                return 1;
+            }
+            uid = (uint32_t)u;
+        } else if (strcmp(argv[i], "--cmd") == 0 && i + 1 < argc) {
+            cmd_bin = argv[++i];
+        } else if (strcmp(argv[i], "--force") == 0) {
+            force = 1;
+        } else if (strcmp(argv[i], "--sync") == 0) {
+            force_sync = 1;
+        } else if (argv[i][0] == '-' && argv[i][1] == '-') {
+            fprintf(stderr, "notify: unknown option '%s'\n", argv[i]);
+            return 1;
+        } else {
+            if (body[0]) {
+                size_t cur = strlen(body);
+                if (cur + 1 < sizeof(body)) {
+                    body[cur] = ' ';
+                    body[cur + 1] = '\0';
+                }
+            }
+            size_t cur = strlen(body);
+            snprintf(body + cur, sizeof(body) - cur, "%s", argv[i]);
+        }
+    }
+
+    if (!body[0]) {
+        fprintf(stderr,
+                "Usage: %s notify [--title <title>] [--tag <tag>] [--uid <2000>] [--force] [--sync] [--cmd <path>] <message...>\n",
+                argv[0]);
+        return 1;
+    }
+
+    int ctl_fd = parse_ctl_fd_from_env();
+    if (ctl_fd >= 0 && !force_sync && !cmd_bin && uid == PABL_NOTIFY_DEFAULT_UID) {
+        char clean_title[97], clean_body[361];
+        pabl_plugin_sanitize_line(title, clean_title, sizeof(clean_title));
+        pabl_plugin_sanitize_line(body, clean_body, sizeof(clean_body));
+        char *tb64 = pabl_b64_encode_alloc((const uint8_t *)clean_title, strlen(clean_title));
+        if (!tb64) return 1;
+        char line[PABL_PLUGIN_CTL_MAX_LINE];
+        if (tag && tag[0]) {
+            snprintf(line, sizeof(line), "NOTIFY tag=%s title_b64=%s msg=%s\n",
+                     tag, tb64, clean_body);
+        } else {
+            snprintf(line, sizeof(line), "NOTIFY title_b64=%s msg=%s\n", tb64, clean_body);
+        }
+        free(tb64);
+        return (write_ctl_line(ctl_fd, line) == 0) ? 0 : 1;
+    }
+
+    char err[256] = {0};
+    if (pabl_send_shell_notification(title, body, tag, uid, force, cmd_bin, err, sizeof(err)) != 0) {
+        fprintf(stderr, "notify: %s\n", err[0] ? err : "failed");
+        return 1;
+    }
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -9105,6 +9390,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "flash-pabl") == 0) return cmd_flash_pabl(argc, argv);
     if (strcmp(argv[1], "fetch-url") == 0) return cmd_fetch_url(argc, argv);
     if (strcmp(argv[1], "plugins") == 0) return cmd_plugins(argc, argv);
+    if (strcmp(argv[1], "notify") == 0) return cmd_notify(argc, argv);
     if (strcmp(argv[1], "report") == 0) return cmd_report(argc, argv);
     if (strcmp(argv[1], "heartbeat") == 0) return cmd_heartbeat(argc, argv);
     if (strcmp(argv[1], "shadow-add") == 0) return cmd_shadow_add(argc, argv);

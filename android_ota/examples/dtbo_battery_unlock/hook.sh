@@ -25,13 +25,24 @@ TARGET_SLOT="${PABL_TARGET_SLOT:-b}"
 #   DTBO_MODE=shadow | physical_restore
 #   PATCH_CMD=/path/to/patcher   (signature: <patcher> <in_stock_dtbo> <out_patched_dtbo>)
 #   DEGRADE_ON_NODE_MISSING=1|0
+#   NOTIFY_ON_EVENT=1|0
 DTBO_MODE="shadow"
 PATCH_CMD="${PLUGIN_DIR}/patch_dtbo"
 DEGRADE_ON_NODE_MISSING="0"
+NOTIFY_ON_EVENT="1"
 if [ -r "${PDATA}/settings.conf" ]; then
     # shellcheck disable=SC1091
     . "${PDATA}/settings.conf"
 fi
+if [ -z "${PATCH_CMD}" ]; then
+    PATCH_CMD="${PLUGIN_DIR}/patch_dtbo"
+fi
+
+send_notice() {
+    if [ "${NOTIFY_ON_EVENT}" = "1" ]; then
+        "$PABL_BIN" notify --title "DTBO Battery Unlock" --tag "pabl_plugin_dtbo_battery_unlock" "$1" >/dev/null 2>&1 || true
+    fi
+}
 
 STOCK_ACTIVE="${PDATA}/stock_dtbo_${ACTIVE_SLOT}.img"
 STOCK_TARGET="${PDATA}/stock_dtbo_${TARGET_SLOT}.img"
@@ -140,11 +151,13 @@ case "$EVENT" in
             # Convention: exit code 42 means target DTB node not found and target partition untouched
             "$PABL_BIN" report --level warn --action continue --code DTBO_NODE_NOT_FOUND \
                 "battery node not found in new dtbo_${TARGET_SLOT}; keeping stock dtbo"
+            send_notice "New dtbo_${TARGET_SLOT} skipped (node missing); kept stock dtbo."
             exit 0
         fi
         if [ "$PRC" -ne 0 ] || [ ! -s "$PATCHED_TARGET" ]; then
             "$PABL_BIN" report --level error --action abort --code DTBO_PATCH_FAILED \
                 "dtbo dynamic patcher failed (rc=$PRC)"
+            send_notice "OTA blocked: dtbo_${TARGET_SLOT} patcher failed (rc=$PRC)."
             exit 1
         fi
 
@@ -152,6 +165,7 @@ case "$EVENT" in
         if ! run_block_write target "$PATCHED_TARGET" ""; then
             "$PABL_BIN" report --level error --action abort --code DTBO_FLASH_FAILED \
                 "failed to flash/verify patched dtbo_${TARGET_SLOT}"
+            send_notice "OTA blocked: failed to flash patched dtbo_${TARGET_SLOT}."
             exit 1
         fi
 
@@ -159,6 +173,7 @@ case "$EVENT" in
         "$PABL_BIN" plugin-meta --key last_patched_slot --val "_${TARGET_SLOT}"
         "$PABL_BIN" report --level info --code DTBO_PATCH_OK \
             "archived stock dtbo_${TARGET_SLOT} and flashed battery-unlocked dtbo"
+        send_notice "Archived stock dtbo_${TARGET_SLOT} and flashed battery-unlocked dtbo."
         exit 0
         ;;
 
@@ -169,6 +184,7 @@ case "$EVENT" in
                 rm -f "$PHYSICAL_RESTORED_FLAG"
                 "$PABL_BIN" report --level info --code DTBO_ROLLBACK_OK \
                     "restored patched dtbo_${ACTIVE_SLOT} after ${EVENT}"
+                send_notice "Rolled back dtbo_${ACTIVE_SLOT} to patched image after ${EVENT}."
             else
                 "$PABL_BIN" report --level error --action continue --code DTBO_ROLLBACK_FAILED \
                     "failed to restore patched dtbo_${ACTIVE_SLOT} after ${EVENT}"

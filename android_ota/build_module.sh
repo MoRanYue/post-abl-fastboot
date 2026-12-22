@@ -1073,6 +1073,86 @@ with tempfile.TemporaryDirectory() as ptd:
     ], env=base_env, check=True, capture_output=True)
     th_rep.join(timeout=3)
     assert got_rep and got_rep[0].startswith("PLUGIN_REPORT external alpha boot_completed warn continue EXT_WARN hello daemon"), got_rep
+
+    # 6. Plugin config-get/set (shell-safe quoting + schema), web-read (base64 + symlink escape), and shell notify
+    plist_dtbo = {p["id"]: p for p in json.loads(subprocess.run(
+        [pabld_host, "plugins", "list", "--json"], env=base_env, capture_output=True, text=True, check=True
+    ).stdout)}
+    assert plist_dtbo["dtbo_battery_unlock"]["has_schema"] is True, plist_dtbo["dtbo_battery_unlock"]
+    assert plist_dtbo["dtbo_battery_unlock"]["has_web_ui"] is True, plist_dtbo["dtbo_battery_unlock"]
+
+    tricky_val = "foo'bar $(touch /tmp/pabl_should_not_exist) baz"
+    subprocess.run([
+        pabld_host, "plugins", "config-set", "dtbo_battery_unlock", "--no-reload",
+        "--set", "DTBO_MODE=shadow",
+        "--set", f"PATCH_CMD={tricky_val}",
+        "--set", "NOTIFY_ON_EVENT=1",
+    ], env=base_env, check=True, capture_output=True, text=True)
+
+    r_cg = subprocess.run([pabld_host, "plugins", "config-get", "dtbo_battery_unlock", "--json"],
+                          env=base_env, capture_output=True, text=True, check=True)
+    cg = json.loads(r_cg.stdout)
+    assert cg["has_schema"] is True and cg["has_web_ui"] is True, cg
+    schema_obj = json.loads(base64.b64decode(cg["schema_b64"]).decode("utf-8"))
+    assert len(schema_obj["fields"]) >= 3, schema_obj
+    assert cg["values"]["PATCH_CMD"] == tricky_val, cg["values"]
+
+    # Verify POSIX sh sourcing settings.conf preserves literal value without executing $(...)
+    sh_val = subprocess.run(
+        ["sh", "-c", f'. "{os.path.join(dtbo_pdata, "settings.conf")}"; printf "%s" "$PATCH_CMD"'],
+        capture_output=True, text=True, check=True
+    ).stdout
+    assert sh_val == tricky_val, (sh_val, tricky_val)
+    assert not os.path.exists("/tmp/pabl_should_not_exist")
+
+    # Reject invalid setting key
+    r_bad_k = subprocess.run([
+        pabld_host, "plugins", "config-set", "dtbo_battery_unlock", "--no-reload",
+        "--set", "BAD-KEY=1"
+    ], env=base_env, capture_output=True, text=True)
+    assert r_bad_k.returncode != 0, r_bad_k.stdout
+
+    # web-read returns valid base64 HTML, and symlink escape is blocked
+    r_wr = subprocess.run([pabld_host, "plugins", "web-read", "dtbo_battery_unlock"],
+                          env=base_env, capture_output=True, text=True, check=True)
+    decoded_html = base64.b64decode(r_wr.stdout.strip()).decode("utf-8")
+    assert "PablPluginBridge" in decoded_html and "DTBO Battery Unlock" in decoded_html
+    sym_pdir = write_plugin(data_d, "sym_web", "api_version=1\nevents=boot_completed\n", "#!/system/bin/sh\nexit 0\n")
+    os.makedirs(os.path.join(sym_pdir, "web"), exist_ok=True)
+    os.symlink("/etc/passwd", os.path.join(sym_pdir, "web", "index.html"))
+    r_wr_bad = subprocess.run([pabld_host, "plugins", "web-read", "sym_web"],
+                              env=base_env, capture_output=True, text=True)
+    assert r_wr_bad.returncode != 0 and "escapes" in r_wr_bad.stderr, (r_wr_bad.returncode, r_wr_bad.stderr)
+
+    # Mock /system/bin/cmd notification post: verify exact MessagingStyle argv via CLI and Control FD NOTIFY
+    notify_log = os.path.join(ptd, "notify_args.log")
+    mock_cmd = os.path.join(ptd, "mock_cmd.sh")
+    with open(mock_cmd, "w", encoding="utf-8") as f:
+        f.write(f"#!/bin/sh\nfor a in \"$@\"; do printf '%s|' \"$a\"; done >> \"{notify_log}\"\nprintf '\\n' >> \"{notify_log}\"\nexit 0\n")
+    os.chmod(mock_cmd, 0o755)
+
+    subprocess.run([
+        pabld_host, "notify", "--title", "PABL:Title", "--tag", "pabl_test_tag",
+        "--cmd", mock_cmd, "--force", "OTA", "done", "中文测试"
+    ], env=base_env, check=True, capture_output=True, text=True)
+    n_lines = open(notify_log, encoding="utf-8").read().splitlines()
+    assert len(n_lines) == 1, n_lines
+    parts = n_lines[0].split("|")
+    assert parts[0:6] == ["notification", "post", "-t", "PABL:Title", "-S", "messaging"], parts
+    assert parts[6] == "--conversation" and re.match(r"^\d\d-\d\d \d\d:\d\d$", parts[7]), parts
+    assert parts[8] == "--message" and parts[9] == "PABL-Title:OTA done 中文测试", parts
+    assert parts[10] == "pabl_test_tag" and parts[11] == "PABL:Title", parts
+
+    # Trigger dtbo_battery_unlock with PABL_NOTIFY_CMD -> verifies Control FD NOTIFY path
+    with open(os.path.join(dtbo_pdata, "settings.conf"), "w", encoding="utf-8") as f:
+        f.write("DTBO_MODE=shadow\nDEGRADE_ON_NODE_MISSING=1\nNOTIFY_ON_EVENT=1\n")
+    dtbo_notify_env = {**dtbo_env, "PABL_NOTIFY_CMD": mock_cmd}
+    subprocess.run([
+        pabld_host, "plugins", "trigger", "ota_post_migrate",
+        "--plugin", "dtbo_battery_unlock", "--slot", "a", "--target-slot", "b"
+    ], env=dtbo_notify_env, check=True, capture_output=True, text=True)
+    n_lines2 = open(notify_log, encoding="utf-8").read().splitlines()
+    assert len(n_lines2) == 2 and "pabl_plugin_dtbo_battery_unlock" in n_lines2[1], n_lines2
 cust_txt = open(os.path.join(stage_dir, "customize.sh"), encoding="utf-8").read()
 for req_tok in ("ota-check", "MODULE_HOT_INSTALL_REQUEST=true", "MODULE_HOT_RUN_SCRIPT=hotinstall.sh", "KSU_HAS_HOT_INSTALL", "update_manifest_url=https://raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/main/update.json"):
     assert req_tok in cust_txt, f"Missing '{req_tok}' in customize.sh"

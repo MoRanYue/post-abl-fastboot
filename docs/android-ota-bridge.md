@@ -158,7 +158,7 @@ bash android_ota/build_module.sh
     - 镜像导入面板：与 PABL-FB 刷入复用同一套统一文件选择控件（内置本机文件浏览秒级导入、手动输入路径以及最大 128 MiB 的 SAF stdin 流式上传），直接导入纯净原厂 `init_boot`（写入 `stock/slot_<active>/init_boot.img`）、第三方 Recovery（写入 `pinned/recovery.img`，无需活动槽已刷入第三方 Recovery）以及原厂 `recovery`/`abl`/`xbl` 基线；导入过程自动附加 `--no-capture` 防止误抓现役分区覆盖 `pinned/`。
   - 首次打开软件声明弹窗：首次打开 WebUI 时自动弹出带 10 秒倒计时的软件与非商业许可声明弹窗（支持弹窗内中/英实时切换，倒计时结束前禁止关闭或点击遮罩/ESC 跳过），明确向用户提示 `LICENSE` 中的反付费获取、反二次打包分发与反付费代刷/商业预装条款；确认关闭后将确认状态持久化至 `localStorage`，后续可随时通过页面底部的“查看软件声明”按钮重新查阅。
   - 页面顶部提供可关闭（状态持久化至 `localStorage`）的提示横幅：提醒用户无需在 KernelSU 管理器内点击“恢复原厂镜像 / 卸载”（即使点击也不会破坏功能）；该横幅受 `ksud_restore_init_boot` 配置门控，仅在配置已加载且开启 `ksud` 还原功能时展示，关闭时自动隐藏。
-  - 支持刷新 `pabld status`（原手动 `misc+0x2000` 提示控制板块已从 WebUI 移除，调试与脚本场景仍保留 `pabld update-hint-*` CLI 子命令），并提供轻量级“插件与事件钩子”状态卡片，用于查看内置与用户插件的来源、订阅事件、最近运行态/报错信息及一键启停开关。
+  - 支持刷新 `pabld status`（原手动 `misc+0x2000` 提示控制板块已从 WebUI 移除，调试与脚本场景仍保留 `pabld update-hint-*` CLI 子命令），并提供“插件与事件钩子”管理卡片：支持查看内置与用户插件来源、订阅事件、最近运行态/报错信息、一键启停，以及通过声明式表单（`settings.schema.json`）或沙箱 `<iframe srcdoc>` 自定义页（`web/index.html` + `PablPluginBridge`）管理各插件配置。
 - 新增 `pabld` 策略管理、更新联动与刷入子命令：
   - `pabld webui-init [--json] [--config-file <path>] [--misc-file <path>]`：在单次调用中合并输出 WebUI 所需的 `state` 与 `config` JSON 对象。
   - `pabld list-dir [--json] [--all] [path]`：单层高速列目录（在 `/data/media/0` 存在时绕过 Android FUSE 直读底层文件系统并映射回 `/storage/emulated/0/...`），默认仅返回非隐藏目录与 `.img` 文件（利用 `d_type` 在 `stat()` 前过滤无关文件），供 WebUI 内置文件浏览弹窗使用。
@@ -181,4 +181,4 @@ bash android_ota/build_module.sh
   - `pabld stop-daemon [--sock <path>] [--pid-file <path>] [--timeout-ms <ms>]`：向运行中的 `pabld` 发送 `SHUTDOWN`（不置位 `misc+0x1000` 一次性重启标志）并校验 PID 退出，供 `hotinstall.sh` 热切换使用。
   - `pabld wait-ready [--sock <path>] [--timeout-ms <ms>] [--require-hook]`：轮询 `UE_STATUS` 直至影子设备（以及可选的 `update_engine` 钩子）就绪。
   - `pabld daemon [--force-reinject] [--ue-service <svc>]`：启动守护进程；热安装时传入 `--force-reinject` 强制重新注入 `update_engine` 私有命名空间，并通过 `--ue-service` 指定已探测到的服务名（`update_engine` / `update_engine_resident` / `update_engine_lazy`）。
-  - 插件与块设备辅助原语：`pabld plugins <list [--json]|enable <id>|disable <id>|trigger <event>>`、`pabld report`、`pabld heartbeat`、`pabld shadow-add`、`pabld plugin-meta`、`pabld block-backup`、`pabld block-write`、`pabld block-exec-rw` 与 `pabld notify-boot-completed`，详见 [OTA Bridge 事件总线与插件架构规范](ota-plugin-architecture.md)。
+  - 插件、配置、通知与块设备辅助原语：`pabld plugins <list [--json]|enable <id>|disable <id>|config-get <id> [--json]|config-set <id> ...|web-read <id>|trigger <event>>`、`pabld notify`、`pabld report`、`pabld heartbeat`、`pabld shadow-add`、`pabld plugin-meta`、`pabld block-backup`、`pabld block-write`、`pabld block-exec-rw` 与 `pabld notify-boot-completed`，详见 [OTA Bridge 事件总线与插件架构规范](ota-plugin-architecture.md)。

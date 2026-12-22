@@ -233,6 +233,16 @@ window.PablI18n.register("zh-CN", {
   "plugins.disableBtn": "禁用",
   "plugins.eventsLabel": "订阅事件：{events}",
   "plugins.stateLabel": "运行状态：{state}",
+  "plugins.configureBtn": "配置",
+  "plugins.openWebUiBtn": "打开自定义页",
+  "plugins.backToFormBtn": "返回表单",
+  "plugins.modalSaveBtn": "保存插件设置",
+  "plugins.modalCloseBtn": "关闭",
+  "plugins.noFields": "该插件未定义可配置项。",
+  "plugins.cfgSaved": "已保存插件“{id}”的配置。",
+  "plugins.cfgSaveFailed": "保存插件“{id}”配置失败：{error}",
+  "plugins.cfgLoadFailed": "加载插件“{id}”配置失败：{error}",
+  "plugins.webLoadFailed": "加载插件“{id}”自定义页面失败：{error}",
   "msg.pluginToggled": "插件“{id}”状态已更新。",
   "msg.pluginToggleFailed": "更新插件“{id}”失败：{error}"
 });

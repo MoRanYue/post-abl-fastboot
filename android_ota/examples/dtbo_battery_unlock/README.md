@@ -41,11 +41,17 @@ patch_dtbo <input_stock_dtbo_path> <output_patched_dtbo_path>
    - OTA 切槽前（`ota_post_migrate`）备份新版原厂 `dtbo_<target>` 并刷入新版修改镜像；
    - 若 OTA 失败或取消（`ota_migrate_failed` / `ota_reset`），自动将原修改版刷回 `dtbo_<active>`。
 
-## 本地脱机调试
+## 本地脱机调试与 WebUI 配置
+
+本模板同时包含两套可选前端配置入口，安装插件后在 PABL-FB OTA Bridge 的 WebUI 中点击插件卡片上的「配置」按钮即可使用：
+
+- `settings.schema.json`：声明式配置表单，由主 WebUI 自动渲染（支持下拉、开关与本机文件浏览器），保存到 `/data/adb/pabl_ota/plugin_data/dtbo_battery_unlock/settings.conf`。
+- `web/index.html`：自包含自定义配置页，通过主 WebUI 沙箱 `<iframe srcdoc>` 与 `window.PablPluginBridge` 桥接加载，可读写插件配置、调用文件浏览器、触发单步事件以及测试 `shell` 通知。
 
 无需执行完整 OTA，可直接触发单个事件验证插件逻辑：
 
 ```sh
 /data/adb/modules/pabl_ota_bridge/bin/pabld plugins list
+/data/adb/modules/pabl_ota_bridge/bin/pabld plugins config-get dtbo_battery_unlock --json
 /data/adb/modules/pabl_ota_bridge/bin/pabld plugins trigger shadow_prepare --plugin dtbo_battery_unlock
 ```

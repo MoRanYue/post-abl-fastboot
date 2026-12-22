@@ -5,17 +5,24 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+static uint64_t g_notify_seq = 0;
 
 static pabl_plugin_log_fn_t g_plugin_log_fn = NULL;
 
@@ -406,6 +413,23 @@ static void apply_override_file(const pabl_plugin_paths_t *paths, pabl_plugin_de
     fclose(fp);
 }
 
+static int check_plugin_asset_exists(const char *dir_path, const char *rel_path, size_t max_bytes)
+{
+    char dir_real[PATH_MAX];
+    char cand[PATH_MAX];
+    char file_real[PATH_MAX];
+    if (!realpath(dir_path, dir_real)) return 0;
+    int n = snprintf(cand, sizeof(cand), "%s/%s", dir_real, rel_path);
+    if (n <= 0 || (size_t)n >= sizeof(cand)) return 0;
+    if (!realpath(cand, file_real)) return 0;
+    size_t dlen = strlen(dir_real);
+    if (strncmp(file_real, dir_real, dlen) != 0 || file_real[dlen] != '/') return 0;
+    struct stat st;
+    if (stat(file_real, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    if (st.st_size <= 0 || (uint64_t)st.st_size > max_bytes) return 0;
+    return 1;
+}
+
 static int load_plugin_dir(const pabl_plugin_paths_t *paths,
                            const char *id,
                            const char *dir_path,
@@ -519,6 +543,8 @@ static int load_plugin_dir(const pabl_plugin_paths_t *paths,
         return -1;
     }
 
+    p->has_schema = check_plugin_asset_exists(p->dir_path, "settings.schema.json", PABL_PLUGIN_SCHEMA_MAX_BYTES);
+    p->has_web_ui = check_plugin_asset_exists(p->dir_path, "web/index.html", PABL_PLUGIN_WEBUI_MAX_BYTES);
     p->valid = 1;
     return 0;
 }
@@ -842,14 +868,15 @@ int pabl_plugin_record_external_report(const pabl_plugin_paths_t *paths,
 }
 
 typedef struct {
-    int  has_abort;
-    int  has_warn_continue;
-    char abort_code[48];
-    char abort_msg[256];
-    char warn_code[48];
-    char warn_msg[256];
-    char info_msg[256];
+    int    has_abort;
+    int    has_warn_continue;
+    char   abort_code[48];
+    char   abort_msg[256];
+    char   warn_code[48];
+    char   warn_msg[256];
+    char   info_msg[256];
     size_t msg_count;
+    size_t notify_count;
 } ctl_parse_state_t;
 
 static int extract_kv_token(const char *line, const char *key_eq, char *out, size_t out_sz)
@@ -1017,6 +1044,46 @@ static void handle_ctl_line(const pabl_plugin_paths_t *paths,
         if (extract_kv_token(line + 5, "key=", k, sizeof(k)) == 0 &&
             extract_kv_tail(line + 5, "val=", v, sizeof(v)) == 0) {
             upsert_meta(res->metas, &res->meta_count, k, v);
+        }
+    } else if (strncmp(line, "NOTIFY ", 7) == 0) {
+        if (ctx->event == PABL_EVT_SHUTDOWN) {
+            return;
+        }
+        if (st->notify_count >= PABL_NOTIFY_MAX_PER_EVENT) {
+            pm_log("WARN", "plugin[%s] notification rate limit reached (%u)",
+                   plugin->id, PABL_NOTIFY_MAX_PER_EVENT);
+            return;
+        }
+        st->notify_count++;
+
+        char tag[65] = {0};
+        char title_b64[256] = {0};
+        char title[128] = {0};
+        char msg[384] = {0};
+        (void)extract_kv_token(line + 7, "tag=", tag, sizeof(tag));
+        if (extract_kv_token(line + 7, "title_b64=", title_b64, sizeof(title_b64)) == 0) {
+            (void)pabl_b64_decode_str(title_b64, title, sizeof(title));
+        } else {
+            (void)extract_kv_token(line + 7, "title=", title, sizeof(title));
+        }
+        (void)extract_kv_tail(line + 7, "msg=", msg, sizeof(msg));
+
+        if (!title[0]) {
+            snprintf(title, sizeof(title), "%s", plugin->name[0] ? plugin->name : plugin->id);
+        }
+        if (!tag[0]) {
+            snprintf(tag, sizeof(tag), "pabl_plugin_%s", plugin->id);
+        }
+        if (msg[0]) {
+            const char *test_cmd = getenv("PABL_NOTIFY_CMD");
+            if (paths->host_test_mode && test_cmd && test_cmd[0]) {
+                char nerr[128] = {0};
+                (void)pabl_send_shell_notification(title, msg, tag, PABL_NOTIFY_DEFAULT_UID,
+                                                   1, test_cmd, nerr, sizeof(nerr));
+            } else {
+                (void)pabl_send_shell_notification_async(title, msg, tag, PABL_NOTIFY_DEFAULT_UID,
+                                                         0, NULL);
+            }
         }
     } else {
         pm_log("WARN", "plugin[%s] unknown ctl line: %.96s", plugin->id, line);
@@ -1426,5 +1493,617 @@ int pabl_plugin_run_one(const pabl_plugin_paths_t *paths,
         upsert_meta(snap.metas, &snap.meta_count, res->metas[i].key, res->metas[i].val);
     }
     (void)pabl_plugin_write_state(paths, plugin->id, &snap);
+    return 0;
+}
+
+int pabl_plugin_setting_key_valid(const char *key)
+{
+    if (!key || !key[0]) return 0;
+    size_t len = strlen(key);
+    if (len < 1 || len > 48) return 0;
+    if (!(isalpha((unsigned char)key[0]) || key[0] == '_')) return 0;
+    for (size_t i = 1; i < len; i++) {
+        unsigned char c = (unsigned char)key[i];
+        if (!(isalnum(c) || c == '_')) return 0;
+    }
+    return 1;
+}
+
+int pabl_plugin_read_asset(const pabl_plugin_desc_t *plugin,
+                           const char *rel_path,
+                           size_t max_bytes,
+                           char **out_buf,
+                           size_t *out_len,
+                           char *err,
+                           size_t err_sz)
+{
+    if (out_buf) *out_buf = NULL;
+    if (out_len) *out_len = 0;
+    if (!plugin || !rel_path || !rel_path[0] || !out_buf || !out_len) {
+        if (err && err_sz) snprintf(err, err_sz, "invalid arguments");
+        return -1;
+    }
+    if (rel_path[0] == '/' || strstr(rel_path, "..") != NULL) {
+        if (err && err_sz) snprintf(err, err_sz, "unsafe asset path '%s'", rel_path);
+        return -1;
+    }
+
+    char dir_real[PATH_MAX];
+    char cand[PATH_MAX];
+    char file_real[PATH_MAX];
+    if (!realpath(plugin->dir_path, dir_real)) {
+        if (err && err_sz) snprintf(err, err_sz, "cannot resolve plugin dir");
+        return -1;
+    }
+    int n = snprintf(cand, sizeof(cand), "%s/%s", dir_real, rel_path);
+    if (n <= 0 || (size_t)n >= sizeof(cand)) {
+        if (err && err_sz) snprintf(err, err_sz, "asset path too long");
+        return -1;
+    }
+    if (!realpath(cand, file_real)) {
+        if (err && err_sz) snprintf(err, err_sz, "asset '%s' not found", rel_path);
+        return -1;
+    }
+    size_t dlen = strlen(dir_real);
+    if (strncmp(file_real, dir_real, dlen) != 0 || file_real[dlen] != '/') {
+        if (err && err_sz) snprintf(err, err_sz, "asset symlink escapes plugin dir");
+        return -1;
+    }
+
+    int fd = open(file_real, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "open asset failed: %s", strerror(errno));
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        if (err && err_sz) snprintf(err, err_sz, "asset is not a regular file");
+        return -1;
+    }
+    if (st.st_size < 0 || (uint64_t)st.st_size > max_bytes) {
+        close(fd);
+        if (err && err_sz) snprintf(err, err_sz, "asset exceeds max size (%zu B)", max_bytes);
+        return -1;
+    }
+    size_t sz = (size_t)st.st_size;
+    char *buf = (char *)malloc(sz + 1);
+    if (!buf) {
+        close(fd);
+        if (err && err_sz) snprintf(err, err_sz, "out of memory");
+        return -1;
+    }
+    size_t done = 0;
+    while (done < sz) {
+        ssize_t r = read(fd, buf + done, sz - done);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            free(buf);
+            close(fd);
+            if (err && err_sz) snprintf(err, err_sz, "read asset failed: %s", strerror(errno));
+            return -1;
+        }
+        if (r == 0) break;
+        done += (size_t)r;
+    }
+    close(fd);
+    buf[done] = '\0';
+    *out_buf = buf;
+    *out_len = done;
+    return 0;
+}
+
+static void unquote_shell_val(const char *in, char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!in) return;
+
+    size_t len = strlen(in);
+    while (len > 0 && isspace((unsigned char)in[len - 1])) len--;
+    while (*in && isspace((unsigned char)*in) && len > 0) {
+        in++;
+        len--;
+    }
+
+    size_t j = 0;
+    if (len >= 2 && in[0] == '\'' && in[len - 1] == '\'') {
+        size_t i = 1;
+        while (i + 1 < len && j + 1 < out_sz) {
+            if (i + 4 <= len - 1 &&
+                in[i] == '\'' && in[i + 1] == '\\' &&
+                in[i + 2] == '\'' && in[i + 3] == '\'') {
+                out[j++] = '\'';
+                i += 4;
+            } else {
+                out[j++] = in[i++];
+            }
+        }
+        out[j] = '\0';
+        return;
+    }
+    if (len >= 2 && in[0] == '"' && in[len - 1] == '"') {
+        size_t i = 1;
+        while (i + 1 < len && j + 1 < out_sz) {
+            if (in[i] == '\\' && i + 2 < len) {
+                i++;
+            }
+            out[j++] = in[i++];
+        }
+        out[j] = '\0';
+        return;
+    }
+    size_t n = (len < out_sz - 1) ? len : (out_sz - 1);
+    memcpy(out, in, n);
+    out[n] = '\0';
+}
+
+static int needs_shell_single_quote(const char *val)
+{
+    if (!val || !val[0]) return 1;
+    for (size_t i = 0; val[i]; i++) {
+        unsigned char c = (unsigned char)val[i];
+        if (!(isalnum(c) || c == '_' || c == '.' || c == '/' || c == ':' || c == '-')) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void write_shell_kv(int fd, const char *key, const char *val)
+{
+    dprintf(fd, "%s=", key);
+    if (!needs_shell_single_quote(val)) {
+        dprintf(fd, "%s\n", val);
+        return;
+    }
+    (void)write(fd, "'", 1);
+    for (size_t i = 0; val[i]; i++) {
+        if (val[i] == '\'') {
+            (void)write(fd, "'\\''", 4);
+        } else {
+            (void)write(fd, &val[i], 1);
+        }
+    }
+    (void)write(fd, "'\n", 2);
+}
+
+int pabl_plugin_read_settings(const pabl_plugin_paths_t *paths,
+                              const char *plugin_id,
+                              pabl_plugin_setting_kv_t *out,
+                              size_t max_out,
+                              size_t *out_count)
+{
+    if (out_count) *out_count = 0;
+    if (!paths || !pabl_plugin_id_valid(plugin_id) || !out || max_out == 0) return -1;
+
+    char spath[PATH_MAX];
+    snprintf(spath, sizeof(spath), "%s/plugin_data/%s/settings.conf", paths->data_dir, plugin_id);
+    FILE *fp = fopen(spath, "r");
+    if (!fp) return 0;
+
+    size_t cnt = 0;
+    char line[1024];
+    while (fgets(line, sizeof(line), fp)) {
+        char *s = pm_trim_ws(line);
+        if (!*s || *s == '#') continue;
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *k = pm_trim_ws(s);
+        if (!pabl_plugin_setting_key_valid(k)) continue;
+        char v[512];
+        unquote_shell_val(eq + 1, v, sizeof(v));
+
+        int updated = 0;
+        for (size_t i = 0; i < cnt; i++) {
+            if (strcmp(out[i].key, k) == 0) {
+                snprintf(out[i].val, sizeof(out[i].val), "%s", v);
+                updated = 1;
+                break;
+            }
+        }
+        if (!updated && cnt < max_out) {
+            snprintf(out[cnt].key, sizeof(out[cnt].key), "%s", k);
+            snprintf(out[cnt].val, sizeof(out[cnt].val), "%s", v);
+            cnt++;
+        }
+    }
+    fclose(fp);
+    if (out_count) *out_count = cnt;
+    return 0;
+}
+
+int pabl_plugin_write_settings(const pabl_plugin_paths_t *paths,
+                               const char *plugin_id,
+                               const char **set_keys,
+                               const char **set_vals,
+                               size_t set_cnt,
+                               const char **unset_keys,
+                               size_t unset_cnt,
+                               char *err,
+                               size_t err_sz)
+{
+    if (!paths || !pabl_plugin_id_valid(plugin_id)) {
+        if (err && err_sz) snprintf(err, err_sz, "invalid plugin id");
+        return -1;
+    }
+    for (size_t i = 0; i < set_cnt; i++) {
+        if (!pabl_plugin_setting_key_valid(set_keys[i])) {
+            if (err && err_sz) snprintf(err, err_sz, "invalid setting key '%s'", set_keys[i] ? set_keys[i] : "");
+            return -1;
+        }
+        const char *v = set_vals[i] ? set_vals[i] : "";
+        if (strchr(v, '\n') != NULL || strchr(v, '\r') != NULL) {
+            if (err && err_sz) snprintf(err, err_sz, "setting '%s' contains newline", set_keys[i]);
+            return -1;
+        }
+        if (strlen(v) >= 512U) {
+            if (err && err_sz) snprintf(err, err_sz, "setting '%s' value too long", set_keys[i]);
+            return -1;
+        }
+    }
+    for (size_t i = 0; i < unset_cnt; i++) {
+        if (!pabl_plugin_setting_key_valid(unset_keys[i])) {
+            if (err && err_sz) snprintf(err, err_sz, "invalid unset key '%s'", unset_keys[i] ? unset_keys[i] : "");
+            return -1;
+        }
+    }
+
+    char pdir[PATH_MAX];
+    snprintf(pdir, sizeof(pdir), "%s/plugin_data/%s", paths->data_dir, plugin_id);
+    if (pm_mkdir_p(pdir, 0700) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "mkdir %s failed: %s", pdir, strerror(errno));
+        return -1;
+    }
+
+    char spath[PATH_MAX], tmp_path[PATH_MAX];
+    snprintf(spath, sizeof(spath), "%s/settings.conf", pdir);
+    snprintf(tmp_path, sizeof(tmp_path), "%s/settings.conf.tmp", pdir);
+
+    int out_fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (out_fd < 0) {
+        if (err && err_sz) snprintf(err, err_sz, "open %s failed: %s", tmp_path, strerror(errno));
+        return -1;
+    }
+
+    unsigned char written[PABL_PLUGIN_MAX_SETTINGS];
+    memset(written, 0, sizeof(written));
+
+    FILE *in = fopen(spath, "r");
+    if (in) {
+        char line[1024];
+        while (fgets(line, sizeof(line), in)) {
+            char copy[1024];
+            snprintf(copy, sizeof(copy), "%s", line);
+            char *t = pm_trim_ws(copy);
+            char *eq = (*t && *t != '#') ? strchr(t, '=') : NULL;
+            if (!eq) {
+                size_t len = strlen(line);
+                (void)write(out_fd, line, len);
+                if (len > 0 && line[len - 1] != '\n') (void)write(out_fd, "\n", 1);
+                continue;
+            }
+            *eq = '\0';
+            char *k = pm_trim_ws(t);
+            int do_unset = 0;
+            for (size_t u = 0; u < unset_cnt; u++) {
+                if (strcmp(k, unset_keys[u]) == 0) {
+                    do_unset = 1;
+                    break;
+                }
+            }
+            if (do_unset) continue;
+
+            ssize_t match_idx = -1;
+            for (size_t s = 0; s < set_cnt; s++) {
+                if (strcmp(k, set_keys[s]) == 0) {
+                    match_idx = (ssize_t)s;
+                    break;
+                }
+            }
+            if (match_idx >= 0) {
+                if ((size_t)match_idx < PABL_PLUGIN_MAX_SETTINGS && !written[match_idx]) {
+                    write_shell_kv(out_fd, set_keys[match_idx], set_vals[match_idx] ? set_vals[match_idx] : "");
+                    written[match_idx] = 1;
+                }
+            } else {
+                size_t len = strlen(line);
+                (void)write(out_fd, line, len);
+                if (len > 0 && line[len - 1] != '\n') (void)write(out_fd, "\n", 1);
+            }
+        }
+        fclose(in);
+    }
+
+    for (size_t s = 0; s < set_cnt && s < PABL_PLUGIN_MAX_SETTINGS; s++) {
+        if (!written[s]) {
+            write_shell_kv(out_fd, set_keys[s], set_vals[s] ? set_vals[s] : "");
+            written[s] = 1;
+        }
+    }
+
+    (void)fsync(out_fd);
+    close(out_fd);
+    if (rename(tmp_path, spath) != 0) {
+        int e = errno;
+        unlink(tmp_path);
+        if (err && err_sz) snprintf(err, err_sz, "rename %s failed: %s", spath, strerror(e));
+        return -1;
+    }
+    return 0;
+}
+
+char *pabl_b64_encode_alloc(const uint8_t *in, size_t len)
+{
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t out_len = ((len + 2U) / 3U) * 4U;
+    char *out = (char *)malloc(out_len + 1U);
+    if (!out) return NULL;
+    size_t j = 0;
+    for (size_t i = 0; i < len; i += 3U) {
+        uint32_t v = ((uint32_t)in[i]) << 16;
+        if (i + 1U < len) v |= ((uint32_t)in[i + 1U]) << 8;
+        if (i + 2U < len) v |= (uint32_t)in[i + 2U];
+        out[j++] = tbl[(v >> 18) & 0x3FU];
+        out[j++] = tbl[(v >> 12) & 0x3FU];
+        out[j++] = (i + 1U < len) ? tbl[(v >> 6) & 0x3FU] : '=';
+        out[j++] = (i + 2U < len) ? tbl[v & 0x3FU] : '=';
+    }
+    out[j] = '\0';
+    return out;
+}
+
+static int pm_b64_val(unsigned char c)
+{
+    if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+    if (c >= 'a' && c <= 'z') return (int)(c - 'a' + 26);
+    if (c >= '0' && c <= '9') return (int)(c - '0' + 52);
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+int pabl_b64_decode_str(const char *in, char *out, size_t out_sz)
+{
+    if (!in || !out || out_sz == 0) return -1;
+    uint32_t acc = 0;
+    int bits = 0;
+    size_t j = 0;
+    for (size_t i = 0; in[i]; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '=') break;
+        if (isspace(c)) continue;
+        int v = pm_b64_val(c);
+        if (v < 0) return -1;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (j + 1 >= out_sz) break;
+            out[j++] = (char)((acc >> bits) & 0xFFU);
+        }
+    }
+    out[j] = '\0';
+    return 0;
+}
+
+static int is_notify_tag_valid(const char *tag)
+{
+    if (!tag || !tag[0]) return 0;
+    size_t len = strlen(tag);
+    if (len < 1 || len > 64) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)tag[i];
+        if (!(isalnum(c) || c == '_' || c == '-' || c == '.')) return 0;
+    }
+    return 1;
+}
+
+static int run_cmd_notify_once(const char *cmd_bin,
+                               char *const argv[],
+                               uint32_t uid,
+                               int timeout_ms)
+{
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        if (geteuid() == 0 && uid != 0) {
+            (void)setgroups(0, NULL);
+            if (setgid((gid_t)uid) != 0 || setuid((uid_t)uid) != 0) {
+                _exit(126);
+            }
+        }
+        execv(cmd_bin, argv);
+        _exit(127);
+    }
+
+    (void)setpgid(pid, pid);
+    int64_t deadline = pm_monotonic_ms() + (int64_t)timeout_ms;
+    int status = 0;
+    int exited = 0;
+    while (pm_monotonic_ms() < deadline) {
+        pid_t wr = waitpid(pid, &status, WNOHANG);
+        if (wr == pid) {
+            exited = 1;
+            break;
+        }
+        if (wr < 0 && errno == ECHILD) {
+            exited = 1;
+            break;
+        }
+        usleep(30000);
+    }
+    if (!exited) {
+        (void)kill(-pid, SIGTERM);
+        int64_t kdl = pm_monotonic_ms() + 300;
+        while (pm_monotonic_ms() < kdl) {
+            pid_t wr = waitpid(pid, &status, WNOHANG);
+            if (wr == pid || (wr < 0 && errno == ECHILD)) {
+                exited = 1;
+                break;
+            }
+            usleep(20000);
+        }
+        if (!exited) {
+            (void)kill(-pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        }
+        return -2;
+    }
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+
+int pabl_send_shell_notification(const char *title_in,
+                                 const char *body_in,
+                                 const char *tag_opt,
+                                 uint32_t uid,
+                                 int force,
+                                 const char *cmd_bin_opt,
+                                 char *err,
+                                 size_t err_sz)
+{
+    const char *env_cmd = getenv("PABL_NOTIFY_CMD");
+    const char *cmd_bin = (cmd_bin_opt && cmd_bin_opt[0])
+                              ? cmd_bin_opt
+                              : ((env_cmd && env_cmd[0]) ? env_cmd : "/system/bin/cmd");
+
+#ifdef __ANDROID__
+    if (!force && (!cmd_bin_opt || !cmd_bin_opt[0]) && (!env_cmd || !env_cmd[0])) {
+        char bc[PROP_VALUE_MAX] = {0};
+        if (__system_property_get("sys.boot_completed", bc) <= 0 || strcmp(bc, "1") != 0) {
+            if (err && err_sz) snprintf(err, err_sz, "skipped before sys.boot_completed=1");
+            return 0;
+        }
+    }
+#else
+    (void)force;
+#endif
+
+    if (access(cmd_bin, X_OK) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "notify command not executable: %s", cmd_bin);
+        return -1;
+    }
+
+    char title[97] = {0};
+    char body[361] = {0};
+    pabl_plugin_sanitize_line((title_in && title_in[0]) ? title_in : "PABL-FB OTA Bridge",
+                              title, sizeof(title));
+    pabl_plugin_sanitize_line((body_in && body_in[0]) ? body_in : "(no details)",
+                              body, sizeof(body));
+    if (!title[0]) snprintf(title, sizeof(title), "PABL-FB OTA Bridge");
+    if (!body[0]) snprintf(body, sizeof(body), "(no details)");
+
+    char sender[97];
+    snprintf(sender, sizeof(sender), "%s", title);
+    for (size_t i = 0; sender[i]; i++) {
+        if (sender[i] == ':') sender[i] = '-';
+    }
+
+    char msg_pair[512];
+    snprintf(msg_pair, sizeof(msg_pair), "%s:%s", sender, body);
+
+    time_t now = time(NULL);
+    struct tm tm_now;
+    localtime_r(&now, &tm_now);
+    char conv_ts[32];
+    strftime(conv_ts, sizeof(conv_ts), "%m-%d %H:%M", &tm_now);
+
+    char tag[65];
+    if (is_notify_tag_valid(tag_opt)) {
+        snprintf(tag, sizeof(tag), "%s", tag_opt);
+    } else {
+        uint64_t seq = __atomic_add_fetch(&g_notify_seq, 1ULL, __ATOMIC_RELAXED);
+        snprintf(tag, sizeof(tag), "pabl_%lld_%llu", (long long)now, (unsigned long long)seq);
+    }
+
+    char *argv[] = {
+        (char *)cmd_bin,
+        (char *)"notification",
+        (char *)"post",
+        (char *)"-t",
+        title,
+        (char *)"-S",
+        (char *)"messaging",
+        (char *)"--conversation",
+        conv_ts,
+        (char *)"--message",
+        msg_pair,
+        tag,
+        title,
+        NULL
+    };
+
+    int rc = run_cmd_notify_once(cmd_bin, argv, uid, PABL_NOTIFY_TIMEOUT_MS);
+    if (rc != 0 && uid != 0 && geteuid() == 0) {
+        rc = run_cmd_notify_once(cmd_bin, argv, 0, PABL_NOTIFY_TIMEOUT_MS);
+    }
+    if (rc != 0) {
+        if (err && err_sz) {
+            snprintf(err, err_sz, "%s",
+                     (rc == -2) ? "cmd notification post timed out" : "cmd notification post failed");
+        }
+        return -1;
+    }
+    return 0;
+}
+
+typedef struct {
+    char     title[97];
+    char     body[361];
+    char     tag[65];
+    char     cmd_bin[PATH_MAX];
+    uint32_t uid;
+    int      force;
+} async_notify_arg_t;
+
+static void *async_notify_thread(void *arg)
+{
+    async_notify_arg_t *a = (async_notify_arg_t *)arg;
+    if (!a) return NULL;
+    char err[128] = {0};
+    if (pabl_send_shell_notification(a->title, a->body, a->tag[0] ? a->tag : NULL,
+                                     a->uid, a->force, a->cmd_bin[0] ? a->cmd_bin : NULL,
+                                     err, sizeof(err)) != 0) {
+        pm_log("WARN", "async shell notification failed: %s", err);
+    }
+    free(a);
+    return NULL;
+}
+
+int pabl_send_shell_notification_async(const char *title,
+                                       const char *body,
+                                       const char *tag_opt,
+                                       uint32_t uid,
+                                       int force,
+                                       const char *cmd_bin_opt)
+{
+    async_notify_arg_t *a = (async_notify_arg_t *)calloc(1, sizeof(*a));
+    if (!a) return -1;
+    if (title) snprintf(a->title, sizeof(a->title), "%s", title);
+    if (body) snprintf(a->body, sizeof(a->body), "%s", body);
+    if (tag_opt) snprintf(a->tag, sizeof(a->tag), "%s", tag_opt);
+    if (cmd_bin_opt) snprintf(a->cmd_bin, sizeof(a->cmd_bin), "%s", cmd_bin_opt);
+    a->uid = uid;
+    a->force = force;
+
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    int rc = pthread_create(&th, &attr, async_notify_thread, a);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        free(a);
+        return -1;
+    }
     return 0;
 }

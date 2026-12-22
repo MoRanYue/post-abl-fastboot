@@ -233,6 +233,16 @@ window.PablI18n.register("en", {
   "plugins.disableBtn": "Disable",
   "plugins.eventsLabel": "Events: {events}",
   "plugins.stateLabel": "State: {state}",
+  "plugins.configureBtn": "Configure",
+  "plugins.openWebUiBtn": "Open Custom Page",
+  "plugins.backToFormBtn": "Back to Form",
+  "plugins.modalSaveBtn": "Save Plugin Settings",
+  "plugins.modalCloseBtn": "Close",
+  "plugins.noFields": "No configurable fields defined.",
+  "plugins.cfgSaved": "Saved settings for '{id}'.",
+  "plugins.cfgSaveFailed": "Failed to save plugin '{id}' settings: {error}",
+  "plugins.cfgLoadFailed": "Failed to load plugin '{id}' config: {error}",
+  "plugins.webLoadFailed": "Failed to load plugin '{id}' custom page: {error}",
   "msg.pluginToggled": "Plugin '{id}' updated.",
   "msg.pluginToggleFailed": "Failed to update plugin '{id}': {error}"
 });

@@ -72,9 +72,16 @@ typedef struct {
     int                   allow_degrade;
     char                  managed_parts[PABL_MAX_PLUGIN_MANAGED_PARTS][32];
     size_t                managed_part_count;
+    int                   has_schema;
+    int                   has_web_ui;
     int                   valid;
     char                  invalid_reason[160];
 } pabl_plugin_desc_t;
+
+typedef struct {
+    char key[49];
+    char val[512];
+} pabl_plugin_setting_kv_t;
 
 typedef struct {
     char plugin_id[49];
@@ -179,6 +186,50 @@ int pabl_plugin_record_external_report(const pabl_plugin_paths_t *paths,
                                        const char *level,
                                        const char *code,
                                        const char *msg);
+
+int pabl_plugin_setting_key_valid(const char *key);
+int pabl_plugin_read_asset(const pabl_plugin_desc_t *plugin,
+                           const char *rel_path,
+                           size_t max_bytes,
+                           char **out_buf,
+                           size_t *out_len,
+                           char *err,
+                           size_t err_sz);
+
+int pabl_plugin_read_settings(const pabl_plugin_paths_t *paths,
+                              const char *plugin_id,
+                              pabl_plugin_setting_kv_t *out,
+                              size_t max_out,
+                              size_t *out_count);
+
+int pabl_plugin_write_settings(const pabl_plugin_paths_t *paths,
+                               const char *plugin_id,
+                               const char **set_keys,
+                               const char **set_vals,
+                               size_t set_cnt,
+                               const char **unset_keys,
+                               size_t unset_cnt,
+                               char *err,
+                               size_t err_sz);
+
+char *pabl_b64_encode_alloc(const uint8_t *in, size_t len);
+int pabl_b64_decode_str(const char *in, char *out, size_t out_sz);
+
+int pabl_send_shell_notification(const char *title,
+                                 const char *body,
+                                 const char *tag_opt,
+                                 uint32_t uid,
+                                 int force,
+                                 const char *cmd_bin_opt,
+                                 char *err,
+                                 size_t err_sz);
+
+int pabl_send_shell_notification_async(const char *title,
+                                       const char *body,
+                                       const char *tag_opt,
+                                       uint32_t uid,
+                                       int force,
+                                       const char *cmd_bin_opt);
 
 #ifdef __cplusplus
 }

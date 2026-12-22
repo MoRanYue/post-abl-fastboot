@@ -84,6 +84,7 @@ managed_partitions=init_boot
 - `HEARTBEAT stage=<TEXT>`：刷新当前插件看门狗超时（受事件总预算硬上限约束），避免耗时修补被误判卡死。
 - `SHADOW_ADD part=<base> ctx=<ctx|auto> path=<abs_path>`：仅在 `shadow_prepare` 阶段有效，请求为 `<base>_<active>` 挂载只读 loop；镜像必须位于 `/data/adb/pabl_ota/` 内且不可覆盖核心保留分区。
 - `META key=<k> val=<TEXT>`：记录运行态元数据至 `/dev/pabl_ota/plugin_state/<id>.state`，供 `pabld status` 与 WebUI 展示。
+- `NOTIFY [tag=<tag>] title_b64=<b64>|title=<token> msg=<TEXT>`：请求 `pabld` 异步以 `shell`（`uid=2000`，失败时自动回退 `uid=0`）身份执行 `/system/bin/cmd notification post -t <title> -S messaging --conversation <MM-DD HH:MM> --message <sender>:<text> <tag> <title>` 发送低优先度系统通知（每事件最多 4 条、单次 3 秒进程组超时保护、`shutdown` 阶段与未完成开机前自动跳过，绝不阻塞 OTA 关键路径）。
 
 若插件未发送 `REPORT` 就以非 `0` 退出，`pabld` 自动提取插件日志末行与退出码合成默认错误；若插件超时，`pabld` 向进程组发送 `SIGTERM`，2 秒后发送 `SIGKILL` 强制回收。
 
@@ -108,6 +109,16 @@ managed_partitions=init_boot
 - `pabld block-write --part <base> --slot <a|b|active|target> --in <path> [--sha256 <64hex>] [--pad-zero] [--allow-active-slot]`：自动解锁与恢复 `force_ro` / `BLKROSET`、按分区尺寸补零对齐并完成全量回读 SHA-256 校验（默认拒绝写入活动槽，仅在明确指定 `--allow-active-slot` 时放行）。
 - `pabld block-exec-rw --part <base> --slot <a|b|active|target> [--allow-active-slot] -- <cmd> [args...]`：在受保护的可写窗口内运行外部工具（如 `ksud boot-patch`），无论成败均恢复分区只读保护。
 - `pabld plugins list [--json]`、`pabld plugins enable|disable <id> [--no-reload]`、`pabld plugins trigger <event> [--plugin <id>] [--slot <a|b>] [--target-slot <a|b>]`：查看、启停或脱机触发单次事件调试插件。
+- `pabld plugins config-get <id> [--json]`、`pabld plugins config-set <id> [--set KEY=VAL]... [--unset KEY]... [--no-reload]`：原子读写 `/data/adb/pabl_ota/plugin_data/<id>/settings.conf`（严格校验合法键名 `[A-Za-z_][A-Za-z0-9_]*` 并按 POSIX 单引号安全转义，供脚本 `. "$PDATA/settings.conf"` 直接加载而无命令注入风险）。
+- `pabld plugins web-read <id> [--raw]`：安全校验并读取 `<plugin_dir>/web/index.html`（拒绝越出插件目录的符号链接，上限 256 KiB，默认输出 Base64 供 WebUI 无损加载）。
+- `pabld notify [--title <title>] [--tag <tag>] [--uid <2000>] [--force] [--sync] <message...>`：在钩子内优先走 Control FD 异步发通知，在钩子外直接以 `shell`（`uid=2000`）身份通过 `execv("/system/bin/cmd", ...)` 发送低优先度 `MessagingStyle` 通知。
+
+## 插件配置管理（声明式表单与沙箱自定义页）
+
+为同时兼容 `$MODDIR/plugins/` 与 `/data/adb/pabl_ota/plugins/`（绕开 KernelSU `WebViewAssetLoader` 对外部目录及符号链接的路径沙箱限制），WebUI 提供双层插件配置承载能力：
+
+- 声明式表单（`<plugin_dir>/settings.schema.json`，上限 64 KiB）：定义 `title`、`description` 与 `fields`（支持 `bool`、`select`、`text`、`number`、`file_path`），主 WebUI 点击「配置」即可自动渲染表单并复用本机文件浏览器，保存至插件专属 `settings.conf`。
+- 沙箱自定义页面（`<plugin_dir>/web/index.html`，自包含单文件 HTML，上限 256 KiB）：主 WebUI 通过 `pabld plugins web-read <id>` 读取后载入 `<iframe sandbox="allow-scripts allow-forms allow-modals" srcdoc="...">` 弹层，并自动注入基于随机 nonce 的 `window.PablPluginBridge` 桥接对象（支持 `getInfo()`、`getConfig()`、`setConfig(kv)`、`trigger(event)`、`notify(title, body)`、`pickFile(showAll)`、`close()`），所有操作严格限定在当前 `plugin_id` 范围内。
 
 ## 内置插件自举与下游示例
 

@@ -33,6 +33,13 @@
   .file-picker-row input[type=text] { flex: 1 1 220px; min-width: 0; }
   .file-status { font-size: 11px; margin-top: 4px; color: #555; word-break: break-all; }
   .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; z-index: 9999; padding: 10px; box-sizing: border-box; }
+  .plugin-backdrop { z-index: 9950; }
+  .plugin-modal-box { max-width: 760px; max-height: 90vh; }
+  .plugin-iframe { width: 100%; height: 70vh; border: 1px solid #bbb; background: #fff; }
+  .plugin-field { border-bottom: 1px dashed #ddd; padding: 6px 0; }
+  .plugin-field:last-child { border-bottom: 0; }
+  .plugin-field label { display: block; font-weight: bold; margin-bottom: 3px; }
+  .plugin-field-desc { font-size: 11px; color: #555; margin-bottom: 4px; }
   .modal-box { background: #fff; border: 2px solid #333; width: 100%; max-width: 680px; max-height: 86vh; display: flex; flex-direction: column; padding: 8px 10px; box-sizing: border-box; }
   .modal-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #ddd; border: 1px solid #aaa; padding: 4px 6px; margin-bottom: 6px; }
   .modal-hdr b { font-size: 13px; }
@@ -300,6 +307,28 @@
   </div>
 </div>
 
+<div id="plugin_modal" class="modal-backdrop plugin-backdrop" onclick="onPluginModalBackdropClick(event)">
+  <div class="modal-box plugin-modal-box" role="dialog" aria-modal="true" aria-labelledby="plugin_modal_title">
+    <div class="modal-hdr">
+      <b id="plugin_modal_title">-</b>
+      <div>
+        <button id="btn_plugin_mode_switch" type="button" style="display:none;" onclick="switchPluginModalMode()"></button>
+        <button type="button" onclick="closePluginModal()" data-i18n="plugins.modalCloseBtn">Close</button>
+      </div>
+    </div>
+    <div id="plugin_modal_desc" class="modal-meta" style="display:none;"></div>
+    <div id="plugin_modal_form_wrap" style="overflow-y:auto;flex:1 1 auto;display:none;">
+      <div id="plugin_modal_fields"></div>
+      <div class="row" style="margin-top:8px;">
+        <button id="btn_plugin_save" type="button" onclick="savePluginSchemaForm()" data-i18n="plugins.modalSaveBtn">Save Plugin Settings</button>
+      </div>
+    </div>
+    <div id="plugin_modal_web_wrap" style="flex:1 1 auto;display:none;">
+      <iframe id="plugin_modal_iframe" class="plugin-iframe" sandbox="allow-scripts allow-forms allow-modals"></iframe>
+    </div>
+  </div>
+</div>
+
 <div id="fb_modal" class="modal-backdrop" onclick="onFileBrowserBackdropClick(event)">
   <div class="modal-box" role="dialog" aria-modal="true">
     <div class="modal-hdr">
@@ -359,6 +388,8 @@ var gPickers = {
 var gBrowser = {
   open: false,
   targetKey: "",
+  onSelect: null,
+  onCancel: null,
   curPath: "",
   parentPath: "",
   lastDir: "",
@@ -366,6 +397,17 @@ var gBrowser = {
   error: "",
   data: null,
   seq: 0
+};
+var gPluginModal = {
+  open: false,
+  pluginId: "",
+  pluginObj: null,
+  mode: "form",
+  hasSchema: false,
+  hasWebUi: false,
+  schema: null,
+  values: {},
+  nonce: ""
 };
 
 function t(key, params) {
@@ -961,6 +1003,8 @@ async function loadFileBrowserDir(dirPath) {
 function openFileBrowser(targetKey) {
   gBrowser.open = true;
   gBrowser.targetKey = targetKey;
+  gBrowser.onSelect = null;
+  gBrowser.onCancel = null;
   var p = gPickers[targetKey];
   var startDir = gBrowser.lastDir || "";
   if (p && p.mode === "local" && p.localPath) {
@@ -970,11 +1014,32 @@ function openFileBrowser(targetKey) {
   loadFileBrowserDir(startDir);
 }
 
-function closeFileBrowser() {
+function openFileBrowserForCallback(startPath, showAll, onSelect, onCancel) {
+  gBrowser.open = true;
+  gBrowser.targetKey = "";
+  gBrowser.onSelect = onSelect || null;
+  gBrowser.onCancel = onCancel || null;
+  var cb = document.getElementById("fb_show_all");
+  if (cb && typeof showAll === "boolean") cb.checked = showAll;
+  var startDir = gBrowser.lastDir || "";
+  if (startPath) {
+    var slash = startPath.lastIndexOf("/");
+    if (slash > 0) startDir = startPath.slice(0, slash);
+  }
+  loadFileBrowserDir(startDir);
+}
+
+function closeFileBrowser(selected) {
+  var cancelCb = (!selected && gBrowser.onCancel) ? gBrowser.onCancel : null;
   gBrowser.open = false;
   gBrowser.seq++;
   gBrowser.loading = false;
+  gBrowser.onSelect = null;
+  gBrowser.onCancel = null;
   renderFileBrowser();
+  if (cancelCb) {
+    try { cancelCb(); } catch (_) {}
+  }
 }
 
 function onFileBrowserBackdropClick(ev) {
@@ -1001,6 +1066,12 @@ function reloadFileBrowser() {
 }
 
 function selectFileFromBrowser(fullPath) {
+  if (gBrowser.onSelect) {
+    var cb = gBrowser.onSelect;
+    closeFileBrowser(true);
+    try { cb(fullPath); } catch (_) {}
+    return;
+  }
   var key = gBrowser.targetKey;
   var p = gPickers[key];
   if (p && fullPath) {
@@ -1010,7 +1081,7 @@ function selectFileFromBrowser(fullPath) {
     document.getElementById(p.pathElId).value = fullPath;
     renderPickerStatus(key);
   }
-  closeFileBrowser();
+  closeFileBrowser(true);
 }
 
 function renderDynamicUi() {
@@ -1222,7 +1293,12 @@ function renderPluginsList() {
     html += '<div style="border:1px solid #ddd;border-radius:6px;padding:8px;margin:6px 0;">';
     html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">';
     html += '<div><b>' + escapeHtml(p.name || p.id) + '</b> <span style="font-size:12px;color:#666;">(' + escapeHtml(p.id) + ' · ' + escapeHtml(pluginSourceLabel(p.source)) + ')</span></div>';
+    html += '<div>';
+    if (p.has_schema || p.has_web_ui) {
+      html += '<button type="button" onclick="openPluginConfigModal(\'' + escapeAttr(p.id) + '\')">' + escapeHtml(t("plugins.configureBtn")) + "</button>";
+    }
     html += '<button type="button" onclick="togglePluginEnabled(\'' + escapeAttr(p.id) + '\', ' + nextEnable + ')">' + escapeHtml(btnLbl) + "</button>";
+    html += "</div>";
     html += "</div>";
     if (p.description) {
       html += '<div style="font-size:12px;color:#555;margin-top:4px;">' + escapeHtml(p.description) + "</div>";
@@ -1244,6 +1320,310 @@ async function togglePluginEnabled(id, enable) {
     setMsgKey("msg.pluginToggleFailed", { id: id, error: e.message }, "err");
   }
 }
+
+function decodeBase64Utf8(b64) {
+  var bin = atob(String(b64 || "").replace(/\s+/g, ""));
+  var bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (typeof TextDecoder !== "undefined") {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+  return decodeURIComponent(escape(bin));
+}
+
+function findPluginById(id) {
+  var list = (gConfig && Array.isArray(gConfig.plugins)) ? gConfig.plugins : [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === id) return list[i];
+  }
+  return null;
+}
+
+function makePluginBridgeShim(nonce) {
+  return "<script>(function(){" +
+    "var N=" + JSON.stringify(nonce) + ",seq=0,pend={};" +
+    "window.addEventListener('message',function(e){" +
+      "var d=e.data;if(!d||d.__pabl!==N||!d.replyId)return;" +
+      "var h=pend[d.replyId];if(!h)return;delete pend[d.replyId];" +
+      "if(d.ok)h.res(d.data);else h.rej(new Error(d.error||'bridge error'));" +
+    "});" +
+    "function call(op,payload){return new Promise(function(res,rej){" +
+      "var id='r'+(++seq);pend[id]={res:res,rej:rej};" +
+      "window.parent.postMessage({__pabl:N,id:id,op:op,payload:payload||null},'*');" +
+    "});}" +
+    "window.PablPluginBridge={" +
+      "getInfo:function(){return call('getInfo');}," +
+      "getConfig:function(){return call('getConfig');}," +
+      "setConfig:function(kv){return call('setConfig',{values:kv});}," +
+      "trigger:function(ev){return call('trigger',{event:ev});}," +
+      "notify:function(title,body){return call('notify',{title:title,body:body});}," +
+      "pickFile:function(showAll){return call('pickFile',{showAll:!!showAll});}," +
+      "close:function(){return call('close');}" +
+    "};" +
+  "})();<\/script>";
+}
+
+function injectPluginBridgeIntoHtml(rawHtml, nonce) {
+  var shim = makePluginBridgeShim(nonce);
+  if (/<head[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<head[^>]*>/i, function(m) { return m + shim; });
+  }
+  return shim + rawHtml;
+}
+
+function renderPluginSchemaFields() {
+  var wrap = document.getElementById("plugin_modal_fields");
+  var descEl = document.getElementById("plugin_modal_desc");
+  var sc = gPluginModal.schema;
+  var vals = gPluginModal.values || {};
+  if (descEl) {
+    var d = (sc && sc.description) ? String(sc.description) : "";
+    descEl.textContent = d;
+    descEl.style.display = d ? "block" : "none";
+  }
+  if (!wrap) return;
+  var fields = (sc && Array.isArray(sc.fields)) ? sc.fields : [];
+  if (!fields.length) {
+    wrap.innerHTML = '<div class="modal-empty">' + escapeHtml(t("plugins.noFields")) + "</div>";
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < fields.length; i++) {
+    var f = fields[i];
+    if (!f || !f.key) continue;
+    var k = String(f.key);
+    var curVal = (typeof vals[k] !== "undefined") ? String(vals[k]) : (typeof f.default !== "undefined" ? String(f.default) : "");
+    var ftype = String(f.type || "text");
+    var fid = "pf_" + i;
+    html += '<div class="plugin-field" data-pkey="' + escapeAttr(k) + '" data-ptype="' + escapeAttr(ftype) + '">';
+    if (ftype === "bool") {
+      var chk = (curVal === "1" || curVal === "true") ? " checked" : "";
+      html += '<label style="font-weight:normal;"><input id="' + fid + '" type="checkbox"' + chk + "> <b>" + escapeHtml(f.label || k) + "</b></label>";
+      if (f.description) html += '<div class="plugin-field-desc">' + escapeHtml(f.description) + "</div>";
+    } else {
+      html += '<label for="' + fid + '">' + escapeHtml(f.label || k) + "</label>";
+      if (f.description) html += '<div class="plugin-field-desc">' + escapeHtml(f.description) + "</div>";
+      if (ftype === "select" && Array.isArray(f.options)) {
+        html += '<select id="' + fid + '">';
+        for (var j = 0; j < f.options.length; j++) {
+          var opt = f.options[j];
+          var ov = (typeof opt === "object" && opt !== null) ? String(opt.value) : String(opt);
+          var ol = (typeof opt === "object" && opt !== null) ? String(opt.label || opt.value) : String(opt);
+          html += '<option value="' + escapeAttr(ov) + '"' + (ov === curVal ? " selected" : "") + ">" + escapeHtml(ol) + "</option>";
+        }
+        html += "</select>";
+      } else if (ftype === "file_path") {
+        html += '<div class="file-picker-row">';
+        html += '<input id="' + fid + '" type="text" value="' + escapeAttr(curVal) + '">';
+        html += '<button type="button" onclick="pickPluginFieldFile(\'' + fid + '\')">' + escapeHtml(t("ui.browseDeviceBtn")) + "</button>";
+        html += "</div>";
+      } else {
+        var inpType = (ftype === "number") ? "number" : "text";
+        html += '<input id="' + fid + '" type="' + inpType + '" style="width:100%;" value="' + escapeAttr(curVal) + '">';
+      }
+    }
+    html += "</div>";
+  }
+  wrap.innerHTML = html;
+}
+
+function pickPluginFieldFile(inputId) {
+  var inp = document.getElementById(inputId);
+  var cur = inp ? inp.value.trim() : "";
+  openFileBrowserForCallback(cur, true, function(picked) {
+    if (inp && picked) inp.value = picked;
+  }, null);
+}
+
+function updatePluginModalChrome() {
+  var modal = document.getElementById("plugin_modal");
+  var titleEl = document.getElementById("plugin_modal_title");
+  var switchBtn = document.getElementById("btn_plugin_mode_switch");
+  var formWrap = document.getElementById("plugin_modal_form_wrap");
+  var webWrap = document.getElementById("plugin_modal_web_wrap");
+  var descEl = document.getElementById("plugin_modal_desc");
+  if (!modal) return;
+  modal.style.display = gPluginModal.open ? "flex" : "none";
+  if (!gPluginModal.open) return;
+
+  var p = gPluginModal.pluginObj;
+  var title = (gPluginModal.schema && gPluginModal.schema.title) ? gPluginModal.schema.title : ((p && p.name) || gPluginModal.pluginId);
+  if (titleEl) titleEl.textContent = title;
+  if (switchBtn) {
+    if (gPluginModal.hasSchema && gPluginModal.hasWebUi) {
+      switchBtn.style.display = "inline-block";
+      switchBtn.textContent = (gPluginModal.mode === "form") ? t("plugins.openWebUiBtn") : t("plugins.backToFormBtn");
+    } else {
+      switchBtn.style.display = "none";
+    }
+  }
+  if (formWrap) formWrap.style.display = (gPluginModal.mode === "form") ? "block" : "none";
+  if (webWrap) webWrap.style.display = (gPluginModal.mode === "web") ? "block" : "none";
+  if (descEl && gPluginModal.mode === "web") descEl.style.display = "none";
+}
+
+async function loadPluginCustomWebUi() {
+  var id = gPluginModal.pluginId;
+  try {
+    var b64 = await runPabld("plugins web-read " + shQuote(id));
+    var html = decodeBase64Utf8(b64);
+    var nonce = "pabl_" + Date.now() + "_" + Math.floor(Math.random() * 1e9);
+    gPluginModal.nonce = nonce;
+    gPluginModal.mode = "web";
+    updatePluginModalChrome();
+    var iframe = document.getElementById("plugin_modal_iframe");
+    if (iframe) iframe.srcdoc = injectPluginBridgeIntoHtml(html, nonce);
+  } catch (e) {
+    setMsgKey("plugins.webLoadFailed", { id: id, error: e.message }, "err");
+  }
+}
+
+async function openPluginConfigModal(id) {
+  var p = findPluginById(id);
+  gPluginModal.pluginId = id;
+  gPluginModal.pluginObj = p;
+  gPluginModal.hasSchema = !!(p && p.has_schema);
+  gPluginModal.hasWebUi = !!(p && p.has_web_ui);
+  gPluginModal.schema = null;
+  gPluginModal.values = {};
+  gPluginModal.nonce = "";
+  gPluginModal.open = true;
+
+  if (gPluginModal.hasSchema) {
+    try {
+      var raw = await runPabld("plugins config-get " + shQuote(id) + " --json");
+      var data = JSON.parse(raw);
+      gPluginModal.values = data.values || {};
+      gPluginModal.hasWebUi = !!data.has_web_ui;
+      if (data.has_schema && data.schema_b64) {
+        gPluginModal.schema = JSON.parse(decodeBase64Utf8(data.schema_b64));
+      }
+      gPluginModal.mode = "form";
+      updatePluginModalChrome();
+      renderPluginSchemaFields();
+      return;
+    } catch (e) {
+      gPluginModal.open = false;
+      updatePluginModalChrome();
+      setMsgKey("plugins.cfgLoadFailed", { id: id, error: e.message }, "err");
+      return;
+    }
+  }
+  if (gPluginModal.hasWebUi) {
+    await loadPluginCustomWebUi();
+  }
+}
+
+async function switchPluginModalMode() {
+  if (!gPluginModal.open) return;
+  if (gPluginModal.mode === "form" && gPluginModal.hasWebUi) {
+    await loadPluginCustomWebUi();
+  } else if (gPluginModal.mode === "web" && gPluginModal.hasSchema) {
+    var iframe = document.getElementById("plugin_modal_iframe");
+    if (iframe) iframe.srcdoc = "";
+    gPluginModal.nonce = "";
+    await openPluginConfigModal(gPluginModal.pluginId);
+  }
+}
+
+function closePluginModal() {
+  gPluginModal.open = false;
+  gPluginModal.nonce = "";
+  var iframe = document.getElementById("plugin_modal_iframe");
+  if (iframe) iframe.srcdoc = "";
+  updatePluginModalChrome();
+}
+
+function onPluginModalBackdropClick(ev) {
+  if (ev && ev.target && ev.target.id === "plugin_modal") {
+    closePluginModal();
+  }
+}
+
+async function savePluginSchemaForm() {
+  if (!gPluginModal.open || !gPluginModal.pluginId) return;
+  var id = gPluginModal.pluginId;
+  var nodes = document.querySelectorAll("#plugin_modal_fields .plugin-field");
+  var args = ["plugins", "config-set", shQuote(id)];
+  for (var i = 0; i < nodes.length; i++) {
+    var key = nodes[i].getAttribute("data-pkey");
+    var ftype = nodes[i].getAttribute("data-ptype");
+    var inp = nodes[i].querySelector("input,select");
+    if (!key || !inp) continue;
+    var val = (ftype === "bool") ? (inp.checked ? "1" : "0") : String(inp.value || "");
+    args.push("--set");
+    args.push(shQuote(key + "=" + val));
+  }
+  try {
+    await runPabld(args.join(" "));
+    await loadConfig();
+    setMsgKey("plugins.cfgSaved", { id: id }, "ok");
+    closePluginModal();
+  } catch (e) {
+    setMsgKey("plugins.cfgSaveFailed", { id: id, error: e.message }, "err");
+  }
+}
+
+window.addEventListener("message", async function(ev) {
+  var iframe = document.getElementById("plugin_modal_iframe");
+  if (!gPluginModal.open || gPluginModal.mode !== "web" || !iframe || ev.source !== iframe.contentWindow) return;
+  var d = ev.data;
+  if (!d || d.__pabl !== gPluginModal.nonce || !d.id || !d.op) return;
+  var id = gPluginModal.pluginId;
+  function reply(ok, data, errMsg) {
+    if (!gPluginModal.open || !iframe.contentWindow) return;
+    iframe.contentWindow.postMessage({ __pabl: gPluginModal.nonce, replyId: d.id, ok: ok, data: data, error: errMsg || "" }, "*");
+  }
+  try {
+    if (d.op === "close") {
+      closePluginModal();
+      return;
+    } else if (d.op === "getInfo") {
+      reply(true, {
+        plugin: findPluginById(id),
+        active_slot: gConfig ? gConfig.active_slot : "",
+        device: gState ? gState.effective_device : ""
+      });
+    } else if (d.op === "getConfig") {
+      var raw = await runPabld("plugins config-get " + shQuote(id) + " --json");
+      var parsed = JSON.parse(raw);
+      var sc = (parsed.has_schema && parsed.schema_b64) ? JSON.parse(decodeBase64Utf8(parsed.schema_b64)) : null;
+      reply(true, { plugin_id: parsed.plugin_id, name: parsed.name, schema: sc, values: parsed.values || {} });
+    } else if (d.op === "setConfig") {
+      var vals = (d.payload && d.payload.values && typeof d.payload.values === "object") ? d.payload.values : {};
+      var args = ["plugins", "config-set", shQuote(id)];
+      var keys = Object.keys(vals);
+      for (var i = 0; i < keys.length; i++) {
+        args.push("--set");
+        args.push(shQuote(keys[i] + "=" + String(vals[keys[i]])));
+      }
+      var out = await runPabld(args.join(" "));
+      await loadConfig();
+      reply(true, { output: out });
+    } else if (d.op === "trigger") {
+      var evName = (d.payload && d.payload.event) ? String(d.payload.event) : "";
+      var out2 = await runPabld("plugins trigger " + shQuote(evName) + " --plugin " + shQuote(id));
+      await loadConfig();
+      reply(true, { output: out2 });
+    } else if (d.op === "notify") {
+      var nt = (d.payload && d.payload.title) ? String(d.payload.title) : id;
+      var nb = (d.payload && d.payload.body) ? String(d.payload.body) : "";
+      var out3 = await runPabld("notify --title " + shQuote(nt) + " --tag " + shQuote("pabl_plugin_" + id) + " " + shQuote(nb));
+      reply(true, { output: out3 });
+    } else if (d.op === "pickFile") {
+      var showAll = !!(d.payload && d.payload.showAll);
+      openFileBrowserForCallback("", showAll, function(path) {
+        reply(true, path);
+      }, function() {
+        reply(true, null);
+      });
+    } else {
+      reply(false, null, "unsupported bridge op: " + d.op);
+    }
+  } catch (e) {
+    reply(false, null, e.message || String(e));
+  }
+});
 
 async function loadConfig() {
   try {
@@ -2024,7 +2404,11 @@ window.addEventListener("keydown", function(ev) {
       return;
     }
     if (gBrowser.open) {
-      closeFileBrowser();
+      closeFileBrowser(false);
+      return;
+    }
+    if (gPluginModal.open) {
+      closePluginModal();
     }
   }
 });
