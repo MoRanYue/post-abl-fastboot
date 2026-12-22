@@ -63,6 +63,28 @@ extern "C" {
 #define PABL_LAST_ERR_FILE          "/data/adb/pabl_ota/last_error.txt"
 #define PABL_DEFAULT_MODULE_PROP    "/data/adb/modules/pabl_ota_bridge/module.prop"
 
+#define PABL_MOD_DIR_DEFAULT        "/data/adb/modules/pabl_ota_bridge"
+#define PABL_MOD_PLUGINS_SUBDIR     "plugins"
+#define PABL_USER_PLUGINS_DIR       "/data/adb/pabl_ota/plugins"
+#define PABL_PLUGIN_OVERRIDES_DIR   "/data/adb/pabl_ota/plugin_overrides"
+#define PABL_PLUGIN_DATA_DIR        "/data/adb/pabl_ota/plugin_data"
+#define PABL_PLUGIN_LOGS_DIR        "/data/adb/pabl_ota/logs/plugins"
+#define PABL_PLUGIN_STATE_DIR       "/dev/pabl_ota/plugin_state"
+
+#define PABL_PLUGIN_API_VERSION       1U
+#define PABL_MAX_PLUGINS              32U
+#define PABL_MAX_PLUGIN_SHADOWS       16U
+#define PABL_MAX_PLUGIN_MANAGED_PARTS 8U
+#define PABL_MAX_PLUGIN_META          16U
+#define PABL_PLUGIN_LOG_MAX_BYTES     (512U * 1024U)
+#define PABL_PLUGIN_CTL_MAX_LINE      1024U
+#define PABL_PLUGIN_CTL_MAX_MSGS      128U
+#define PABL_PRE_OTA_BUDGET_MS        120000
+#define PABL_MIGRATE_PLUGIN_BUDGET_MS 150000
+#define PABL_SHADOW_PREP_BUDGET_MS    60000
+#define PABL_ROLLBACK_BUDGET_MS       12000
+#define PABL_SHUTDOWN_BUDGET_MS       2000
+
 #define PABL_CFG_MISC_OFFSET        0x1000ULL
 #define PABL_CFG_MISC_BLOCK_SIZE    4096ULL
 #define PABL_CFG_MISC_MAGIC         0x4C424150U /* 'PABL' */

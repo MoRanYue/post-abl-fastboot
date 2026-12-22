@@ -12,6 +12,23 @@ for _sh in hotinstall.sh post-fs-data.sh service.sh uninstall.sh; do
         set_perm "$MODPATH/$_sh" 0 0 0755
     fi
 done
+if [ -d "$MODPATH/plugins" ]; then
+    for _pdir in "$MODPATH/plugins"/*; do
+        [ -d "$_pdir" ] || continue
+        set_perm "$_pdir" 0 0 0755
+        for _pf in "$_pdir"/*.sh; do
+            if [ -f "$_pf" ]; then
+                set_perm "$_pf" 0 0 0755
+            fi
+        done
+        if [ -f "$_pdir/plugin.conf" ]; then
+            _pentry="$(sed -n 's/^entry=//p' "$_pdir/plugin.conf" 2>/dev/null | head -n 1 | tr -d '\r\n')"
+            if [ -n "$_pentry" ] && [ -f "$_pdir/$_pentry" ]; then
+                set_perm "$_pdir/$_pentry" 0 0 0755
+            fi
+        fi
+    done
+fi
 
 OTA_CHECK_OUT="$("$MODPATH/bin/pabld" ota-check 2>&1)"
 OTA_CHECK_RC=$?
@@ -24,7 +41,11 @@ mkdir -p /data/adb/pabl_ota/pinned \
          /data/adb/pabl_ota/stock/slot_a \
          /data/adb/pabl_ota/stock/slot_b \
          /data/adb/pabl_ota/work \
-         /data/adb/pabl_ota/logs
+         /data/adb/pabl_ota/logs \
+         /data/adb/pabl_ota/logs/plugins \
+         /data/adb/pabl_ota/plugins \
+         /data/adb/pabl_ota/plugin_overrides \
+         /data/adb/pabl_ota/plugin_data
 
 if [ ! -f /data/adb/pabl_ota/config.conf ]; then
     cat <<'EOF' > /data/adb/pabl_ota/config.conf

@@ -220,5 +220,19 @@ window.PablI18n.register("zh-CN", {
   "err.exitCode": "退出码 {code}",
   "err.httpStatus": "HTTP {status}",
   "err.imgSizeOutOfRange": "镜像大小（{total} B）超出有效 PABL-FB 范围（4 KiB - 8 MiB）。",
-  "err.shaMismatch": "校验和不匹配（实际：{got}，预期：{exp}）"
+  "err.shaMismatch": "校验和不匹配（实际：{got}，预期：{exp}）",
+
+  "plugins.title": "插件与事件钩子",
+  "plugins.desc": "管理模块内置及用户数据目录中的事件钩子插件。",
+  "plugins.refreshBtn": "刷新插件列表",
+  "plugins.empty": "未发现已安装的插件。",
+  "plugins.srcModule": "内置",
+  "plugins.srcUser": "用户",
+  "plugins.srcOverride": "用户覆盖",
+  "plugins.enableBtn": "启用",
+  "plugins.disableBtn": "禁用",
+  "plugins.eventsLabel": "订阅事件：{events}",
+  "plugins.stateLabel": "运行状态：{state}",
+  "msg.pluginToggled": "插件“{id}”状态已更新。",
+  "msg.pluginToggleFailed": "更新插件“{id}”失败：{error}"
 });

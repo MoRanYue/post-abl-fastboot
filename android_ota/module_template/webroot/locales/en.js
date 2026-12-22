@@ -220,5 +220,19 @@ window.PablI18n.register("en", {
   "err.exitCode": "exit {code}",
   "err.httpStatus": "HTTP {status}",
   "err.imgSizeOutOfRange": "Image size ({total} B) is outside the valid PABL-FB range (4 KiB - 8 MiB).",
-  "err.shaMismatch": "Checksum mismatch (got {got}, expected {exp})"
+  "err.shaMismatch": "Checksum mismatch (got {got}, expected {exp})",
+
+  "plugins.title": "Plugins & Event Hooks",
+  "plugins.desc": "Manage built-in and custom event plugins installed in this module or user data directory.",
+  "plugins.refreshBtn": "Refresh Plugins",
+  "plugins.empty": "No plugins discovered.",
+  "plugins.srcModule": "Built-in",
+  "plugins.srcUser": "User",
+  "plugins.srcOverride": "Override",
+  "plugins.enableBtn": "Enable",
+  "plugins.disableBtn": "Disable",
+  "plugins.eventsLabel": "Events: {events}",
+  "plugins.stateLabel": "State: {state}",
+  "msg.pluginToggled": "Plugin '{id}' updated.",
+  "msg.pluginToggleFailed": "Failed to update plugin '{id}': {error}"
 });

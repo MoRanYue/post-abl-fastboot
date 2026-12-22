@@ -253,6 +253,15 @@
 </div>
 
 <div class="box">
+  <h2 data-i18n="plugins.title">Plugins &amp; Event Hooks</h2>
+  <div class="row" style="font-size:12px;color:#555;" data-i18n="plugins.desc">Manage built-in and custom event plugins installed in this module or user data directory.</div>
+  <div class="row">
+    <button type="button" onclick="loadConfig()" data-i18n="plugins.refreshBtn">Refresh Plugins</button>
+  </div>
+  <div id="plugins_list" style="margin-top:8px;">-</div>
+</div>
+
+<div class="box">
   <h2 data-i18n="sec5.title">5. Status &amp; Diagnostics</h2>
   <button onclick="refreshStatus()" data-i18n="sec5.refreshStatusBtn">Refresh Status</button>
   <pre id="status_pre">(click Refresh Status)</pre>
@@ -1182,6 +1191,57 @@ function renderConfigStatus() {
         recStk: recStkTxt
       });
     }
+  }
+
+  renderPluginsList();
+}
+
+function pluginSourceLabel(src) {
+  if (src === "module") return t("plugins.srcModule");
+  if (src === "user_override") return t("plugins.srcOverride");
+  return t("plugins.srcUser");
+}
+
+function renderPluginsList() {
+  var el = document.getElementById("plugins_list");
+  if (!el) return;
+  var list = (gConfig && Array.isArray(gConfig.plugins)) ? gConfig.plugins : [];
+  if (!list.length) {
+    el.innerHTML = '<div style="font-size:12px;color:#666;">' + escapeHtml(t("plugins.empty")) + "</div>";
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i];
+    var st = p.state || {};
+    var stName = st.status || "IDLE";
+    var stColor = (stName === "ERROR" || stName === "INVALID") ? "#b00020" : ((stName === "WARN") ? "#9a6700" : "#1b5e20");
+    var evs = Array.isArray(p.events) ? p.events.join(", ") : "";
+    var btnLbl = p.enabled ? t("plugins.disableBtn") : t("plugins.enableBtn");
+    var nextEnable = p.enabled ? "false" : "true";
+    html += '<div style="border:1px solid #ddd;border-radius:6px;padding:8px;margin:6px 0;">';
+    html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">';
+    html += '<div><b>' + escapeHtml(p.name || p.id) + '</b> <span style="font-size:12px;color:#666;">(' + escapeHtml(p.id) + ' · ' + escapeHtml(pluginSourceLabel(p.source)) + ')</span></div>';
+    html += '<button type="button" onclick="togglePluginEnabled(\'' + escapeAttr(p.id) + '\', ' + nextEnable + ')">' + escapeHtml(btnLbl) + "</button>";
+    html += "</div>";
+    if (p.description) {
+      html += '<div style="font-size:12px;color:#555;margin-top:4px;">' + escapeHtml(p.description) + "</div>";
+    }
+    html += '<div style="font-size:12px;margin-top:4px;color:#444;">' + escapeHtml(t("plugins.eventsLabel", { events: evs || "-" })) + "</div>";
+    html += '<div style="font-size:12px;margin-top:2px;color:' + stColor + ';">' + escapeHtml(t("plugins.stateLabel", { state: stName + (st.message ? " - " + st.message : "") })) + "</div>";
+    html += "</div>";
+  }
+  el.innerHTML = html;
+}
+
+async function togglePluginEnabled(id, enable) {
+  try {
+    var action = enable ? "enable" : "disable";
+    await runPabld("plugins " + action + " " + shQuote(id));
+    await loadConfig();
+    setMsgKey("msg.pluginToggled", { id: id }, "ok");
+  } catch (e) {
+    setMsgKey("msg.pluginToggleFailed", { id: id, error: e.message }, "err");
   }
 }
 

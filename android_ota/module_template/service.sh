@@ -7,6 +7,7 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do
 done
 
 mkdir -p /data/adb/pabl_ota/logs
+"$MODDIR/bin/pabld" notify-boot-completed >/dev/null 2>&1 || true
 "$MODDIR/bin/pabld" update-prop >/dev/null 2>&1 || true
 "$MODDIR/bin/pabld" sync-rtc-anchor >/dev/null 2>&1 || true
 {

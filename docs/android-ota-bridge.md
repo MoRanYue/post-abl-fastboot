@@ -26,9 +26,10 @@
 
 本方案以独立 KernelSU 模块运行（无需 `hybrid_mount` 等任何 MetaMount 元模块，模块安装包不包含 `system/` 目录），源码位于仓库 `android_ota/` 目录，由三个原生 AArch64 组件组成：
 
-- `pabld`（根权限后台守护进程与 CLI 工具，监听 `/dev/pabl_ota/pabld.sock`）
+- `pabld`（根权限后台守护进程、事件总线与 CLI 工具，监听 `/dev/pabl_ota/pabld.sock`）
 - `pabl_ue_shim`（暂存于 `/dev/pabl_ota/pabl_ue_shim` 的轻量入口包装器）
-- `libpabl_ue_hook.so`（暂存于 `/dev/pabl_ota/lib64_layer/libpabl_ue_hook.so`、仅在 `update_engine` 私有命名空间内通过只读 OverlayFS 暴露并经 `LD_PRELOAD` 注入的 `IBootControl::setActiveBootSlot` 拦截钩子）
+- `libpabl_ue_hook.so`（暂存于 `/dev/pabl_ota/lib64_layer/libpabl_ue_hook.so`、仅在 `update_engine` 私有命名空间内通过只读 OverlayFS 暴露并经 `LD_PRELOAD` 注入的 `IBootControl::setSlotAsUnbootable` 与 `IBootControl::setActiveBootSlot` 拦截钩子）
+- 内置及用户事件插件（`$MODDIR/plugins/` 与 `/data/adb/pabl_ota/plugins/`，短生命周期按事件拉起，详见 [OTA Bridge 事件总线与插件架构规范](ota-plugin-architecture.md)）
 
 ### 1. 免元模块瞬态注入、私有命名空间与影子块设备
 
@@ -40,17 +41,19 @@
 4. 零残留瞬态热切与私有命名空间接管：独立线程按 `update_engine` -> `update_engine_resident` -> `update_engine_lazy` 顺序探测系统实际注册的服务名（兼容 HyperOS 4 等机型的懒加载 / 常驻双服务模式），等待服务就绪或 `sys.boot_completed=1` 且确认 `zygote`（含 `zygote_secondary`）已完成 `CLONE_NEWNS` 命名空间隔离后，执行一次毫秒级瞬态注入：`ctl.stop <svc>` -> 将 `/dev/pabl_ota/pabl_ue_shim` 临时 bind-mount 至 `/system/bin/update_engine` -> `ctl.start <svc>`（`sepolicy.rule` 同时放行 `su` 与 `ksu` 守护进程域的 Unix socket 连接）。`pabl_ue_shim` 启动即调用 `unshare(CLONE_NEWNS)` 并发起 `PREPARE_NS <pid>`；`pabld` 通过 `setns()` 进入该私有命名空间，先调用 `umount2("/system/bin/update_engine", MNT_DETACH)` 揭掉顶层 shim 以露出底层原厂二进制，再以只读多 `lowerdir` OverlayFS（`lowerdir=/dev/pabl_ota/lib64_layer:/system/lib64`）将 `libpabl_ue_hook.so` 仅暴露给该私有命名空间，并用 `tmpfs` 接管 `/dev/block/by-name` 与动态探测到的平台 `*.ufshc/by-name`（如 `/dev/block/bootdevice/by-name` 目标目录）指向影子 loop（其余目标分区全部直通真实物理分区）。对于使用 `LazyServiceRegistrar` 的 `update_engine_lazy` 服务，`libpabl_ue_hook.so` 会在初次获取单例时自动调用 `LazyServiceRegistrar::forcePersist(true)` 防止无客户端时自动退出导致失去钩子或与系统更新触发产生竞态。`PREPARE_NS` 返回或超时后，`pabld` 立即在全局命名空间无条件卸载 `/system/bin/update_engine` 临时挂载，从而做到全局 `/proc/self/mountinfo` 零残留（不依赖 `try_umount` 或 SUSFS，也不牵连 `modules.img` 与 `/data` 卸载耗时）；同时通过 `pidfd_open` 监控 `update_engine` 进程存活，运行期意外退出时自动重注。
 5. 整个下载、校验与写入期间，磁盘上当前活动槽的 `boot`、`abl`、`xbl` 与 LUN4 GPT 保持一字节未动；OTA 中途任意时刻断电或取消，设备均可无损回到当前系统。
 
-### 2. Fail-Closed 切槽拦截与自动迁移流水线
+### 2. Fail-Closed 切槽拦截、事件插件与自动迁移流水线
+
+OTA 开始解析 manifest、读写分区之前，`libpabl_ue_hook.so` 会同步拦截 `BpBootControl::setSlotAsUnbootable(target_slot)` 并发起 `PRE_OTA <target_slot>`，触发 `ota_pre_start` 同步门禁插件（供需要前置复原物理分区的下游插件使用；推荐使用只读影子注册替代物理复原）。
 
 `update_engine` 完成全部目标分区写入与 SHA-256 校验后，在发布“已更新，需要重启”状态前会调用 AIDL 接口 `BpBootControl::setActiveBootSlot(target_slot)`。`libpabl_ue_hook.so` 同步拦截该调用并向 `pabld` 发起 `MIGRATE <target_slot>`：
 
-1. 预检 `/data/adb/pabl_ota/pinned/` 下全部固定启动链镜像（`abl.img`、`xbl.img`）的完整性、`.sha256` 校验与目标分区尺寸匹配性；启用 `ksud_patch_ota=1` 时同步预检 `ksud` 路径与 KMI 版本。
+1. 预检 `/data/adb/pabl_ota/pinned/` 下全部固定启动链镜像（`abl.img`、`xbl.img`）的完整性、`.sha256` 校验与目标分区尺寸匹配性，并调度 `ota_pre_migrate` 同步门禁插件（由内置 `ksud_init_boot` 插件执行 `ksud` 路径与 KMI 预检）。
 2. 检查 3 个 GPT 洞的实时内容；若内容被本次 OTA 修改，则重新按锚点分区解析并校验 LUN4 整盘设备（且要求与启动时一致）后写回对应 LBA 并回读校验 SHA-256。
 3. 从新写入的目标分区原子备份纯净原厂 `abl_<target>`、`xbl_<target>` 到 `/data/adb/pabl_ota/stock/slot_<target>/`（连同 `.sha256`），供下一次增量 OTA diff 使用。
 4. 将新槽原厂 `boot_<target>` 暂存后校验其 1032 字节 OEM AVB 公钥与当前活动槽一致（防止不同签名密钥导致 `/data` FBE 解密失败），连同当前活动槽（或 `pinned/pabl_fb.img`）的 PABL-FB 前端封装为无损 `TrailingBoot` 格式写回 `boot_<target>`，并完成 CRC32 与重建 SHA-256 双重回读验证。
 5. 动态解析 `readlink -f /dev/block/by-name/<part>_<target>`（自动清理并恢复 `force_ro` 与 `BLKROSET` 只读标志），回填 `/data/adb/pabl_ota/pinned/` 中经验证可用的镜像（如 `abl.img`、`xbl.img` 以及用户自选的 `recovery.img`，小于分区尺寸时末尾补零并校验全盘写回），写后回读校验 SHA-256。
-6. 将目标槽位原厂 `init_boot_<target>` 备份至 `/data/adb/pabl_ota/stock/slot_<target>/init_boot.img`，清除 `init_boot_<target>` 的 `BLKROSET` 只读标志，并在可写工作目录执行 `ksud boot-patch --ota --kmi <kmi> --flash`（失败则直接 fail-closed 中止切槽并恢复只读保护）。
-7. 仅当以上步骤全部成功时，钩子才放行真正的 `setActiveBootSlot(target_slot)`；在迁移结束或失败时，系统更新界面停留在完成阶段或直接报错中止切槽，不暴露重启入口且活动槽保持为旧槽。
+6. 调度 `ota_post_migrate` 同步门禁插件：内置 `ksud_init_boot` 插件先备份目标槽原厂 `init_boot_<target>` 至 `/data/adb/pabl_ota/stock/slot_<target>/init_boot.img`，再通过 `pabld block-exec-rw` 在受保护的可写窗口中执行 `ksud boot-patch --ota --kmi <kmi> --flash`；其余下游或用户插件（如 `dtbo` 动态修补插件）按优先级顺序依次执行，任一 `fail_closed` 插件报错即中止切槽并触发 `ota_migrate_failed` 供前置插件回滚。
+7. 仅当以上步骤全部成功时，钩子才放行真正的 `setActiveBootSlot(target_slot)`，并在原厂切槽成功后异步发送 `POST_SWITCH` 触发 `ota_slot_switched`；在迁移结束或失败时，系统更新界面停留在完成阶段或直接报错中止切槽，不暴露重启入口且活动槽保持为旧槽。
 
 > [!CAUTION]
 > **切勿在未准备完整原厂基线与可用 NO_AVB `abl`/`xbl` 镜像的情况下强制修改槽位或跳过迁移校验；在未还原全套原厂签名镜像与原厂 GPT 前也严禁回锁 Bootloader，否则新旧槽均可能失去 NO_AVB 引导能力并触发无法启动。**
@@ -155,7 +158,7 @@ bash android_ota/build_module.sh
     - 镜像导入面板：与 PABL-FB 刷入复用同一套统一文件选择控件（内置本机文件浏览秒级导入、手动输入路径以及最大 128 MiB 的 SAF stdin 流式上传），直接导入纯净原厂 `init_boot`（写入 `stock/slot_<active>/init_boot.img`）、第三方 Recovery（写入 `pinned/recovery.img`，无需活动槽已刷入第三方 Recovery）以及原厂 `recovery`/`abl`/`xbl` 基线；导入过程自动附加 `--no-capture` 防止误抓现役分区覆盖 `pinned/`。
   - 首次打开软件声明弹窗：首次打开 WebUI 时自动弹出带 10 秒倒计时的软件与非商业许可声明弹窗（支持弹窗内中/英实时切换，倒计时结束前禁止关闭或点击遮罩/ESC 跳过），明确向用户提示 `LICENSE` 中的反付费获取、反二次打包分发与反付费代刷/商业预装条款；确认关闭后将确认状态持久化至 `localStorage`，后续可随时通过页面底部的“查看软件声明”按钮重新查阅。
   - 页面顶部提供可关闭（状态持久化至 `localStorage`）的提示横幅：提醒用户无需在 KernelSU 管理器内点击“恢复原厂镜像 / 卸载”（即使点击也不会破坏功能）；该横幅受 `ksud_restore_init_boot` 配置门控，仅在配置已加载且开启 `ksud` 还原功能时展示，关闭时自动隐藏。
-  - 支持刷新 `pabld status`（原手动 `misc+0x2000` 提示控制板块已从 WebUI 移除，调试与脚本场景仍保留 `pabld update-hint-*` CLI 子命令）。
+  - 支持刷新 `pabld status`（原手动 `misc+0x2000` 提示控制板块已从 WebUI 移除，调试与脚本场景仍保留 `pabld update-hint-*` CLI 子命令），并提供轻量级“插件与事件钩子”状态卡片，用于查看内置与用户插件的来源、订阅事件、最近运行态/报错信息及一键启停开关。
 - 新增 `pabld` 策略管理、更新联动与刷入子命令：
   - `pabld webui-init [--json] [--config-file <path>] [--misc-file <path>]`：在单次调用中合并输出 WebUI 所需的 `state` 与 `config` JSON 对象。
   - `pabld list-dir [--json] [--all] [path]`：单层高速列目录（在 `/data/media/0` 存在时绕过 Android FUSE 直读底层文件系统并映射回 `/storage/emulated/0/...`），默认仅返回非隐藏目录与 `.img` 文件（利用 `d_type` 在 `stat()` 前过滤无关文件），供 WebUI 内置文件浏览弹窗使用。
@@ -178,3 +181,4 @@ bash android_ota/build_module.sh
   - `pabld stop-daemon [--sock <path>] [--pid-file <path>] [--timeout-ms <ms>]`：向运行中的 `pabld` 发送 `SHUTDOWN`（不置位 `misc+0x1000` 一次性重启标志）并校验 PID 退出，供 `hotinstall.sh` 热切换使用。
   - `pabld wait-ready [--sock <path>] [--timeout-ms <ms>] [--require-hook]`：轮询 `UE_STATUS` 直至影子设备（以及可选的 `update_engine` 钩子）就绪。
   - `pabld daemon [--force-reinject] [--ue-service <svc>]`：启动守护进程；热安装时传入 `--force-reinject` 强制重新注入 `update_engine` 私有命名空间，并通过 `--ue-service` 指定已探测到的服务名（`update_engine` / `update_engine_resident` / `update_engine_lazy`）。
+  - 插件与块设备辅助原语：`pabld plugins <list [--json]|enable <id>|disable <id>|trigger <event>>`、`pabld report`、`pabld heartbeat`、`pabld shadow-add`、`pabld plugin-meta`、`pabld block-backup`、`pabld block-write`、`pabld block-exec-rw` 与 `pabld notify-boot-completed`，详见 [OTA Bridge 事件总线与插件架构规范](ota-plugin-architecture.md)。
