@@ -4,18 +4,16 @@
 
 ## 部署方式
 
-将本目录复制到模块插件目录（随二次打包分发）或用户持久化插件目录（模块升级不丢失）：
+推荐通过 PABL-FB OTA Bridge 的 WebUI 直接一键安装 ZIP 压缩包：
 
-- 模块内：`/data/adb/modules/pabl_ota_bridge/plugins/dtbo_battery_unlock/`
-- 用户持久化：`/data/adb/pabl_ota/plugins/dtbo_battery_unlock/`
+1. 将本目录（包含标志文件 `pabl-fb-ota-plugin.prop`、`plugin.conf`、`hook.sh`、`customize.sh`、`settings.schema.json`、`web/index.html` 以及你自己的 `patch_dtbo`）打包为 `.zip`（支持扁平根目录或单层 `dtbo_battery_unlock/` 目录包裹）；
+2. 打开 KernelSU 管理器中的 PABL-FB OTA Bridge WebUI -> 插件与事件钩子 -> 选择 `.zip` 压缩包 -> 点击「安装插件压缩包」；
+3. 安装器将自动校验 `pabl-fb-ota-plugin.prop`、安全解压至 `/data/adb/pabl_ota/plugins/dtbo_battery_unlock/`、为脚本与 ELF 二进制自动设置 `0755`、非交互执行 `customize.sh` 并热重载守护进程（禁止在 `customize.sh` 中编写音量键选择或 stdin 交互，所有选项应放到 `settings.schema.json` 或 `web/index.html`）。
 
-确保目录与脚本权限安全（`root:root`、禁止组/其他用户写权限）：
+也可通过命令行直接安装或手动复制：
 
 ```sh
-chown -R 0:0 /data/adb/pabl_ota/plugins/dtbo_battery_unlock
-chmod 0755 /data/adb/pabl_ota/plugins/dtbo_battery_unlock
-chmod 0755 /data/adb/pabl_ota/plugins/dtbo_battery_unlock/hook.sh
-chmod 0755 /data/adb/pabl_ota/plugins/dtbo_battery_unlock/patch_dtbo
+/data/adb/modules/pabl_ota_bridge/bin/pabld plugins install /sdcard/Download/dtbo_battery_unlock.zip
 ```
 
 并放入你自己的 `patch_dtbo` 可执行脚本或 AArch64 二进制，约定接口为：

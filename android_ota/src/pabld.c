@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "common.h"
 #include "event_bus.h"
+#include "plugin_zip.h"
 #include "http_fetch.h"
 
 #include <ctype.h>
@@ -5876,7 +5877,7 @@ static int read_stdin_capped(char **out_buf, size_t *out_len, size_t max_bytes)
 
 static int cmd_stage_b64(int argc, char **argv)
 {
-    int use_import_target = 0;
+    int stage_target = 0; /* 0=pabl, 1=import, 2=plugin */
     const char *work_dir_ovr = NULL;
     int action = 0; /* 1=begin, 2=append, 3=commit, 4=abort */
     int use_stdin = 0;
@@ -5886,11 +5887,13 @@ static int cmd_stage_b64(int argc, char **argv)
         if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
             const char *tgt = argv[++i];
             if (strcmp(tgt, "pabl") == 0) {
-                use_import_target = 0;
+                stage_target = 0;
             } else if (strcmp(tgt, "import") == 0) {
-                use_import_target = 1;
+                stage_target = 1;
+            } else if (strcmp(tgt, "plugin") == 0) {
+                stage_target = 2;
             } else {
-                fprintf(stderr, "stage-b64: invalid --target %s (expected pabl|import)\n", tgt);
+                fprintf(stderr, "stage-b64: invalid --target %s (expected pabl|import|plugin)\n", tgt);
                 return 1;
             }
         } else if (strcmp(argv[i], "--work-dir") == 0 && i + 1 < argc) {
@@ -5913,7 +5916,7 @@ static int cmd_stage_b64(int argc, char **argv)
             action = 4;
         } else {
             fprintf(stderr,
-                    "Usage: %s stage-b64 [--target pabl|import] [--work-dir <dir>] "
+                    "Usage: %s stage-b64 [--target pabl|import|plugin] [--work-dir <dir>] "
                     "<--begin b64|--append b64|--begin-stdin|--append-stdin|--commit|--abort>\n",
                     argv[0]);
             return 1;
@@ -5922,7 +5925,7 @@ static int cmd_stage_b64(int argc, char **argv)
 
     if (action == 0) {
         fprintf(stderr,
-                "Usage: %s stage-b64 [--target pabl|import] [--work-dir <dir>] "
+                "Usage: %s stage-b64 [--target pabl|import|plugin] [--work-dir <dir>] "
                 "<--begin b64|--append b64|--begin-stdin|--append-stdin|--commit|--abort>\n",
                 argv[0]);
         return 1;
@@ -5938,9 +5941,12 @@ static int cmd_stage_b64(int argc, char **argv)
     }
 
     const char *base_dir = work_dir_ovr ? work_dir_ovr : PABL_WORK_DIR;
-    const char *img_name = use_import_target ? "import_stage.img" : "pabl_stage.img";
-    const char *tmp_name = use_import_target ? "import_stage.img.tmp" : "pabl_stage.img.tmp";
-    uint64_t max_stage_sz = use_import_target ? PABL_IMPORT_MAX_SIZE : PABL_BOOT_META_OFFSET;
+    const char *img_name = (stage_target == 2) ? "plugin_stage.zip"
+                                               : (stage_target == 1 ? "import_stage.img" : "pabl_stage.img");
+    const char *tmp_name = (stage_target == 2) ? "plugin_stage.zip.tmp"
+                                               : (stage_target == 1 ? "import_stage.img.tmp" : "pabl_stage.img.tmp");
+    uint64_t max_stage_sz = (stage_target == 2) ? PABL_PLUGIN_ZIP_MAX_SIZE
+                                                : (stage_target == 1 ? PABL_IMPORT_MAX_SIZE : PABL_BOOT_META_OFFSET);
 
     char tmp_path[PATH_MAX], img_path[PATH_MAX];
     snprintf(tmp_path, sizeof(tmp_path), "%s/%s", base_dir, tmp_name);
@@ -7135,11 +7141,12 @@ typedef struct {
     int64_t  mtime;
 } list_dir_ent_t;
 
-static int has_img_ext(const char *name)
+static int has_file_ext(const char *name, const char *ext)
 {
-    if (!name) return 0;
+    if (!name || !ext || !ext[0]) return 0;
     size_t len = strlen(name);
-    return (len > 4U && strcasecmp(name + len - 4U, ".img") == 0);
+    size_t elen = strlen(ext);
+    return (len > elen && strcasecmp(name + len - elen, ext) == 0);
 }
 
 static int cmp_list_dir_ent(const void *pa, const void *pb)
@@ -7191,6 +7198,7 @@ static int cmd_list_dir(int argc, char **argv)
 {
     int json_out = 0;
     int show_all = 0;
+    const char *ext_filter = ".img";
     const char *req_arg = NULL;
 
     for (int i = 2; i < argc; i++) {
@@ -7198,13 +7206,19 @@ static int cmd_list_dir(int argc, char **argv)
             json_out = 1;
         } else if (strcmp(argv[i], "--all") == 0) {
             show_all = 1;
+        } else if (strcmp(argv[i], "--ext") == 0 && i + 1 < argc) {
+            ext_filter = argv[++i];
+            if (ext_filter[0] != '.' || strlen(ext_filter) > 16U) {
+                fprintf(stderr, "list-dir: invalid --ext '%s'\n", ext_filter);
+                return 1;
+            }
         } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "Usage: %s list-dir [--json] [--all] [path]\n", argv[0]);
+            fprintf(stderr, "Usage: %s list-dir [--json] [--all] [--ext <.ext>] [path]\n", argv[0]);
             return 1;
         } else if (!req_arg) {
             req_arg = argv[i];
         } else {
-            fprintf(stderr, "Usage: %s list-dir [--json] [--all] [path]\n", argv[0]);
+            fprintf(stderr, "Usage: %s list-dir [--json] [--all] [--ext <.ext>] [path]\n", argv[0]);
             return 1;
         }
     }
@@ -7346,7 +7360,7 @@ static int cmd_list_dir(int argc, char **argv)
 
 #ifdef DT_REG
         if (de->d_type == DT_REG) {
-            if (!show_all && !has_img_ext(name)) {
+            if (!show_all && !has_file_ext(name, ext_filter)) {
                 skipped++;
                 continue;
             }
@@ -7376,7 +7390,7 @@ static int cmd_list_dir(int argc, char **argv)
                 is_dir = 1;
                 fmtime = (int64_t)cst.st_mtime;
             } else if (S_ISREG(cst.st_mode)) {
-                if (!show_all && !has_img_ext(name)) {
+                if (!show_all && !has_file_ext(name, ext_filter)) {
                     skipped++;
                     continue;
                 }
@@ -9246,6 +9260,81 @@ static int cmd_plugins(int argc, char **argv)
             free(b64);
         }
         free(html_buf);
+        return 0;
+    }
+
+    if (strcmp(argv[2], "install") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "Usage: %s plugins install <zip_path> [--no-reload]\n", argv[0]);
+            return 1;
+        }
+        const char *zip_path = argv[3];
+        int no_reload = 0;
+        for (int i = 4; i < argc; i++) {
+            if (strcmp(argv[i], "--no-reload") == 0) no_reload = 1;
+            else {
+                fprintf(stderr, "Usage: %s plugins install <zip_path> [--no-reload]\n", argv[0]);
+                return 1;
+            }
+        }
+        load_config();
+        int slot = detect_active_slot();
+        if (slot < 0) slot = 0;
+        char byname_dir[PATH_MAX];
+        if (resolve_platform_byname_dir(byname_dir, sizeof(byname_dir)) != 0) {
+            snprintf(byname_dir, sizeof(byname_dir), "%s", PABL_BYNAME_DIR_A);
+        }
+        pabl_plugin_install_result_t ires;
+        char err[384] = {0};
+        if (pabl_plugin_install_zip(&g_plugin_paths, zip_path, slot, byname_dir,
+                                    g_cfg.effective_device_key, &ires, err, sizeof(err)) != 0) {
+            fprintf(stderr, "plugins install: %s\n", err[0] ? err : "failed");
+            return 1;
+        }
+        if (!no_reload) {
+            char reply[256] = {0};
+            if (send_daemon_reload(reply, sizeof(reply)) == 0) {
+                printf("OK: installed plugin '%s' (%s, %d files%s) (%s)\n",
+                       ires.plugin_id, ires.version, ires.files_extracted,
+                       ires.had_customize ? ", customize.sh ok" : "", reply);
+                return 0;
+            }
+        }
+        printf("OK: installed plugin '%s' (%s, %d files%s)\n",
+               ires.plugin_id, ires.version, ires.files_extracted,
+               ires.had_customize ? ", customize.sh ok" : "");
+        return 0;
+    }
+
+    if (strcmp(argv[2], "remove") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "Usage: %s plugins remove <id> [--purge-data] [--no-reload]\n", argv[0]);
+            return 1;
+        }
+        const char *pid = argv[3];
+        int purge_data = 0;
+        int no_reload = 0;
+        for (int i = 4; i < argc; i++) {
+            if (strcmp(argv[i], "--purge-data") == 0) purge_data = 1;
+            else if (strcmp(argv[i], "--no-reload") == 0) no_reload = 1;
+            else {
+                fprintf(stderr, "Usage: %s plugins remove <id> [--purge-data] [--no-reload]\n", argv[0]);
+                return 1;
+            }
+        }
+        char err[256] = {0};
+        if (pabl_plugin_remove_user(&g_plugin_paths, pid, purge_data, err, sizeof(err)) != 0) {
+            fprintf(stderr, "plugins remove: %s\n", err);
+            return 1;
+        }
+        if (!no_reload) {
+            char reply[256] = {0};
+            if (send_daemon_reload(reply, sizeof(reply)) == 0) {
+                printf("OK: removed user plugin '%s' (%s)\n", pid, reply);
+                return 0;
+            }
+        }
+        printf("OK: removed user plugin '%s'\n", pid);
         return 0;
     }
 

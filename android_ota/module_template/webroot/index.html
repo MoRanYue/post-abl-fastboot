@@ -266,6 +266,20 @@
     <button type="button" onclick="loadConfig()" data-i18n="plugins.refreshBtn">Refresh Plugins</button>
   </div>
   <div id="plugins_list" style="margin-top:8px;">-</div>
+  <div class="row sub">
+    <b data-i18n="plugins.installTitle">Install Plugin Package (.zip, up to 32 MiB):</b>
+    <div class="file-picker-row">
+      <input id="plugin_zip_file" type="file" accept=".zip,application/zip,application/octet-stream" style="display:none;" onchange="onUnifiedFileInputChange('plugin', this)">
+      <button id="btn_browse_plugin" type="button" onclick="openFileBrowser('plugin')" data-i18n="ui.browseDeviceBtn">Browse Storage</button>
+      <button id="btn_pick_plugin" type="button" onclick="triggerUnifiedFilePicker('plugin')" data-i18n="ui.safFileBtn">System Picker</button>
+      <input id="plugin_zip_path" type="text" placeholder="/sdcard/Download/my_plugin.zip" data-i18n-placeholder="plugins.installPathPlaceholder" oninput="onUnifiedPathInput('plugin', this.value)">
+    </div>
+    <div id="plugin_zip_status" class="file-status"></div>
+    <div class="row">
+      <button id="btn_install_plugin" type="button" onclick="installPluginZipUnified()" data-i18n="plugins.installBtn">Install Plugin ZIP</button>
+    </div>
+    <pre id="plugin_install_pre" data-i18n="plugins.installIdle">(select a plugin .zip to install)</pre>
+  </div>
 </div>
 
 <div class="box">
@@ -356,6 +370,7 @@
 var PABLD_BIN = "/data/adb/modules/pabl_ota_bridge/bin/pabld";
 var STAGE_IMG = "/data/adb/pabl_ota/work/pabl_stage.img";
 var IMPORT_STAGE_IMG = "/data/adb/pabl_ota/work/import_stage.img";
+var PLUGIN_STAGE_ZIP = "/data/adb/pabl_ota/work/plugin_stage.zip";
 var KSU_BANNER_LS_KEY = "pabl_ota_dismiss_ksu_restore_banner_v1";
 var LICENSE_NOTICE_LS_KEY = "pabl_ota_license_notice_ack_v1";
 var LICENSE_NOTICE_DELAY_SEC = 10;
@@ -373,6 +388,7 @@ var gRemoteData = null;
 var gFlashing = false;
 var gRebooting = false;
 var gPolicyBusy = false;
+var gPluginInstallBusy = false;
 var gInitPromise = null;
 var gInitLoading = false;
 var gFlashLogDirty = false;
@@ -382,12 +398,14 @@ var gStatusErrorMsg = "";
 var gEnvWarnVisible = false;
 var gLastMsg = null;
 var gPickers = {
-  pabl: { mode: "empty", file: null, localPath: "", fileElId: "pabl_local_file", pathElId: "pabl_local_path", statusElId: "pabl_file_status" },
-  imp:  { mode: "empty", file: null, localPath: "", fileElId: "imp_local_file",  pathElId: "imp_local_path",  statusElId: "imp_file_status" }
+  pabl:   { mode: "empty", file: null, localPath: "", fileElId: "pabl_local_file", pathElId: "pabl_local_path", statusElId: "pabl_file_status" },
+  imp:    { mode: "empty", file: null, localPath: "", fileElId: "imp_local_file",  pathElId: "imp_local_path",  statusElId: "imp_file_status" },
+  plugin: { mode: "empty", file: null, localPath: "", fileElId: "plugin_zip_file", pathElId: "plugin_zip_path", statusElId: "plugin_zip_status" }
 };
 var gBrowser = {
   open: false,
   targetKey: "",
+  extFilter: ".img",
   onSelect: null,
   onCancel: null,
   curPath: "",
@@ -977,7 +995,8 @@ async function loadFileBrowserDir(dirPath) {
   renderFileBrowser();
 
   var showAll = !!(document.getElementById("fb_show_all") && document.getElementById("fb_show_all").checked);
-  var args = "list-dir --json" + (showAll ? " --all" : "");
+  var ext = gBrowser.extFilter || ".img";
+  var args = "list-dir --json" + (showAll ? " --all" : (" --ext " + shQuote(ext)));
   if (dirPath) args += " " + shQuote(dirPath);
 
   try {
@@ -1003,8 +1022,11 @@ async function loadFileBrowserDir(dirPath) {
 function openFileBrowser(targetKey) {
   gBrowser.open = true;
   gBrowser.targetKey = targetKey;
+  gBrowser.extFilter = (targetKey === "plugin") ? ".zip" : ".img";
   gBrowser.onSelect = null;
   gBrowser.onCancel = null;
+  var cb = document.getElementById("fb_show_all");
+  if (cb) cb.checked = false;
   var p = gPickers[targetKey];
   var startDir = gBrowser.lastDir || "";
   if (p && p.mode === "local" && p.localPath) {
@@ -1017,6 +1039,7 @@ function openFileBrowser(targetKey) {
 function openFileBrowserForCallback(startPath, showAll, onSelect, onCancel) {
   gBrowser.open = true;
   gBrowser.targetKey = "";
+  gBrowser.extFilter = ".img";
   gBrowser.onSelect = onSelect || null;
   gBrowser.onCancel = onCancel || null;
   var cb = document.getElementById("fb_show_all");
@@ -1298,6 +1321,10 @@ function renderPluginsList() {
       html += '<button type="button" onclick="openPluginConfigModal(\'' + escapeAttr(p.id) + '\')">' + escapeHtml(t("plugins.configureBtn")) + "</button>";
     }
     html += '<button type="button" onclick="togglePluginEnabled(\'' + escapeAttr(p.id) + '\', ' + nextEnable + ')">' + escapeHtml(btnLbl) + "</button>";
+    if (p.source === "user" || p.source === "user_override") {
+      var rmLbl = (p.source === "user_override") ? t("plugins.restoreBuiltinBtn") : t("plugins.removeBtn");
+      html += '<button type="button" onclick="removeUserPlugin(\'' + escapeAttr(p.id) + '\', ' + (p.source === "user_override" ? "true" : "false") + ')">' + escapeHtml(rmLbl) + "</button>";
+    }
     html += "</div>";
     html += "</div>";
     if (p.description) {
@@ -1318,6 +1345,100 @@ async function togglePluginEnabled(id, enable) {
     setMsgKey("msg.pluginToggled", { id: id }, "ok");
   } catch (e) {
     setMsgKey("msg.pluginToggleFailed", { id: id, error: e.message }, "err");
+  }
+}
+
+async function removeUserPlugin(id, isOverride) {
+  var q = isOverride ? t("plugins.confirmRestoreBuiltin", { id: id }) : t("plugins.confirmRemove", { id: id });
+  if (!confirm(q)) return;
+  try {
+    await runPabld("plugins remove " + shQuote(id));
+    await loadConfig();
+    setMsgKey("plugins.msgRemoved", { id: id }, "ok");
+  } catch (e) {
+    setMsgKey("plugins.msgRemoveFailed", { id: id, error: e.message }, "err");
+  }
+}
+
+function setPluginInstallLog(msg) {
+  var pre = document.getElementById("plugin_install_pre");
+  if (pre) pre.textContent = String(msg || "");
+}
+
+function appendPluginInstallLog(msg) {
+  var pre = document.getElementById("plugin_install_pre");
+  if (!pre) return;
+  pre.textContent = (pre.textContent ? (pre.textContent + "\n") : "") + String(msg || "");
+}
+
+function setPluginInstallBusy(busy) {
+  gPluginInstallBusy = !!busy;
+  var ids = ["btn_install_plugin", "btn_browse_plugin", "btn_pick_plugin"];
+  for (var i = 0; i < ids.length; i++) {
+    var el = document.getElementById(ids[i]);
+    if (el) el.disabled = gPluginInstallBusy;
+  }
+}
+
+async function installPluginZipUnified() {
+  if (gPluginInstallBusy) return;
+  var p = gPickers.plugin;
+  var typedPath = document.getElementById("plugin_zip_path").value.trim();
+  if (p.mode !== "saf" && typedPath) {
+    p.mode = "local";
+    p.localPath = typedPath;
+  }
+  if (p.mode === "empty" || (p.mode === "local" && !p.localPath) || (p.mode === "saf" && !p.file)) {
+    setMsgKey("plugins.msgSelectZip", null, "err");
+    return;
+  }
+
+  var maxBytes = 32 * 1024 * 1024;
+  if (p.mode === "local") {
+    var directPath = p.localPath;
+    if (!confirm(t("plugins.confirmInstallPath", { path: directPath }))) return;
+    setPluginInstallBusy(true);
+    setPluginInstallLog(t("plugins.logInstalling", { path: directPath }));
+    setMsgKey("plugins.msgInstalling", null, "warn");
+    try {
+      var out = await runPabld("plugins install " + shQuote(directPath));
+      appendPluginInstallLog(out.trim());
+      await loadConfig();
+      if (gStatusState === "loaded") await refreshStatus();
+      setMsgKey("plugins.msgInstallOk", null, "ok");
+    } catch (e) {
+      appendPluginInstallLog(t("log.error", { error: e.message }));
+      setMsgKey("plugins.msgInstallFailed", { error: e.message }, "err");
+    } finally {
+      setPluginInstallBusy(false);
+    }
+    return;
+  }
+
+  var file = p.file;
+  if (file.size <= 0 || file.size > maxBytes) {
+    setMsgKey("plugins.msgZipTooLarge", { total: file.size }, "err");
+    return;
+  }
+  if (!confirm(t("plugins.confirmInstallFile", { name: file.name, size: file.size }))) return;
+  setPluginInstallBusy(true);
+  setPluginInstallLog(t("log.readingLocalFile", { name: file.name, size: file.size }));
+  setMsgKey("plugins.msgInstalling", null, "warn");
+  try {
+    await stageBlobToPabld(file, "plugin", maxBytes, null, appendPluginInstallLog);
+    appendPluginInstallLog(t("plugins.logInstalling", { path: file.name }));
+    var out2 = await runPabld("plugins install " + shQuote(PLUGIN_STAGE_ZIP));
+    appendPluginInstallLog(out2.trim());
+    try { await runPabld("stage-b64 --target plugin --abort"); } catch (_) {}
+    await loadConfig();
+    if (gStatusState === "loaded") await refreshStatus();
+    setMsgKey("plugins.msgInstallOk", null, "ok");
+  } catch (e) {
+    try { await runPabld("stage-b64 --target plugin --abort"); } catch (_) {}
+    appendPluginInstallLog(t("log.error", { error: e.message }));
+    setMsgKey("plugins.msgInstallFailed", { error: e.message }, "err");
+  } finally {
+    setPluginInstallBusy(false);
   }
 }
 

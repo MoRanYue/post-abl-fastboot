@@ -53,6 +53,15 @@ extern "C" {
 #define PABL_IMPORT_STAGE_TMP_PATH  "/data/adb/pabl_ota/work/import_stage.img.tmp"
 #define PABL_IMPORT_STAGE_IMG_PATH  "/data/adb/pabl_ota/work/import_stage.img"
 #define PABL_IMPORT_MAX_SIZE        (128ULL * 1024ULL * 1024ULL)
+#define PABL_PLUGIN_STAGE_TMP_PATH  "/data/adb/pabl_ota/work/plugin_stage.zip.tmp"
+#define PABL_PLUGIN_STAGE_ZIP_PATH  "/data/adb/pabl_ota/work/plugin_stage.zip"
+#define PABL_PLUGIN_ZIP_MAX_SIZE    (32ULL * 1024ULL * 1024ULL)
+#define PABL_PLUGIN_ZIP_MAX_UNCOMP  (48ULL * 1024ULL * 1024ULL)
+#define PABL_PLUGIN_ZIP_MAX_ENTRIES 256U
+#define PABL_PLUGIN_PROP_FILENAME   "pabl-fb-ota-plugin.prop"
+#define PABL_PLUGIN_CUSTOMIZE_SH    "customize.sh"
+#define PABL_PLUGIN_CUSTOMIZE_DEF_TIMEOUT_SEC 90
+#define PABL_PLUGIN_CUSTOMIZE_MAX_TIMEOUT_SEC 120
 #define PABL_LOGS_DIR               "/data/adb/pabl_ota/logs"
 #define PABL_LOG_FILE               "/data/adb/pabl_ota/logs/pabld.log"
 #define PABL_KSUD_LOG_FILE          "/data/adb/pabl_ota/logs/ksud_patch.log"

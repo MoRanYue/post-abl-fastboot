@@ -1,0 +1,7 @@
+id=dtbo_battery_unlock
+api_version=1
+name=DTBO Battery Capacity Unlock (Example)
+version=1.0.0
+description=Preserve OTA diff compatibility on dtbo, archive new stock dtbo, and flash dynamically patched dtbo
+exec_files=patch_dtbo
+customize_timeout_sec=60

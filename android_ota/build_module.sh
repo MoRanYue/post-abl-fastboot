@@ -126,6 +126,7 @@ echo "[3/5] Building pabld (AArch64)..."
 "$CC" "${COMMON_CFLAGS[@]}" "${COMMON_LDFLAGS[@]}" -pthread \
     "$SCRIPT_DIR/src/pabld.c" \
     "$SCRIPT_DIR/src/plugin_mgr.c" \
+    "$SCRIPT_DIR/src/plugin_zip.c" \
     "$SCRIPT_DIR/src/event_bus.c" \
     "$SCRIPT_DIR/src/http_fetch.c" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
@@ -160,6 +161,7 @@ clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
 clang -O2 -Wall -Wextra -Werror -I"$SCRIPT_DIR/src" \
     "$SCRIPT_DIR/src/pabld.c" \
     "$SCRIPT_DIR/src/plugin_mgr.c" \
+    "$SCRIPT_DIR/src/plugin_zip.c" \
     "$SCRIPT_DIR/src/event_bus.c" \
     "$SCRIPT_DIR/src/http_fetch.c" \
     "$SCRIPT_DIR/src/trailing_boot_host.c" \
@@ -768,7 +770,9 @@ for sh_name in ("customize.sh", "hotinstall.sh", "post-fs-data.sh", "service.sh"
     subprocess.run(["sh", "-n", sh_path], check=True)
 for extra_sh in (
     os.path.join(stage_dir, "plugins", "ksud_init_boot", "hook.sh"),
+    os.path.join(stage_dir, "plugins", "dtbo_battery_unlock", "hook.sh"),
     os.path.join(script_dir, "examples", "dtbo_battery_unlock", "hook.sh"),
+    os.path.join(script_dir, "examples", "dtbo_battery_unlock", "customize.sh"),
 ):
     assert os.path.isfile(extra_sh), f"Missing plugin script: {extra_sh}"
     subprocess.run(["sh", "-n", extra_sh], check=True)
@@ -1153,6 +1157,94 @@ with tempfile.TemporaryDirectory() as ptd:
     ], env=dtbo_notify_env, check=True, capture_output=True, text=True)
     n_lines2 = open(notify_log, encoding="utf-8").read().splitlines()
     assert len(n_lines2) == 2 and "pabl_plugin_dtbo_battery_unlock" in n_lines2[1], n_lines2
+
+    # 7. Plugin ZIP installer (flat + wrapped folder, prop validation, ELF/customize auto-0755, rollback, remove, list-dir --ext, stage-b64 --target plugin)
+    import zipfile as _zf
+    def make_zip(path, entries):
+        with _zf.ZipFile(path, "w", _zf.ZIP_DEFLATED) as zf:
+            for name, content in entries.items():
+                zi = _zf.ZipInfo(name)
+                zi.external_attr = 0  # simulate Windows ZIP without UNIX exec bits
+                zf.writestr(zi, content)
+
+    # 7a. Wrapped-folder ZIP with CRLF customize.sh and raw ELF binary (auto-0755 + non-interactive stdin EOF)
+    wrapped_zip = os.path.join(ptd, "zip_demo_v1.zip")
+    make_zip(wrapped_zip, {
+        "zip_demo/pabl-fb-ota-plugin.prop": "id=zip_demo\r\napi_version=1\r\nname=ZIP Demo\r\nversion=1.0.0\r\n",
+        "zip_demo/plugin.conf": "api_version=1\r\nname=ZIP Demo\r\nversion=1.0.0\r\nevents=boot_completed\r\nentry=hook.sh\r\n",
+        "zip_demo/hook.sh": "#!/system/bin/sh\r\n\"$PABL_BIN\" plugin-meta --key ver --val 1.0.0\r\nexit 0\r\n",
+        "zip_demo/native_tool": b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 24,
+        "zip_demo/customize.sh": (
+            "#!/system/bin/sh\r\n"
+            "test \"$PABL_NONINTERACTIVE\" = \"1\" || exit 10\r\n"
+            "if read _line; then exit 11; fi\r\n"
+            "echo \"installed v1\" > \"$PABL_PLUGIN_DATA_DIR/bootstrapped.txt\"\r\n"
+            "echo \"bootstrap_ok_v1\"\r\n"
+            "exit 0\r\n"
+        ),
+    })
+    r_inst1 = subprocess.run([pabld_host, "plugins", "install", wrapped_zip, "--no-reload"],
+                             env=base_env, capture_output=True, text=True, check=True)
+    assert "bootstrap_ok_v1" in r_inst1.stdout and "OK: installed plugin 'zip_demo'" in r_inst1.stdout, r_inst1.stdout
+    zd_dir = os.path.join(data_d, "plugins", "zip_demo")
+    assert (os.stat(os.path.join(zd_dir, "customize.sh")).st_mode & 0o777) == 0o755
+    assert (os.stat(os.path.join(zd_dir, "hook.sh")).st_mode & 0o777) == 0o755
+    assert (os.stat(os.path.join(zd_dir, "native_tool")).st_mode & 0o777) == 0o755
+    assert open(os.path.join(data_d, "plugin_data", "zip_demo", "bootstrapped.txt")).read().strip() == "installed v1"
+
+    # 7b. Upgrade ZIP with failing customize.sh -> must roll back cleanly to v1.0.0!
+    bad_upg_zip = os.path.join(ptd, "zip_demo_v2_fail.zip")
+    make_zip(bad_upg_zip, {
+        "pabl-fb-ota-plugin.prop": "id=zip_demo\napi_version=1\nversion=2.0.0\n",
+        "plugin.conf": "api_version=1\nversion=2.0.0\nevents=boot_completed\n",
+        "hook.sh": "#!/system/bin/sh\nexit 0\n",
+        "customize.sh": "#!/system/bin/sh\necho \"boom\"\nexit 9\n",
+    })
+    r_inst_fail = subprocess.run([pabld_host, "plugins", "install", bad_upg_zip, "--no-reload"],
+                                 env=base_env, capture_output=True, text=True)
+    assert r_inst_fail.returncode != 0 and "rc=9" in r_inst_fail.stderr, (r_inst_fail.returncode, r_inst_fail.stderr)
+    assert "version=1.0.0" in open(os.path.join(zd_dir, "plugin.conf")).read()
+
+    # 7c. Missing prop, traversal path, and symlink entry must all be rejected
+    no_prop_zip = os.path.join(ptd, "no_prop.zip")
+    make_zip(no_prop_zip, {"plugin.conf": "api_version=1\nevents=boot_completed\n", "hook.sh": "#!/system/bin/sh\nexit 0\n"})
+    r_np = subprocess.run([pabld_host, "plugins", "install", no_prop_zip, "--no-reload"], env=base_env, capture_output=True, text=True)
+    assert r_np.returncode != 0 and "pabl-fb-ota-plugin.prop" in r_np.stderr, r_np.stderr
+
+    trav_zip = os.path.join(ptd, "trav.zip")
+    make_zip(trav_zip, {"pabl-fb-ota-plugin.prop": "id=evil\napi_version=1\n", "../evil.sh": "bad"})
+    r_tr = subprocess.run([pabld_host, "plugins", "install", trav_zip, "--no-reload"], env=base_env, capture_output=True, text=True)
+    assert r_tr.returncode != 0 and "unsafe path" in r_tr.stderr, r_tr.stderr
+
+    sym_zip = os.path.join(ptd, "sym.zip")
+    with _zf.ZipFile(sym_zip, "w") as zf:
+        zi = _zf.ZipInfo("evil_link")
+        zi.external_attr = (0o120777 << 16)
+        zf.writestr(zi, "/etc/passwd")
+    r_sy = subprocess.run([pabld_host, "plugins", "install", sym_zip, "--no-reload"], env=base_env, capture_output=True, text=True)
+    assert r_sy.returncode != 0 and "symlink" in r_sy.stderr, r_sy.stderr
+
+    # 7d. list-dir --ext .zip & stage-b64 --target plugin & plugins remove
+    ld_dir = os.path.join(ptd, "ld_zip_test")
+    os.makedirs(ld_dir, exist_ok=True)
+    open(os.path.join(ld_dir, "a.zip"), "wb").write(b"PK")
+    open(os.path.join(ld_dir, "b.img"), "wb").write(b"IM")
+    r_ldz = subprocess.run([pabld_host, "list-dir", "--json", "--ext", ".zip", ld_dir], capture_output=True, text=True, check=True)
+    ldz_names = [e["name"] for e in json.loads(r_ldz.stdout)["entries"]]
+    assert ldz_names == ["a.zip"], ldz_names
+
+    raw_z = open(wrapped_zip, "rb").read()
+    zb64 = base64.b64encode(raw_z).decode("ascii")
+    st_work = os.path.join(ptd, "stage_work")
+    subprocess.run([pabld_host, "stage-b64", "--target", "plugin", "--work-dir", st_work, "--begin-stdin"],
+                   input=zb64, text=True, check=True, capture_output=True)
+    subprocess.run([pabld_host, "stage-b64", "--target", "plugin", "--work-dir", st_work, "--commit"],
+                   check=True, capture_output=True)
+    assert open(os.path.join(st_work, "plugin_stage.zip"), "rb").read() == raw_z
+
+    subprocess.run([pabld_host, "plugins", "remove", "zip_demo", "--purge-data", "--no-reload"],
+                   env=base_env, check=True, capture_output=True)
+    assert not os.path.exists(zd_dir) and not os.path.exists(os.path.join(data_d, "plugin_data", "zip_demo"))
 cust_txt = open(os.path.join(stage_dir, "customize.sh"), encoding="utf-8").read()
 for req_tok in ("ota-check", "MODULE_HOT_INSTALL_REQUEST=true", "MODULE_HOT_RUN_SCRIPT=hotinstall.sh", "KSU_HAS_HOT_INSTALL", "update_manifest_url=https://raw.githubusercontent.com/WASDDestroy/post-abl-fastboot/main/update.json"):
     assert req_tok in cust_txt, f"Missing '{req_tok}' in customize.sh"
@@ -1244,7 +1336,8 @@ find "$STAGE_DIR/webroot" -type f -exec chmod 0644 {} +
 if [[ -d "$STAGE_DIR/plugins" ]]; then
     find "$STAGE_DIR/plugins" -type d -exec chmod 0755 {} +
     find "$STAGE_DIR/plugins" -type f -exec chmod 0644 {} +
-    find "$STAGE_DIR/plugins" -type f -name '*.sh' -exec chmod 0755 {} +
+    find "$STAGE_DIR/plugins" -type f \( -name '*.sh' -o -name 'patch_dtbo' \) -exec chmod 0755 {} +
+    find "$STAGE_DIR/plugins" -path '*/bin/*' -type f -exec chmod 0755 {} +
 fi
 
 ZIP_PATH="$OUT_DIR/pabl_ota_bridge.zip"
@@ -1272,6 +1365,13 @@ with zipfile.ZipFile(out, 'r') as zf:
         'hotinstall.sh',
         'plugins/ksud_init_boot/plugin.conf',
         'plugins/ksud_init_boot/hook.sh',
+        'plugins/dtbo_battery_unlock/plugin.conf',
+        'plugins/dtbo_battery_unlock/hook.sh',
+        'plugins/dtbo_battery_unlock/patch_dtbo',
+        'plugins/dtbo_battery_unlock/settings.schema.json',
+        'plugins/dtbo_battery_unlock/web/index.html',
+        'plugins/dtbo_battery_unlock/profiles/dada.conf',
+        'plugins/dtbo_battery_unlock/profiles/haotian.conf',
         'webroot/index.html',
         'webroot/i18n.js',
         'webroot/locales/en.js',

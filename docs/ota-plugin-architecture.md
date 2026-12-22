@@ -109,9 +109,27 @@ managed_partitions=init_boot
 - `pabld block-write --part <base> --slot <a|b|active|target> --in <path> [--sha256 <64hex>] [--pad-zero] [--allow-active-slot]`：自动解锁与恢复 `force_ro` / `BLKROSET`、按分区尺寸补零对齐并完成全量回读 SHA-256 校验（默认拒绝写入活动槽，仅在明确指定 `--allow-active-slot` 时放行）。
 - `pabld block-exec-rw --part <base> --slot <a|b|active|target> [--allow-active-slot] -- <cmd> [args...]`：在受保护的可写窗口内运行外部工具（如 `ksud boot-patch`），无论成败均恢复分区只读保护。
 - `pabld plugins list [--json]`、`pabld plugins enable|disable <id> [--no-reload]`、`pabld plugins trigger <event> [--plugin <id>] [--slot <a|b>] [--target-slot <a|b>]`：查看、启停或脱机触发单次事件调试插件。
+- `pabld plugins install <zip_path> [--no-reload]`：校验插件 ZIP 中的 `pabl-fb-ota-plugin.prop` 标志文件与 `plugin.conf`，安全解压至 `/data/adb/pabl_ota/plugins/<id>/`（自动为 `customize.sh`、`entry`、`*.sh`、`exec_files` 与 ELF 二进制设置 `0755` 并规范化脚本换行），非交互执行 `customize.sh`（失败自动回滚）后触发热重载。
+- `pabld plugins remove <id> [--purge-data] [--no-reload]`：移除用户安装的插件（若覆盖了内置插件则自动还原内置版本），可选清理对应插件数据并触发热重载。
 - `pabld plugins config-get <id> [--json]`、`pabld plugins config-set <id> [--set KEY=VAL]... [--unset KEY]... [--no-reload]`：原子读写 `/data/adb/pabl_ota/plugin_data/<id>/settings.conf`（严格校验合法键名 `[A-Za-z_][A-Za-z0-9_]*` 并按 POSIX 单引号安全转义，供脚本 `. "$PDATA/settings.conf"` 直接加载而无命令注入风险）。
 - `pabld plugins web-read <id> [--raw]`：安全校验并读取 `<plugin_dir>/web/index.html`（拒绝越出插件目录的符号链接，上限 256 KiB，默认输出 Base64 供 WebUI 无损加载）。
 - `pabld notify [--title <title>] [--tag <tag>] [--uid <2000>] [--force] [--sync] <message...>`：在钩子内优先走 Control FD 异步发通知，在钩子外直接以 `shell`（`uid=2000`）身份通过 `execv("/system/bin/cmd", ...)` 发送低优先度 `MessagingStyle` 通知。
+
+## 插件 ZIP 打包与一键安装规范
+
+用户可通过 WebUI 插件卡片的统一安装入口（本机文件浏览 `.zip` 或系统文件选择器流式上传，上限 32 MiB）或 CLI 命令 `pabld plugins install <zip_path>` 一键安装插件包。安装流程为：`pabl-fb-ota-plugin.prop` 校验 → 安全解压与自动设权 → 非交互执行 `customize.sh` → 热重载守护进程。
+
+- 目录结构兼容：支持扁平根目录布局（`pabl-fb-ota-plugin.prop` 直接在 ZIP 根目录）或单层公共文件夹布局（如 `<plugin_id>/pabl-fb-ota-plugin.prop`，安装器自动剥离该公共前缀）；拒绝路径穿越（`..`、绝对路径、反斜杠）、符号链接条目、加密包与超限压缩包（单包上限 32 MiB、解压总上限 48 MiB、文件数上限 256）。
+- `pabl-fb-ota-plugin.prop` 标志文件（必填，纯 `key=value`）：
+  - `id=<plugin_id>`（必填，合法字符 `^[a-z0-9][a-z0-9_-]{0,47}$`）
+  - `api_version=1`（必填，须等于 `1`）
+  - `name` / `version` / `description`（可选）
+  - `exec_files=<csv>`（可选，附加需要标记为 `0755` 的相对路径二进制列表；安装器同时会自动识别 `customize.sh`、`plugin.conf` 的 `entry`、`*.sh`、ELF 魔数与 `#!` 脚本头并赋予 `0755`，即使在 Windows 上打包丢失 UNIX 权限位也能正常执行）
+  - `customize_timeout_sec=<5..120>`（可选，默认 90 秒）
+- 安装期自举脚本 `customize.sh`（可选，位于插件根目录）：
+  - 安装器强制赋予 `0755` 权限（`root:root`），自动规范化 CRLF 为 LF，并注入 `PABL_NONINTERACTIVE=1`、`PABL_INSTALL_MODE=1`、`PABL_PLUGIN_ID`、`PABL_PLUGIN_DIR`、`PABL_PLUGIN_DATA_DIR`、`PABL_DATA_DIR`、`PABL_BIN`、`PABL_ACTIVE_SLOT`、`PABL_BYNAME_DIR`、`PABL_DEVICE_KEY` 等环境变量。
+  - 严禁任何交互操作：`stdin` 强制重定向至 `/dev/null`，禁止监听音量键或阻塞等待用户输入；全部可调选项应通过 `settings.schema.json` 或 `web/index.html` 在 WebUI 中提供。
+  - 失败自动回滚：若 `customize.sh` 返回非 0 退出码或超时（进程组 `SIGTERM` -> `SIGKILL` 回收），首次安装将清理已解压目录，升级覆盖将自动还原旧版插件目录。
 
 ## 插件配置管理（声明式表单与沙箱自定义页）
 
