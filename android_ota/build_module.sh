@@ -770,7 +770,6 @@ for sh_name in ("customize.sh", "hotinstall.sh", "post-fs-data.sh", "service.sh"
     subprocess.run(["sh", "-n", sh_path], check=True)
 for extra_sh in (
     os.path.join(stage_dir, "plugins", "ksud_init_boot", "hook.sh"),
-    os.path.join(stage_dir, "plugins", "dtbo_battery_unlock", "hook.sh"),
     os.path.join(script_dir, "examples", "dtbo_battery_unlock", "hook.sh"),
     os.path.join(script_dir, "examples", "dtbo_battery_unlock", "customize.sh"),
 ):
@@ -1336,8 +1335,7 @@ find "$STAGE_DIR/webroot" -type f -exec chmod 0644 {} +
 if [[ -d "$STAGE_DIR/plugins" ]]; then
     find "$STAGE_DIR/plugins" -type d -exec chmod 0755 {} +
     find "$STAGE_DIR/plugins" -type f -exec chmod 0644 {} +
-    find "$STAGE_DIR/plugins" -type f \( -name '*.sh' -o -name 'patch_dtbo' \) -exec chmod 0755 {} +
-    find "$STAGE_DIR/plugins" -path '*/bin/*' -type f -exec chmod 0755 {} +
+    find "$STAGE_DIR/plugins" -type f -name '*.sh' -exec chmod 0755 {} +
 fi
 
 ZIP_PATH="$OUT_DIR/pabl_ota_bridge.zip"
@@ -1365,13 +1363,6 @@ with zipfile.ZipFile(out, 'r') as zf:
         'hotinstall.sh',
         'plugins/ksud_init_boot/plugin.conf',
         'plugins/ksud_init_boot/hook.sh',
-        'plugins/dtbo_battery_unlock/plugin.conf',
-        'plugins/dtbo_battery_unlock/hook.sh',
-        'plugins/dtbo_battery_unlock/patch_dtbo',
-        'plugins/dtbo_battery_unlock/settings.schema.json',
-        'plugins/dtbo_battery_unlock/web/index.html',
-        'plugins/dtbo_battery_unlock/profiles/dada.conf',
-        'plugins/dtbo_battery_unlock/profiles/haotian.conf',
         'webroot/index.html',
         'webroot/i18n.js',
         'webroot/locales/en.js',
