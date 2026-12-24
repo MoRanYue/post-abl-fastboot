@@ -40,6 +40,11 @@
     "fastboot_hotkey": "vol_up_down",
     "boot_hw_wdog_guard": true
   },
+  "no_avb_vbh": {
+    "digest_sha256": "9f19a3374426126239c565ceccf1bd496bb572832c4c5bc187f4860f68930ad4",
+    "vbmeta_chain_size": 18496,
+    "source": "Stock 2026-11 DADA chain: vbmeta(10240) + boot(2368) + recovery(2240) + vbmeta_system(3648); update when stock boot-chain vbmeta blobs change."
+  },
   "verify": {
     "expected_resolution": [1200, 2670],
     "smbios_tokens": ["Xiaomi", "Xiaomi 15", "dada"],
