@@ -329,6 +329,7 @@ BootFromTrailingKernel (
   UINT64                  TTrail;
   UINT64                  TAuth;
 
+  PablLogCheckpoint ("trail.enter", IntoRecovery ? 1U : 0U, EFI_SUCCESS);
   ZeroMem (BootPartName, sizeof (BootPartName));
   Status = ResolveBootPartitionForSlot (NULL, BootPartName,
                                         ARRAY_SIZE (BootPartName));
@@ -343,6 +344,7 @@ BootFromTrailingKernel (
   T0 = GetTimerCountms ();
   Status = LoadTrailingBootImage (BootPartName, &ImageBuf, &ImageSize, &Meta);
   TTrail = GetTimerCountms () - T0;
+  PablLogCheckpoint ("trail.load", ImageSize, Status);
   if (EFI_ERROR (Status) || (ImageBuf == NULL) || (ImageSize == 0)) {
     DEBUG ((EFI_D_ERROR,
             "BootFromTrailingKernel: LoadTrailingBootImage(%s) failed: %r\n",
@@ -380,12 +382,14 @@ BootFromTrailingKernel (
   }
 
   T0 = GetTimerCountms ();
+  PablLogCheckpoint ("trail.auth.begin", ImageSize, EFI_SUCCESS);
   Status = LoadImageAndAuth (&Info, FALSE, FALSE
 #ifndef USE_DUMMY_BCC
                             , &BccParamsRecvdFromAVB
 #endif
                             );
   TAuth = GetTimerCountms () - T0;
+  PablLogCheckpoint ("trail.auth.end", (UINT32)TAuth, Status);
   DEBUG ((EFI_D_WARN, "[PABL-TIME] tk: trail=%lu auth=%lu\n", TTrail, TAuth));
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR,
@@ -407,7 +411,9 @@ BootFromTrailingKernel (
     PablGhWdogPet ();
   }
 
+  PablLogCheckpoint ("trail.boot.begin", (UINT32)Info.Images[0].ImageSize, EFI_SUCCESS);
   Status = BootLinux (&Info);
+  PablLogCheckpoint ("trail.boot.ret", 0, Status);
   DEBUG ((EFI_D_ERROR,
           "BootFromTrailingKernel: BootLinux returned %r\n",
           Status));
@@ -483,9 +489,11 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 
   ConnectAllBlockDevices ();
   TC = GetTimerCountms ();
+  PablLogCheckpoint ("ll.connect", 0, EFI_SUCCESS);
 
   ConsumePostAblOneShotAndInitCfg (&OneShotAction);
   TCfg = GetTimerCountms ();
+  PablLogCheckpoint ("ll.bootstrap", (UINT32)OneShotAction, EFI_SUCCESS);
   if (IsBootHwWdogEnabled ()) {
     UINT32 WdogMs = FixedPcdGet32 (PcdBootHwWdogTimeoutMs);
     UINT64 SetRet = 0;
@@ -510,6 +518,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   // Initialize verified boot & Read Device Info (non-fatal)
   Status = DeviceInfoInit ();
   TDev = GetTimerCountms ();
+  PablLogCheckpoint ("ll.devinfo", 0, Status);
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Initialize the device info failed (non-fatal): %r\n", Status));
   }
@@ -533,6 +542,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     }
   }
   TPtn = GetTimerCountms ();
+  PablLogCheckpoint ("ll.partitions", MultiSlotBoot ? 1U : 0U, Status);
 
   FastbootHotkey = OemPlatformGetFastbootHotkey ();
 
@@ -637,6 +647,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   /* Populate board data required for fastboot, dtb selection and cmd line (non-fatal) */
   Status = BoardInit ();
   TBrd = GetTimerCountms ();
+  PablLogCheckpoint ("ll.board", (UINT32)BootReason, Status);
   if (Status != EFI_SUCCESS) {
     DEBUG ((EFI_D_ERROR, "Error finding board information (non-fatal): %r\n", Status));
   }
@@ -663,7 +674,13 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
   DEBUG ((EFI_D_WARN, "Fastboot=%d, Recovery:%d\n",
           BootIntoFastboot, BootIntoRecovery));
 
+  PablLogCheckpoint (
+    "ll.ready",
+    ((UINT32)BootReason << 16) | ((UINT32)OneShotAction << 8) |
+      (BootIntoFastboot ? 1U : 0U) | (BootIntoRecovery ? 2U : 0U),
+    EFI_SUCCESS);
   FlushPrevLogsToLogFs ();
+  PablLogCheckpoint ("ll.prevflushed", 0, EFI_SUCCESS);
   TPrev = GetTimerCountms ();
   DEBUG ((EFI_D_WARN,
           "[PABL-TIME] ll: e=%lu c=%lu cfg=%lu b=%lu d=%lu p=%lu brd=%lu prv=%lu\n",
@@ -690,6 +707,7 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
     }
   }
 
+  PablLogCheckpoint ("ll.license.done", (UINT32)BootIntoFastboot, Status);
   if (!BootIntoFastboot) {
     if (OneShotAction == POST_ABL_ONESHOT_ESP) {
       Status = BootFromEsp (ImageHandle);

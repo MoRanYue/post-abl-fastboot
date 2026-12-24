@@ -265,6 +265,19 @@ STATIC inline CHAR8* GetAudioFw (VOID)
 EFI_STATUS
 FlushMuRingLogToLogFs (IN CONST CHAR8 *StageTag OPTIONAL);
 
+/*
+ * Diagnostic-only boot checkpoint.  Emits one console line into MuRingLog and
+ * immediately persists the ring to the current boot's FBLOG slot.  Do not use
+ * from ExitBootServices or at TPL > TPL_APPLICATION.  Status is informational
+ * and only printed/recorded; the return value is the logfs flush result.
+ */
+EFI_STATUS
+PablLogCheckpoint (
+  IN CONST CHAR8 *StageTag,
+  IN UINT32       AuxValue,
+  IN EFI_STATUS   Status
+  );
+
 EFI_STATUS
 FlushPrevLogsToLogFs (VOID);
 

@@ -1535,6 +1535,33 @@ Cleanup:
 }
 
 EFI_STATUS
+PablLogCheckpoint (
+  IN CONST CHAR8 *StageTag,
+  IN UINT32       AuxValue,
+  IN EFI_STATUS   Status
+  )
+{
+  CHAR16    Line[192];
+
+  if ((StageTag == NULL) || (StageTag[0] == '\0')) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if ((gST != NULL) && (gST->ConOut != NULL)) {
+    UnicodeSPrint (
+      Line,
+      sizeof (Line),
+      L"[PABL-TRACE] stage=%a aux=0x%x status=%r\r\n",
+      StageTag,
+      (UINTN)AuxValue,
+      (UINTN)Status);
+    gST->ConOut->OutputString (gST->ConOut, Line);
+  }
+
+  return FlushMuRingLogToLogFs (StageTag);
+}
+
+EFI_STATUS
 FlushPrevLogsToLogFs (VOID)
 {
   EFI_STATUS Status = EFI_SUCCESS;

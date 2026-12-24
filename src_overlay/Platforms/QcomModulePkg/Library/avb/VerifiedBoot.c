@@ -45,6 +45,7 @@
 #include <Library/TrailingBoot.h>
 #include <Library/VerifiedBootMenu.h>
 #include <Library/LEOEMCertificate.h>
+#include <Library/LinuxLoaderLib.h>
 #include "AvbPopulateBccParams.h"
 
 STATIC CONST CHAR8 *VerityMode = " androidboot.veritymode=";
@@ -1595,6 +1596,7 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   PkSource[0] = '\0';
   mNoAvbVbhValid = FALSE;
   mNoAvbVbmetaSize = 0;
+  PablLogCheckpoint ("km.enter", (UINT32)OrigBootSize, EFI_SUCCESS);
   /* Never pass Color != GREEN on locked devices to avoid triggering SetFuse. */
   if (UseRealOrange && IsUnlocked ()) {
     Data.Color = ORANGE;
@@ -1697,15 +1699,27 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
           BootPkMatchesOem));
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: PkSha256=%a\n", PkHex));
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: RotSha256=%a\n", RotHex));
+  PablLogCheckpoint (
+    "km.prepared",
+    ((UINT32)Data.Color & 0xFFU) |
+      ((Data.IsUnlocked ? 1U : 0U) << 8) |
+      ((FromOemPartition ? 1U : 0U) << 9) |
+      ((BootPkMatchesOem ? 1U : 0U) << 10) |
+      ((HaveVbh ? 1U : 0U) << 11) |
+      ((HaveAvbFtr ? 1U : 0U) << 12) |
+      ((UseRealOrange ? 1U : 0U) << 13),
+    EFI_SUCCESS);
 
   {
     UINT64 TK0 = GetTimerCountms (), TK1, TK2, TK3, TK4;
     KmStatus = KeyMasterSetRotAndBootState (&Data);
     TK1 = GetTimerCountms ();
+    PablLogCheckpoint ("km.set_rot", (UINT32)Data.Color, KmStatus);
     DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterSetRotAndBootState -> %r\n", KmStatus));
 
     VbhStatus = SetVerifiedBootHash ((CONST CHAR8 *)VbhDigest, sizeof (VbhDigest));
     TK2 = GetTimerCountms ();
+    PablLogCheckpoint ("km.set_vbh", (UINT32)sizeof (VbhDigest), VbhStatus);
     DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: SetVerifiedBootHash+SPU -> %r\n", VbhStatus));
 
     {
@@ -1716,6 +1730,7 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
       BccParams.Mode = Data.IsUnlocked ? kDiceModeDebug : kDiceModeMaintenance;
       FrsStatus = KeyMasterGetFRSAndUDS (&BccParams);
       TK3 = GetTimerCountms ();
+      PablLogCheckpoint ("km.get_frs", (UINT32)BccParams.Mode, FrsStatus);
       DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: KeyMasterGetFRSAndUDS -> %r\n", FrsStatus));
       ZeroMem (&BccParams, sizeof (BccParams));
 
@@ -1731,15 +1746,23 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
           }
         }
         if ((VbIntf != NULL) && (VbIntf->VBSendMilestone != NULL)) {
+          PablLogCheckpoint ("km.milestone.begin", 0, EFI_SUCCESS);
           MilestoneStatus = VbIntf->VBSendMilestone (VbIntf);
           TK4 = GetTimerCountms ();
+          PablLogCheckpoint ("km.milestone.end", (UINT32)(TK4 - TK3), MilestoneStatus);
           DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: VBSendMilestone -> %r\n", MilestoneStatus));
+        } else {
+          PablLogCheckpoint ("km.milestone.unavailable", 0, EFI_SUCCESS);
         }
+      } else {
+        PablLogCheckpoint ("km.milestone.skip", 0,
+                           !EFI_ERROR (KmStatus) ? FrsStatus : KmStatus);
       }
     }
     DEBUG ((EFI_D_WARN, "[PABL-TIME] km=%lu vbh=%lu frs=%lu ms=%lu\n",
             TK1 - TK0, TK2 - TK1, TK3 - TK2, TK4 - TK3));
   }
+  PablLogCheckpoint ("km.done", 0, EFI_SUCCESS);
 
   if (OemPkBuf != NULL) {
     FreePool (OemPkBuf);
@@ -1815,9 +1838,20 @@ LoadImageNoAuthWrapper (BootInfo *Info)
   VOID *OrigBootBuf = Info->Images[0].ImageBuffer;
   UINTN OrigBootSize = Info->Images[0].ImageSize;
 
-  GUARD (VBAllocateCmdLine (Info));
-  GUARD (LoadImageNoAuth (Info));
+  PablLogCheckpoint ("noavb.alloc.begin", (UINT32)OrigBootSize, EFI_SUCCESS);
+  Status = VBAllocateCmdLine (Info);
+  PablLogCheckpoint ("noavb.alloc.end", 0, Status);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  Status = LoadImageNoAuth (Info);
+  PablLogCheckpoint ("noavb.load.end", (UINT32)Info->NumLoadedImages, Status);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  PablLogCheckpoint ("km.provision.begin", 0, EFI_SUCCESS);
   ProvisionKeyMintForNoAvb (Info, OrigBootBuf, OrigBootSize);
+  PablLogCheckpoint ("km.provision.end", 0, EFI_SUCCESS);
 
    if (!IsDynamicPartitionSupport () &&
         !IsRootCmdLineUpdated (Info)) {
@@ -1838,6 +1872,7 @@ Err:
   if (SystemPath) {
     FreePool (SystemPath);
   }
+  PablLogCheckpoint ("noavb.wrapper.end", (UINT32)SystemPathLen, Status);
   return Status;
 }
 
@@ -3339,17 +3374,22 @@ get_ptn_name:
 
   AVBVersion = GetAVBVersion ();
   DEBUG ((EFI_D_VERBOSE, "AVB version %d\n", AVBVersion));
+  PablLogCheckpoint ("avb.version", (UINT32)AVBVersion, EFI_SUCCESS);
 
   /* Load and Authenticate */
   switch (AVBVersion) {
   case NO_AVB:
+    PablLogCheckpoint ("avb.noavb.begin", 0, EFI_SUCCESS);
     if (!FixedPcdGetBool (PcdPablNoAvbSupported)) {
       DEBUG ((EFI_D_ERROR,
               "NO_AVB boot blocked: device requires AVB2 Passthrough (vbmeta missing).\n"));
       Print (L"NO_AVB boot blocked: device requires AVB2 Passthrough\r\n");
+      PablLogCheckpoint ("avb.noavb.blocked", 0, EFI_SECURITY_VIOLATION);
       return EFI_SECURITY_VIOLATION;
     }
-    return LoadImageNoAuthWrapper (Info);
+    Status = LoadImageNoAuthWrapper (Info);
+    PablLogCheckpoint ("avb.noavb.end", 0, Status);
+    return Status;
     break;
   case AVB_1:
     Status = LoadImageAndAuthVB1 (Info);

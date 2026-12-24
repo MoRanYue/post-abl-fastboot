@@ -184,6 +184,7 @@ EFI_STATUS ShutdownUefiBootServices (VOID)
   UINT32 DescriptorVersion;
   UINTN Pages;
 
+  PablLogCheckpoint ("shutdown.enter", 0, EFI_SUCCESS);
   WaitForFlashFinished ();
   if (PablGhWdogIsEnabled ()) {
     UINT64 DisRet = PablGhWdogDisarm ();

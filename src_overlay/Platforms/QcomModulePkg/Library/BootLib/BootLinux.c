@@ -3805,6 +3805,7 @@ BootLinux (BootInfo *Info)
   }
 
   FlashlessBoot = Info->FlashlessBoot;
+  PablLogCheckpoint ("blinux.enter", (UINT32)Info->HeaderVersion, EFI_SUCCESS);
 
   if (IsVmEnabled ()) {
     Status = CheckAndSetVmData (&BootParamlistPtr);
@@ -3844,6 +3845,7 @@ BootLinux (BootInfo *Info)
                         !IsBuildUseRecoveryAsBoot () &&
                         !IsRecoveryHasNoKernel ()))?
                         "recovery" : "boot");
+  PablLogCheckpoint ("blinux.bootimg", (UINT32)BootParamlistPtr.ImageSize, Status);
   if (Status != EFI_SUCCESS ||
       BootParamlistPtr.ImageBuffer == NULL ||
       BootParamlistPtr.ImageSize <= 0) {
@@ -3865,6 +3867,7 @@ BootLinux (BootInfo *Info)
                          (BootParamlistPtr.ImageBuffer))->header_version;
 
   Status = UpdateBootParamsSizeAndCmdLine (Info, &BootParamlistPtr);
+  PablLogCheckpoint ("blinux.bootparams", (UINT32)Info->HeaderVersion, Status);
   if (Status != EFI_SUCCESS) {
     return Status;
   }
@@ -3885,6 +3888,7 @@ BootLinux (BootInfo *Info)
                        (UINTN *)&InitBootSize,
                        "init_boot");
 
+    PablLogCheckpoint ("blinux.initboot", 0, Status);
     if (Status ||
         InitBootSize <= 0) {
 
@@ -3982,11 +3986,13 @@ BootLinux (BootInfo *Info)
   }
 
   Status = UpdateKernelModeAndPkg (&BootParamlistPtr);
+  PablLogCheckpoint ("blinux.kernelmode", 0, Status);
   if (Status != EFI_SUCCESS) {
     return Status;
   }
 
   Status = UpdateBootParams (&BootParamlistPtr);
+  PablLogCheckpoint ("blinux.updateparams", 0, Status);
   if (Status != EFI_SUCCESS) {
     return Status;
   }
@@ -4002,6 +4008,7 @@ BootLinux (BootInfo *Info)
   TGz0 = GetTimerCountms ();
   Status = GZipPkgCheck (&BootParamlistPtr);
   TGz1 = GetTimerCountms ();
+  PablLogCheckpoint ("blinux.gzip", (UINT32)(TGz1 - TGz0), Status);
   if (Status != EFI_SUCCESS) {
     return Status;
   }
@@ -4075,6 +4082,7 @@ BootLinux (BootInfo *Info)
     Status = DTBImgCheckAndAppendDT (Info, &BootParamlistPtr);
   }
   TDtb1 = GetTimerCountms ();
+  PablLogCheckpoint ("blinux.dtb", HasStockAblFdt () ? 1U : 0U, Status);
   if (Status != EFI_SUCCESS) {
     return Status;
   }
@@ -4113,6 +4121,7 @@ BootLinux (BootInfo *Info)
                     AlarmBoot, Info->VBCmdLine, Info->HeaderVersion,
                     SilentBootMode);
   TCmd1 = GetTimerCountms ();
+  PablLogCheckpoint ("blinux.cmdline", (UINT32)Info->HeaderVersion, Status);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "Error updating cmdline. Device Error %r\n", Status));
     return Status;
@@ -4203,6 +4212,7 @@ BootLinux (BootInfo *Info)
 
   Status = LoadAddrAndDTUpdate (Info, &BootParamlistPtr);
   TRd1 = GetTimerCountms ();
+  PablLogCheckpoint ("blinux.loadaddr", (UINT32)(TRd1 - TDtb1), Status);
   if (Status != EFI_SUCCESS &&
           BoardPlatformType () != EFI_PLATFORMINFO_TYPE_RUMI) {
        return Status;
@@ -4320,8 +4330,10 @@ BootLinux (BootInfo *Info)
             TGz1 - TGz0, TDtb1 - TGz1, TCmd1 - TDtb1,
             TRd1 - TCmd1, TLogo1 - TRd1, TLogo1 - TBoot0));
     /*Shut down UEFI boot services*/
+    PablLogCheckpoint ("blinux.pre_ebs", KCode0, EFI_SUCCESS);
     Status = ShutdownUefiBootServices ();
     if (EFI_ERROR (Status)) {
+      PablLogCheckpoint ("blinux.ebs.error", 0, Status);
       DEBUG ((EFI_D_ERROR,
               "ERROR: Can not shutdown UEFI boot services. Status=0x%X\n",
               Status));
@@ -4417,6 +4429,7 @@ BootLinux (BootInfo *Info)
 
 Exit:
   if (!BootServicesExited) {
+    PablLogCheckpoint ("blinux.exit", (UINT32)Info->HeaderVersion, Status);
     DEBUG ((EFI_D_ERROR, "BootLinux: exiting with failure before EBS: %r\n", Status));
     FlushMuRingLogToLogFs ("boot-linux-exit");
   }
