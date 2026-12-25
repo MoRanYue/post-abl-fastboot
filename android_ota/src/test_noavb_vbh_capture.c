@@ -120,6 +120,27 @@ static size_t make_boot(uint8_t *buf, size_t buf_cap, int good_props)
     return blen;
 }
 
+/* Stock recovery_a/b is not raw VBMeta: it is a boot image followed by VBMeta
+ * and a 64-byte AVBf footer at the end of the partition. */
+static size_t make_footer_wrapped_avb(uint8_t *buf, size_t buf_cap,
+                                      const uint8_t *vbm, size_t vbm_len)
+{
+    size_t blen = 4096 + vbm_len + 64;
+    if (blen > buf_cap || vbm_len == 0) return 0;
+    memset(buf, 0x5A, blen);
+    memcpy(buf, "ANDROID!", 8);
+    memcpy(buf + 4096, vbm, vbm_len);
+    uint8_t *ftr = buf + 4096 + vbm_len;
+    memset(ftr, 0, 64);
+    memcpy(ftr, "AVBf", 4);
+    put_be32(ftr + 4, 1);
+    put_be32(ftr + 8, 0);
+    put_be64(ftr + 12, 4096);
+    put_be64(ftr + 20, 4096);
+    put_be64(ftr + 28, vbm_len);
+    return blen;
+}
+
 static int make_temp(const void *buf, size_t len)
 {
     char path[] = "/tmp/pabl-vbh-test-XXXXXX";
@@ -187,14 +208,17 @@ static void test_record_validation(void)
 static void test_capture_synthetic(void)
 {
     uint8_t root[10240], boot[8192], recovery[512], system[512];
+    uint8_t recovery_img[4096 + 512 + 64];
     uint8_t expect_vbh[32], expect_root[32];
     make_root(root, sizeof(root), 0);
     size_t blen = make_boot(boot, sizeof(boot), 1);
     make_chain(recovery, 0x31);
+    size_t rec_len = make_footer_wrapped_avb(recovery_img, sizeof(recovery_img), recovery, sizeof(recovery));
+    CHECK(rec_len == sizeof(recovery_img));
     make_chain(system, 0x51);
     int rfd = make_temp(root, sizeof(root));
     int bfd = make_temp(boot, blen);
-    int recfd = make_temp(recovery, sizeof(recovery));
+    int recfd = make_temp(recovery_img, rec_len);
     int sysfd = make_temp(system, sizeof(system));
     CHECK(rfd >= 0 && bfd >= 0 && recfd >= 0 && sysfd >= 0);
     if (rfd < 0 || bfd < 0 || recfd < 0 || sysfd < 0) goto out;

@@ -110,48 +110,75 @@ static int read_avb_at(int fd, uint64_t off, uint8_t **out, uint32_t *out_len,
     return 0;
 }
 
-static int read_boot_embedded_avb(int boot_fd, uint8_t **out, uint32_t *out_len,
-                                  char *err, size_t err_sz)
+/* A stock boot/recovery partition can be a full boot image whose VBMeta sits at
+ * vbmeta_offset and is described by an AVBf footer at the partition's end. */
+static int read_footer_embedded_avb(int fd, const char *what,
+                                    uint8_t **out, uint32_t *out_len,
+                                    char *err, size_t err_sz)
 {
     uint64_t file_size = 0;
     uint8_t footer[64];
     uint64_t vb_off, vb_size;
-    if (get_file_size(boot_fd, &file_size) != 0 || file_size < 4096) {
-        set_vbh_err(err, err_sz, "boot: invalid file size");
+    if (get_file_size(fd, &file_size) != 0 || file_size < 4096) {
+        set_vbh_err(err, err_sz, "%s: invalid file size", what);
         return -1;
     }
-    if (pread_exact(boot_fd, footer, sizeof(footer), file_size - sizeof(footer)) != 0 ||
+    if (pread_exact(fd, footer, sizeof(footer), file_size - sizeof(footer)) != 0 ||
         memcmp(footer, "AVBf", 4) != 0) {
-        set_vbh_err(err, err_sz, "boot: AVBf footer not found");
+        set_vbh_err(err, err_sz, "%s: AVBf footer not found", what);
         return -1;
     }
     vb_off = be64(footer + 20);
     vb_size = be64(footer + 28);
     if (vb_off > file_size || vb_size == 0 || vb_size > VBH_MAX_BLOB ||
         vb_off > file_size - vb_size) {
-        set_vbh_err(err, err_sz, "boot: invalid embedded VBMeta range");
+        set_vbh_err(err, err_sz, "%s: invalid embedded VBMeta range", what);
         return -1;
     }
     uint8_t *buf = (uint8_t *)malloc((size_t)vb_size);
     if (!buf) {
-        set_vbh_err(err, err_sz, "boot: out of memory");
+        set_vbh_err(err, err_sz, "%s: out of memory", what);
         return -1;
     }
-    if (pread_exact(boot_fd, buf, (size_t)vb_size, vb_off) != 0 ||
-        vb_size < 256 || memcmp(buf, "AVB0", 4) != 0) {
+    if (pread_exact(fd, buf, (size_t)vb_size, vb_off) != 0) {
         int e = errno;
         free(buf);
-        set_vbh_err(err, err_sz, "boot: embedded AVB read failed: %s", strerror(e));
+        set_vbh_err(err, err_sz, "%s: embedded AVB read failed: %s", what, strerror(e));
+        return -1;
+    }
+    if (vb_size < 256 || memcmp(buf, "AVB0", 4) != 0) {
+        free(buf);
+        set_vbh_err(err, err_sz, "%s: embedded AVB magic/size invalid", what);
         return -1;
     }
     if (256ULL + be64(buf + 12) + be64(buf + 20) != vb_size) {
-        set_vbh_err(err, err_sz, "boot: footer/vbmeta size mismatch");
+        set_vbh_err(err, err_sz, "%s: footer/vbmeta size mismatch", what);
         free(buf);
         return -1;
     }
     *out = buf;
     *out_len = (uint32_t)vb_size;
     return 0;
+}
+
+/* Chain members are normally raw VBMeta images, except stock recovery_a/b,
+ * which is a full Android boot image with its AVB footer at partition end. */
+static int read_chain_avb(int fd, const char *name, uint8_t **out, uint32_t *out_len,
+                          char *err, size_t err_sz)
+{
+    uint8_t magic[4];
+    char footer_err[160];
+    if (pread_exact(fd, magic, sizeof(magic), 0) != 0) {
+        set_vbh_err(err, err_sz, "%s: read AVB prefix failed: %s", name, strerror(errno));
+        return -1;
+    }
+    if (memcmp(magic, "AVB0", 4) == 0)
+        return read_avb_at(fd, 0, out, out_len, err, err_sz, name);
+    footer_err[0] = '\0';
+    if (read_footer_embedded_avb(fd, name, out, out_len, footer_err, sizeof(footer_err)) == 0)
+        return 0;
+    set_vbh_err(err, err_sz, "%s: neither raw AVB0 nor footer-embedded AVB (%s)", name, footer_err);
+    return -1;
 }
 
 static int valid_slice_name(const uint8_t *p, size_t n)
@@ -278,7 +305,7 @@ int pabl_noavb_vbh_capture(int root_fd, int boot_fd, unsigned target_slot,
     }
     memset(out, 0, sizeof(*out));
     if (read_avb_at(root_fd, 0, &root, &root_len, err, err_sz, "root vbmeta") != 0) goto done;
-    if (read_boot_embedded_avb(boot_fd, &boot, &boot_len, err, err_sz) != 0) goto done;
+    if (read_footer_embedded_avb(boot_fd, "boot", &boot, &boot_len, err, err_sz) != 0) goto done;
     if (parse_boot_os_spl(boot, boot_len, &os_version, &security_patch, err, err_sz) != 0) goto done;
     auth = be64(root + 12);
     aux = be64(root + 20);
@@ -349,7 +376,7 @@ int pabl_noavb_vbh_capture(int root_fd, int boot_fd, unsigned target_slot,
                     set_vbh_err(err, err_sz, "chain %s: open %s failed: %s", name, path, strerror(errno));
                     goto done;
                 }
-                int rr = read_avb_at(fd, 0, &s->blob, &s->size, err, err_sz, name);
+                int rr = read_chain_avb(fd, name, &s->blob, &s->size, err, err_sz);
                 close(fd);
                 if (rr != 0) goto done;
             }
