@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DTBO Battery Unlock</title>
+<style>
+  body { font-family: monospace; font-size: 13px; margin: 10px; background: #fafafa; color: #111; }
+  .card { background: #fff; border: 1px solid #bbb; padding: 10px; margin-bottom: 10px; }
+  .row { margin: 6px 0; }
+  label { display: block; font-weight: bold; margin-bottom: 3px; }
+  input[type=text], select { font-family: monospace; font-size: 12px; padding: 4px 6px; width: 100%; box-sizing: border-box; }
+  button { font-family: monospace; font-size: 12px; padding: 5px 9px; margin: 2px 4px 2px 0; cursor: pointer; }
+  pre { background: #111; color: #0f0; padding: 8px; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="row"><b>DTBO Battery Unlock (Custom Plugin Page)</b></div>
+  <div class="row" id="info_line" style="font-size:12px;color:#555;">Loading...</div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <label for="f_mode">DTBO_MODE</label>
+    <select id="f_mode">
+      <option value="shadow">shadow (Virtual Overlay)</option>
+      <option value="physical_restore">physical_restore (Restore Active Before OTA)</option>
+    </select>
+  </div>
+  <div class="row">
+    <label for="f_patch">PATCH_CMD</label>
+    <div style="display:flex;gap:6px;">
+      <input id="f_patch" type="text" placeholder="(default: plugin_dir/patch_dtbo)">
+      <button type="button" onclick="pickPatcher()">Browse</button>
+    </div>
+  </div>
+  <div class="row">
+    <label style="font-weight:normal;">
+      <input id="f_degrade" type="checkbox"> DEGRADE_ON_NODE_MISSING (keep stock dtbo on rc=42)
+    </label>
+  </div>
+  <div class="row">
+    <label style="font-weight:normal;">
+      <input id="f_notify" type="checkbox" checked> NOTIFY_ON_EVENT (post low-priority shell notification)
+    </label>
+  </div>
+  <div class="row">
+    <button type="button" onclick="saveCfg()">Save Settings</button>
+    <button type="button" onclick="testNotify()">Test Notification</button>
+    <button type="button" onclick="triggerPrep()">Run shadow_prepare</button>
+    <button type="button" onclick="window.PablPluginBridge.close()">Close</button>
+  </div>
+  <pre id="out_pre">(ready)</pre>
+</div>
+
+<script>
+function log(msg) {
+  document.getElementById("out_pre").textContent = String(msg);
+}
+
+async function init() {
+  if (!window.PablPluginBridge) {
+    log("PablPluginBridge unavailable");
+    return;
+  }
+  try {
+    var info = await window.PablPluginBridge.getInfo();
+    var p = info.plugin || {};
+    document.getElementById("info_line").textContent =
+      "ID: " + (p.id || "-") + " | Slot: " + (info.active_slot || "-") +
+      " | State: " + ((p.state && p.state.status) || "IDLE");
+    var cfg = await window.PablPluginBridge.getConfig();
+    var v = cfg.values || {};
+    document.getElementById("f_mode").value = v.DTBO_MODE || "shadow";
+    document.getElementById("f_patch").value = v.PATCH_CMD || "";
+    document.getElementById("f_degrade").checked = (v.DEGRADE_ON_NODE_MISSING === "1");
+    document.getElementById("f_notify").checked = (v.NOTIFY_ON_EVENT !== "0");
+  } catch (e) {
+    log("Init error: " + e.message);
+  }
+}
+
+async function pickPatcher() {
+  try {
+    var path = await window.PablPluginBridge.pickFile(true);
+    if (path) document.getElementById("f_patch").value = path;
+  } catch (e) {
+    log("Pick error: " + e.message);
+  }
+}
+
+async function saveCfg() {
+  try {
+    var res = await window.PablPluginBridge.setConfig({
+      DTBO_MODE: document.getElementById("f_mode").value,
+      PATCH_CMD: document.getElementById("f_patch").value.trim(),
+      DEGRADE_ON_NODE_MISSING: document.getElementById("f_degrade").checked ? "1" : "0",
+      NOTIFY_ON_EVENT: document.getElementById("f_notify").checked ? "1" : "0"
+    });
+    log("Saved: " + (res.output || "OK"));
+  } catch (e) {
+    log("Save error: " + e.message);
+  }
+}
+
+async function testNotify() {
+  try {
+    await window.PablPluginBridge.notify("DTBO Battery Unlock", "Test notification from plugin custom page.");
+    log("Notification sent.");
+  } catch (e) {
+    log("Notify error: " + e.message);
+  }
+}
+
+async function triggerPrep() {
+  try {
+    var res = await window.PablPluginBridge.trigger("shadow_prepare");
+    log(res.output || "OK");
+  } catch (e) {
+    log("Trigger error: " + e.message);
+  }
+}
+
+window.addEventListener("DOMContentLoaded", init);
+</script>
+</body>
+</html>

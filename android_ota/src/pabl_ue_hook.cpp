@@ -40,6 +40,9 @@ public:
     }
     ScopedAStatus(const ScopedAStatus &) = delete;
     ScopedAStatus &operator=(const ScopedAStatus &) = delete;
+    bool isOk() const {
+        return mStatus == nullptr || AStatus_isOk(mStatus);
+    }
 
 private:
     AStatus *mStatus;
@@ -124,19 +127,27 @@ __attribute__((constructor)) static void pabl_hook_init(void)
     __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "pabl_ue_hook loaded");
 }
 
-static int request_migrate_slot(int32_t target_slot, char *err_buf, size_t err_sz)
+static int request_pabld_cmd(const char *cmd_line,
+                             int timeout_sec,
+                             int max_attempts,
+                             char *err_buf,
+                             size_t err_sz)
 {
-    snprintf(err_buf, err_sz, "unknown migration failure");
+    if (err_buf && err_sz > 0) {
+        snprintf(err_buf, err_sz, "unknown pabld request failure");
+    }
 
-    for (int attempt = 0; attempt < 50; attempt++) {
+    for (int attempt = 0; attempt < max_attempts; attempt++) {
         int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (fd < 0) {
-            snprintf(err_buf, err_sz, "socket failed: %s", strerror(errno));
+            if (err_buf && err_sz > 0) {
+                snprintf(err_buf, err_sz, "socket failed: %s", strerror(errno));
+            }
             return -1;
         }
 
         struct timeval tv;
-        tv.tv_sec = 180;
+        tv.tv_sec = timeout_sec;
         tv.tv_usec = 0;
         (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -147,11 +158,11 @@ static int request_migrate_slot(int32_t target_slot, char *err_buf, size_t err_s
         snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", PABL_SOCK_PATH);
 
         if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-            char req[64];
-            snprintf(req, sizeof(req), "MIGRATE %d\n", (int)target_slot);
-            size_t len = strlen(req);
-            if (write(fd, req, len) != (ssize_t)len) {
-                snprintf(err_buf, err_sz, "write MIGRATE failed: %s", strerror(errno));
+            size_t len = strlen(cmd_line);
+            if (write(fd, cmd_line, len) != (ssize_t)len) {
+                if (err_buf && err_sz > 0) {
+                    snprintf(err_buf, err_sz, "write command failed: %s", strerror(errno));
+                }
                 close(fd);
                 return -1;
             }
@@ -162,7 +173,9 @@ static int request_migrate_slot(int32_t target_slot, char *err_buf, size_t err_s
                 ssize_t n = read(fd, resp + total, sizeof(resp) - 1 - total);
                 if (n < 0) {
                     if (errno == EINTR) continue;
-                    snprintf(err_buf, err_sz, "read MIGRATE response failed: %s", strerror(errno));
+                    if (err_buf && err_sz > 0) {
+                        snprintf(err_buf, err_sz, "read pabld response failed: %s", strerror(errno));
+                    }
                     close(fd);
                     return -1;
                 }
@@ -179,12 +192,14 @@ static int request_migrate_slot(int32_t target_slot, char *err_buf, size_t err_s
             if (strncmp(resp, "OK", 2) == 0) {
                 return 0;
             }
-            if (strncmp(resp, "ERR ", 4) == 0) {
-                snprintf(err_buf, err_sz, "%s", resp + 4);
-            } else if (resp[0] != '\0') {
-                snprintf(err_buf, err_sz, "unexpected pabld reply: %s", resp);
-            } else {
-                snprintf(err_buf, err_sz, "empty reply from pabld");
+            if (err_buf && err_sz > 0) {
+                if (strncmp(resp, "ERR ", 4) == 0) {
+                    snprintf(err_buf, err_sz, "%s", resp + 4);
+                } else if (resp[0] != '\0') {
+                    snprintf(err_buf, err_sz, "unexpected pabld reply: %s", resp);
+                } else {
+                    snprintf(err_buf, err_sz, "empty reply from pabld");
+                }
             }
             return -1;
         }
@@ -192,13 +207,17 @@ static int request_migrate_slot(int32_t target_slot, char *err_buf, size_t err_s
         int saved_errno = errno;
         close(fd);
         if (saved_errno != ENOENT && saved_errno != ECONNREFUSED) {
-            snprintf(err_buf, err_sz, "connect pabld.sock failed: %s", strerror(saved_errno));
+            if (err_buf && err_sz > 0) {
+                snprintf(err_buf, err_sz, "connect pabld.sock failed: %s", strerror(saved_errno));
+            }
             return -1;
         }
-        usleep(200000); /* 200ms * 50 = 10s */
+        usleep(200000); /* 200ms */
     }
 
-    snprintf(err_buf, err_sz, "timed out connecting to pabld");
+    if (err_buf && err_sz > 0) {
+        snprintf(err_buf, err_sz, "timed out connecting to pabld");
+    }
     return -1;
 }
 
@@ -207,13 +226,59 @@ namespace aidl::android::hardware::boot {
 struct BpBootControl {
     __attribute__((visibility("default")))
     ndk::ScopedAStatus setActiveBootSlot(int32_t in_slot);
+
+    __attribute__((visibility("default")))
+    ndk::ScopedAStatus setSlotAsUnbootable(int32_t in_slot);
 };
 
-ndk::ScopedAStatus BpBootControl::setActiveBootSlot(int32_t in_slot)
+ndk::ScopedAStatus BpBootControl::setSlotAsUnbootable(int32_t in_slot)
 {
+    char req[64];
     char msg[512];
     char kmsg[640];
 
+    snprintf(req, sizeof(req), "PRE_OTA %d\n", (int)in_slot);
+    snprintf(kmsg, sizeof(kmsg),
+             "pabl_ue_hook: intercepted setSlotAsUnbootable(%d), running PRE_OTA hooks\n",
+             (int)in_slot);
+    kmsg_log(kmsg);
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
+                        "Intercepted setSlotAsUnbootable(%d), running PRE_OTA hooks",
+                        (int)in_slot);
+
+    if (request_pabld_cmd(req, 180, 50, msg, sizeof(msg)) != 0) {
+        snprintf(kmsg, sizeof(kmsg),
+                 "pabl_ue_hook: FAIL-CLOSED blocking setSlotAsUnbootable(%d): %s\n",
+                 (int)in_slot, msg);
+        kmsg_log(kmsg);
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
+                            "FAIL-CLOSED blocking setSlotAsUnbootable(%d): %s",
+                            (int)in_slot, msg);
+        return ndk::ScopedAStatus(AStatus_fromServiceSpecificErrorWithMessage(-1, msg));
+    }
+
+    using RealUnbootableFn = ndk::ScopedAStatus (*)(BpBootControl *, int32_t);
+    auto real_fn = reinterpret_cast<RealUnbootableFn>(
+        dlsym(RTLD_NEXT, "_ZN4aidl7android8hardware4boot13BpBootControl19setSlotAsUnbootableEi"));
+    if (!real_fn) {
+        const char *derr = dlerror();
+        snprintf(msg, sizeof(msg), "dlsym real setSlotAsUnbootable failed: %s",
+                 derr ? derr : "unknown");
+        kmsg_log("pabl_ue_hook: dlsym setSlotAsUnbootable failed\n");
+        __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "%s", msg);
+        return ndk::ScopedAStatus(AStatus_fromServiceSpecificErrorWithMessage(-2, msg));
+    }
+
+    return real_fn(this, in_slot);
+}
+
+ndk::ScopedAStatus BpBootControl::setActiveBootSlot(int32_t in_slot)
+{
+    char req[64];
+    char msg[512];
+    char kmsg[640];
+
+    snprintf(req, sizeof(req), "MIGRATE %d\n", (int)in_slot);
     snprintf(kmsg, sizeof(kmsg),
              "pabl_ue_hook: intercepted setActiveBootSlot(%d), starting PABL-FB migration\n",
              (int)in_slot);
@@ -222,7 +287,7 @@ ndk::ScopedAStatus BpBootControl::setActiveBootSlot(int32_t in_slot)
                         "Intercepted setActiveBootSlot(%d), starting PABL-FB migration",
                         (int)in_slot);
 
-    if (request_migrate_slot(in_slot, msg, sizeof(msg)) != 0) {
+    if (request_pabld_cmd(req, 240, 50, msg, sizeof(msg)) != 0) {
         snprintf(kmsg, sizeof(kmsg),
                  "pabl_ue_hook: FAIL-CLOSED blocking setActiveBootSlot(%d): %s\n",
                  (int)in_slot, msg);
@@ -248,7 +313,13 @@ ndk::ScopedAStatus BpBootControl::setActiveBootSlot(int32_t in_slot)
     kmsg_log("pabl_ue_hook: migration OK, forwarding setActiveBootSlot\n");
     __android_log_print(ANDROID_LOG_INFO, LOG_TAG,
                         "Migration OK, forwarding setActiveBootSlot(%d)", (int)in_slot);
-    return real_fn(this, in_slot);
+    ndk::ScopedAStatus st = real_fn(this, in_slot);
+    if (st.isOk()) {
+        char post_req[64];
+        snprintf(post_req, sizeof(post_req), "POST_SWITCH %d\n", (int)in_slot);
+        (void)request_pabld_cmd(post_req, 3, 2, nullptr, 0);
+    }
+    return st;
 }
 
 } // namespace aidl::android::hardware::boot

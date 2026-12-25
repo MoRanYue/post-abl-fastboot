@@ -1,0 +1,38 @@
+{
+  "title": "DTBO Battery Unlock Settings",
+  "description": "Configure OTA diff compatibility mode, dynamic patcher path, and notification behavior for dtbo.",
+  "fields": [
+    {
+      "key": "DTBO_MODE",
+      "label": "Compatibility Mode",
+      "description": "shadow: non-destructive overlay inside update_engine (recommended). physical_restore: temporarily restore stock dtbo on active slot before OTA.",
+      "type": "select",
+      "default": "shadow",
+      "options": [
+        { "value": "shadow", "label": "Virtual Overlay (Recommended)" },
+        { "value": "physical_restore", "label": "Physical Restore Before OTA" }
+      ]
+    },
+    {
+      "key": "PATCH_CMD",
+      "label": "DTBO Patcher Executable",
+      "description": "Path to your patcher script/binary (leave empty to use patch_dtbo inside the plugin folder).",
+      "type": "file_path",
+      "default": ""
+    },
+    {
+      "key": "DEGRADE_ON_NODE_MISSING",
+      "label": "Keep stock dtbo if target node is missing (rc=42)",
+      "description": "If enabled, emit a warning and allow OTA to continue with untouched stock dtbo when patcher returns 42.",
+      "type": "bool",
+      "default": "0"
+    },
+    {
+      "key": "NOTIFY_ON_EVENT",
+      "label": "Send low-priority system notification",
+      "description": "Post a silent MessagingStyle notification via shell identity when dtbo patching finishes, degrades, or rolls back.",
+      "type": "bool",
+      "default": "1"
+    }
+  ]
+}

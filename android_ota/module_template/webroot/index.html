@@ -24,6 +24,7 @@
   button:active { background: #ccc; }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
   pre { background: #111; color: #0f0; padding: 8px; overflow-x: auto; font-size: 12px; margin: 6px 0 0 0; white-space: pre-wrap; word-break: break-all; }
+  #plugin_install_pre { max-height: 280px; overflow-y: auto; }
   .ok { color: #070; font-weight: bold; }
   .warn { color: #b50; font-weight: bold; }
   .err { color: #b00; font-weight: bold; }
@@ -33,6 +34,13 @@
   .file-picker-row input[type=text] { flex: 1 1 220px; min-width: 0; }
   .file-status { font-size: 11px; margin-top: 4px; color: #555; word-break: break-all; }
   .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: none; align-items: center; justify-content: center; z-index: 9999; padding: 10px; box-sizing: border-box; }
+  .plugin-backdrop { z-index: 9950; }
+  .plugin-modal-box { max-width: 760px; max-height: 90vh; }
+  .plugin-iframe { width: 100%; height: 70vh; border: 1px solid #bbb; background: #fff; }
+  .plugin-field { border-bottom: 1px dashed #ddd; padding: 6px 0; }
+  .plugin-field:last-child { border-bottom: 0; }
+  .plugin-field label { display: block; font-weight: bold; margin-bottom: 3px; }
+  .plugin-field-desc { font-size: 11px; color: #555; margin-bottom: 4px; }
   .modal-box { background: #fff; border: 2px solid #333; width: 100%; max-width: 680px; max-height: 86vh; display: flex; flex-direction: column; padding: 8px 10px; box-sizing: border-box; }
   .modal-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #ddd; border: 1px solid #aaa; padding: 4px 6px; margin-bottom: 6px; }
   .modal-hdr b { font-size: 13px; }
@@ -253,6 +261,29 @@
 </div>
 
 <div class="box">
+  <h2 data-i18n="plugins.title">Plugins &amp; Event Hooks</h2>
+  <div class="row" style="font-size:12px;color:#555;" data-i18n="plugins.desc">Manage built-in and custom event plugins installed in this module or user data directory.</div>
+  <div class="row">
+    <button type="button" onclick="loadConfig()" data-i18n="plugins.refreshBtn">Refresh Plugins</button>
+  </div>
+  <div id="plugins_list" style="margin-top:8px;">-</div>
+  <div class="row sub">
+    <b data-i18n="plugins.installTitle">Install Plugin Package (.zip, up to 32 MiB):</b>
+    <div class="file-picker-row">
+      <input id="plugin_zip_file" type="file" accept=".zip,application/zip,application/octet-stream" style="display:none;" onchange="onUnifiedFileInputChange('plugin', this)">
+      <button id="btn_browse_plugin" type="button" onclick="openFileBrowser('plugin')" data-i18n="ui.browseDeviceBtn">Browse Storage</button>
+      <button id="btn_pick_plugin" type="button" onclick="triggerUnifiedFilePicker('plugin')" data-i18n="ui.safFileBtn">System Picker</button>
+      <input id="plugin_zip_path" type="text" placeholder="/sdcard/Download/my_plugin.zip" data-i18n-placeholder="plugins.installPathPlaceholder" oninput="onUnifiedPathInput('plugin', this.value)">
+    </div>
+    <div id="plugin_zip_status" class="file-status"></div>
+    <div class="row">
+      <button id="btn_install_plugin" type="button" onclick="installPluginZipUnified()" data-i18n="plugins.installBtn">Install Plugin ZIP</button>
+    </div>
+    <pre id="plugin_install_pre" data-i18n="plugins.installIdle">(select a plugin .zip to install)</pre>
+  </div>
+</div>
+
+<div class="box">
   <h2 data-i18n="sec5.title">5. Status &amp; Diagnostics</h2>
   <button onclick="refreshStatus()" data-i18n="sec5.refreshStatusBtn">Refresh Status</button>
   <pre id="status_pre">(click Refresh Status)</pre>
@@ -291,6 +322,28 @@
   </div>
 </div>
 
+<div id="plugin_modal" class="modal-backdrop plugin-backdrop" onclick="onPluginModalBackdropClick(event)">
+  <div class="modal-box plugin-modal-box" role="dialog" aria-modal="true" aria-labelledby="plugin_modal_title">
+    <div class="modal-hdr">
+      <b id="plugin_modal_title">-</b>
+      <div>
+        <button id="btn_plugin_mode_switch" type="button" style="display:none;" onclick="switchPluginModalMode()"></button>
+        <button type="button" onclick="closePluginModal()" data-i18n="plugins.modalCloseBtn">Close</button>
+      </div>
+    </div>
+    <div id="plugin_modal_desc" class="modal-meta" style="display:none;"></div>
+    <div id="plugin_modal_form_wrap" style="overflow-y:auto;flex:1 1 auto;display:none;">
+      <div id="plugin_modal_fields"></div>
+      <div class="row" style="margin-top:8px;">
+        <button id="btn_plugin_save" type="button" onclick="savePluginSchemaForm()" data-i18n="plugins.modalSaveBtn">Save Plugin Settings</button>
+      </div>
+    </div>
+    <div id="plugin_modal_web_wrap" style="flex:1 1 auto;display:none;">
+      <iframe id="plugin_modal_iframe" class="plugin-iframe" sandbox="allow-scripts allow-forms allow-modals"></iframe>
+    </div>
+  </div>
+</div>
+
 <div id="fb_modal" class="modal-backdrop" onclick="onFileBrowserBackdropClick(event)">
   <div class="modal-box" role="dialog" aria-modal="true">
     <div class="modal-hdr">
@@ -318,6 +371,7 @@
 var PABLD_BIN = "/data/adb/modules/pabl_ota_bridge/bin/pabld";
 var STAGE_IMG = "/data/adb/pabl_ota/work/pabl_stage.img";
 var IMPORT_STAGE_IMG = "/data/adb/pabl_ota/work/import_stage.img";
+var PLUGIN_STAGE_ZIP = "/data/adb/pabl_ota/work/plugin_stage.zip";
 var KSU_BANNER_LS_KEY = "pabl_ota_dismiss_ksu_restore_banner_v1";
 var LICENSE_NOTICE_LS_KEY = "pabl_ota_license_notice_ack_v1";
 var LICENSE_NOTICE_DELAY_SEC = 10;
@@ -335,6 +389,7 @@ var gRemoteData = null;
 var gFlashing = false;
 var gRebooting = false;
 var gPolicyBusy = false;
+var gPluginInstallBusy = false;
 var gInitPromise = null;
 var gInitLoading = false;
 var gFlashLogDirty = false;
@@ -344,12 +399,16 @@ var gStatusErrorMsg = "";
 var gEnvWarnVisible = false;
 var gLastMsg = null;
 var gPickers = {
-  pabl: { mode: "empty", file: null, localPath: "", fileElId: "pabl_local_file", pathElId: "pabl_local_path", statusElId: "pabl_file_status" },
-  imp:  { mode: "empty", file: null, localPath: "", fileElId: "imp_local_file",  pathElId: "imp_local_path",  statusElId: "imp_file_status" }
+  pabl:   { mode: "empty", file: null, localPath: "", fileElId: "pabl_local_file", pathElId: "pabl_local_path", statusElId: "pabl_file_status" },
+  imp:    { mode: "empty", file: null, localPath: "", fileElId: "imp_local_file",  pathElId: "imp_local_path",  statusElId: "imp_file_status" },
+  plugin: { mode: "empty", file: null, localPath: "", fileElId: "plugin_zip_file", pathElId: "plugin_zip_path", statusElId: "plugin_zip_status" }
 };
 var gBrowser = {
   open: false,
   targetKey: "",
+  extFilter: ".img",
+  onSelect: null,
+  onCancel: null,
   curPath: "",
   parentPath: "",
   lastDir: "",
@@ -357,6 +416,17 @@ var gBrowser = {
   error: "",
   data: null,
   seq: 0
+};
+var gPluginModal = {
+  open: false,
+  pluginId: "",
+  pluginObj: null,
+  mode: "form",
+  hasSchema: false,
+  hasWebUi: false,
+  schema: null,
+  values: {},
+  nonce: ""
 };
 
 function t(key, params) {
@@ -741,6 +811,113 @@ async function runPabld(args) {
   return res.stdout;
 }
 
+function ksuSpawn(command, args, opts) {
+  opts = opts || {};
+  return new Promise(function(resolve, reject) {
+    if (typeof ksu === "undefined" || typeof ksu.spawn !== "function") {
+      reject(new Error("ksu.spawn unavailable"));
+      return;
+    }
+    var cb = "_pabl_sp_" + Date.now() + "_" + Math.floor(Math.random() * 100000);
+    var outLines = [];
+    var errLines = [];
+    var settled = false;
+    function cleanup() {
+      try { delete window[cb]; } catch (e) { window[cb] = undefined; }
+    }
+    function finish(errno, fallbackErr) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      var errText = errLines.join("\n");
+      if (!errText && fallbackErr) errText = String(fallbackErr);
+      resolve({
+        errno: (typeof errno === "number" && isFinite(errno)) ? errno : 1,
+        stdout: outLines.join("\n"),
+        stderr: errText
+      });
+    }
+    window[cb] = {
+      stdout: {
+        emit: function(ev, data) {
+          if (ev !== "data" || data === undefined || data === null) return;
+          var s = String(data).replace(/\r\n/g, "\n").replace(/\n$/, "");
+          outLines.push(s);
+          if (typeof opts.onStdout === "function") opts.onStdout(s);
+        }
+      },
+      stderr: {
+        emit: function(ev, data) {
+          if (ev !== "data" || data === undefined || data === null) return;
+          var s = String(data).replace(/\r\n/g, "\n").replace(/\n$/, "");
+          errLines.push(s);
+          if (typeof opts.onStderr === "function") opts.onStderr(s);
+        }
+      },
+      emit: function(ev, data) {
+        if (ev === "exit") {
+          finish(Number(data), "");
+        } else if (ev === "error") {
+          var msg = (data && typeof data === "object")
+            ? (data.message || String(data))
+            : String(data || "");
+          var code = (data && typeof data === "object" && typeof data.exitCode === "number" && data.exitCode !== 0)
+            ? data.exitCode
+            : 1;
+          finish(code, msg);
+        }
+      }
+    };
+    try {
+      ksu.spawn(command, JSON.stringify(args || []), JSON.stringify(opts.spawnOptions || {}), cb);
+    } catch (e) {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(e);
+      }
+    }
+  });
+}
+
+async function runPabldStream(args, onStdout) {
+  var cmd = "[ -x " + shQuote(PABLD_BIN) + " ] && BIN=" + shQuote(PABLD_BIN) + " || BIN=/dev/pabl_ota/pabld; exec \"$BIN\" " + args;
+  var res = null;
+  var streamed = false;
+  if (typeof ksu !== "undefined" && typeof ksu.spawn === "function") {
+    try {
+      res = await ksuSpawn("sh", ["-c", cmd], {
+        onStdout: function(line) {
+          if (typeof onStdout === "function") onStdout(line);
+        }
+      });
+      streamed = true;
+    } catch (_) {
+      res = null;
+    }
+  }
+  if (!res) {
+    res = await ksuExec(cmd);
+    if (res.stdout && res.stdout.trim() && typeof onStdout === "function") {
+      onStdout(res.stdout.trim());
+    }
+  }
+  if (res.errno !== 0) {
+    var errMsg = (res.stderr || "").trim();
+    if (!errMsg) {
+      var outTrim = (res.stdout || "").trim();
+      if (streamed || (outTrim && typeof onStdout === "function")) {
+        var parts = outTrim ? outTrim.split("\n") : [];
+        errMsg = parts.length ? parts[parts.length - 1] : t("err.exitCode", { code: res.errno });
+      } else {
+        errMsg = outTrim || t("err.exitCode", { code: res.errno });
+      }
+    }
+    throw new Error(errMsg);
+  }
+  return res.stdout;
+}
+
 function fmtTime(ts) {
   if (!ts) return t("val.never");
   try { return new Date(ts * 1000).toLocaleString(); } catch (e) { return String(ts); }
@@ -926,7 +1103,8 @@ async function loadFileBrowserDir(dirPath) {
   renderFileBrowser();
 
   var showAll = !!(document.getElementById("fb_show_all") && document.getElementById("fb_show_all").checked);
-  var args = "list-dir --json" + (showAll ? " --all" : "");
+  var ext = gBrowser.extFilter || ".img";
+  var args = "list-dir --json" + (showAll ? " --all" : (" --ext " + shQuote(ext)));
   if (dirPath) args += " " + shQuote(dirPath);
 
   try {
@@ -952,6 +1130,11 @@ async function loadFileBrowserDir(dirPath) {
 function openFileBrowser(targetKey) {
   gBrowser.open = true;
   gBrowser.targetKey = targetKey;
+  gBrowser.extFilter = (targetKey === "plugin") ? ".zip" : ".img";
+  gBrowser.onSelect = null;
+  gBrowser.onCancel = null;
+  var cb = document.getElementById("fb_show_all");
+  if (cb) cb.checked = false;
   var p = gPickers[targetKey];
   var startDir = gBrowser.lastDir || "";
   if (p && p.mode === "local" && p.localPath) {
@@ -961,11 +1144,33 @@ function openFileBrowser(targetKey) {
   loadFileBrowserDir(startDir);
 }
 
-function closeFileBrowser() {
+function openFileBrowserForCallback(startPath, showAll, onSelect, onCancel) {
+  gBrowser.open = true;
+  gBrowser.targetKey = "";
+  gBrowser.extFilter = ".img";
+  gBrowser.onSelect = onSelect || null;
+  gBrowser.onCancel = onCancel || null;
+  var cb = document.getElementById("fb_show_all");
+  if (cb && typeof showAll === "boolean") cb.checked = showAll;
+  var startDir = gBrowser.lastDir || "";
+  if (startPath) {
+    var slash = startPath.lastIndexOf("/");
+    if (slash > 0) startDir = startPath.slice(0, slash);
+  }
+  loadFileBrowserDir(startDir);
+}
+
+function closeFileBrowser(selected) {
+  var cancelCb = (!selected && gBrowser.onCancel) ? gBrowser.onCancel : null;
   gBrowser.open = false;
   gBrowser.seq++;
   gBrowser.loading = false;
+  gBrowser.onSelect = null;
+  gBrowser.onCancel = null;
   renderFileBrowser();
+  if (cancelCb) {
+    try { cancelCb(); } catch (_) {}
+  }
 }
 
 function onFileBrowserBackdropClick(ev) {
@@ -992,6 +1197,12 @@ function reloadFileBrowser() {
 }
 
 function selectFileFromBrowser(fullPath) {
+  if (gBrowser.onSelect) {
+    var cb = gBrowser.onSelect;
+    closeFileBrowser(true);
+    try { cb(fullPath); } catch (_) {}
+    return;
+  }
   var key = gBrowser.targetKey;
   var p = gPickers[key];
   if (p && fullPath) {
@@ -1001,7 +1212,7 @@ function selectFileFromBrowser(fullPath) {
     document.getElementById(p.pathElId).value = fullPath;
     renderPickerStatus(key);
   }
-  closeFileBrowser();
+  closeFileBrowser(true);
 }
 
 function renderDynamicUi() {
@@ -1183,7 +1394,467 @@ function renderConfigStatus() {
       });
     }
   }
+
+  renderPluginsList();
 }
+
+function pluginSourceLabel(src) {
+  if (src === "module") return t("plugins.srcModule");
+  if (src === "user_override") return t("plugins.srcOverride");
+  return t("plugins.srcUser");
+}
+
+function renderPluginsList() {
+  var el = document.getElementById("plugins_list");
+  if (!el) return;
+  var list = (gConfig && Array.isArray(gConfig.plugins)) ? gConfig.plugins : [];
+  if (!list.length) {
+    el.innerHTML = '<div style="font-size:12px;color:#666;">' + escapeHtml(t("plugins.empty")) + "</div>";
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i];
+    var st = p.state || {};
+    var stName = st.status || "IDLE";
+    var stColor = (stName === "ERROR" || stName === "INVALID") ? "#b00020" : ((stName === "WARN") ? "#9a6700" : "#1b5e20");
+    var evs = Array.isArray(p.events) ? p.events.join(", ") : "";
+    var btnLbl = p.enabled ? t("plugins.disableBtn") : t("plugins.enableBtn");
+    var nextEnable = p.enabled ? "false" : "true";
+    html += '<div style="border:1px solid #ddd;border-radius:6px;padding:8px;margin:6px 0;">';
+    html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">';
+    html += '<div><b>' + escapeHtml(p.name || p.id) + '</b> <span style="font-size:12px;color:#666;">(' + escapeHtml(p.id) + ' · ' + escapeHtml(pluginSourceLabel(p.source)) + ')</span></div>';
+    html += '<div>';
+    if (p.has_schema || p.has_web_ui) {
+      html += '<button type="button" onclick="openPluginConfigModal(\'' + escapeAttr(p.id) + '\')">' + escapeHtml(t("plugins.configureBtn")) + "</button>";
+    }
+    html += '<button type="button" onclick="togglePluginEnabled(\'' + escapeAttr(p.id) + '\', ' + nextEnable + ')">' + escapeHtml(btnLbl) + "</button>";
+    if (p.source === "user" || p.source === "user_override") {
+      var rmLbl = (p.source === "user_override") ? t("plugins.restoreBuiltinBtn") : t("plugins.removeBtn");
+      html += '<button type="button" onclick="removeUserPlugin(\'' + escapeAttr(p.id) + '\', ' + (p.source === "user_override" ? "true" : "false") + ')">' + escapeHtml(rmLbl) + "</button>";
+    }
+    html += "</div>";
+    html += "</div>";
+    if (p.description) {
+      html += '<div style="font-size:12px;color:#555;margin-top:4px;">' + escapeHtml(p.description) + "</div>";
+    }
+    html += '<div style="font-size:12px;margin-top:4px;color:#444;">' + escapeHtml(t("plugins.eventsLabel", { events: evs || "-" })) + "</div>";
+    html += '<div style="font-size:12px;margin-top:2px;color:' + stColor + ';">' + escapeHtml(t("plugins.stateLabel", { state: stName + (st.message ? " - " + st.message : "") })) + "</div>";
+    html += "</div>";
+  }
+  el.innerHTML = html;
+}
+
+async function togglePluginEnabled(id, enable) {
+  try {
+    var action = enable ? "enable" : "disable";
+    await runPabld("plugins " + action + " " + shQuote(id));
+    await loadConfig();
+    setMsgKey("msg.pluginToggled", { id: id }, "ok");
+  } catch (e) {
+    setMsgKey("msg.pluginToggleFailed", { id: id, error: e.message }, "err");
+  }
+}
+
+async function removeUserPlugin(id, isOverride) {
+  var q = isOverride ? t("plugins.confirmRestoreBuiltin", { id: id }) : t("plugins.confirmRemove", { id: id });
+  if (!confirm(q)) return;
+  try {
+    await runPabld("plugins remove " + shQuote(id));
+    await loadConfig();
+    setMsgKey("plugins.msgRemoved", { id: id }, "ok");
+  } catch (e) {
+    setMsgKey("plugins.msgRemoveFailed", { id: id, error: e.message }, "err");
+  }
+}
+
+function setPluginInstallLog(msg) {
+  var pre = document.getElementById("plugin_install_pre");
+  if (!pre) return;
+  pre.textContent = String(msg || "");
+  pre.scrollTop = pre.scrollHeight;
+}
+
+function appendPluginInstallLog(msg) {
+  var pre = document.getElementById("plugin_install_pre");
+  if (!pre) return;
+  var text = String(msg === undefined || msg === null ? "" : msg).replace(/\r\n/g, "\n").replace(/\n$/, "");
+  pre.textContent = (pre.textContent ? (pre.textContent + "\n") : "") + text;
+  pre.scrollTop = pre.scrollHeight;
+}
+
+function setPluginInstallBusy(busy) {
+  gPluginInstallBusy = !!busy;
+  var ids = ["btn_install_plugin", "btn_browse_plugin", "btn_pick_plugin"];
+  for (var i = 0; i < ids.length; i++) {
+    var el = document.getElementById(ids[i]);
+    if (el) el.disabled = gPluginInstallBusy;
+  }
+}
+
+async function installPluginZipUnified() {
+  if (gPluginInstallBusy) return;
+  var p = gPickers.plugin;
+  var typedPath = document.getElementById("plugin_zip_path").value.trim();
+  if (p.mode !== "saf" && typedPath) {
+    p.mode = "local";
+    p.localPath = typedPath;
+  }
+  if (p.mode === "empty" || (p.mode === "local" && !p.localPath) || (p.mode === "saf" && !p.file)) {
+    setMsgKey("plugins.msgSelectZip", null, "err");
+    return;
+  }
+
+  var maxBytes = 32 * 1024 * 1024;
+  if (p.mode === "local") {
+    var directPath = p.localPath;
+    if (!confirm(t("plugins.confirmInstallPath", { path: directPath }))) return;
+    setPluginInstallBusy(true);
+    setPluginInstallLog(t("plugins.logInstalling", { path: directPath }));
+    setMsgKey("plugins.msgInstalling", null, "warn");
+    try {
+      await runPabldStream("plugins install " + shQuote(directPath), appendPluginInstallLog);
+      await loadConfig();
+      if (gStatusState === "loaded") await refreshStatus();
+      setMsgKey("plugins.msgInstallOk", null, "ok");
+    } catch (e) {
+      appendPluginInstallLog(t("log.error", { error: e.message }));
+      setMsgKey("plugins.msgInstallFailed", { error: e.message }, "err");
+    } finally {
+      setPluginInstallBusy(false);
+    }
+    return;
+  }
+
+  var file = p.file;
+  if (file.size <= 0 || file.size > maxBytes) {
+    setMsgKey("plugins.msgZipTooLarge", { total: file.size }, "err");
+    return;
+  }
+  if (!confirm(t("plugins.confirmInstallFile", { name: file.name, size: file.size }))) return;
+  setPluginInstallBusy(true);
+  setPluginInstallLog(t("log.readingLocalFile", { name: file.name, size: file.size }));
+  setMsgKey("plugins.msgInstalling", null, "warn");
+  try {
+    await stageBlobToPabld(file, "plugin", maxBytes, null, appendPluginInstallLog);
+    appendPluginInstallLog(t("plugins.logInstalling", { path: file.name }));
+    await runPabldStream("plugins install " + shQuote(PLUGIN_STAGE_ZIP), appendPluginInstallLog);
+    try { await runPabld("stage-b64 --target plugin --abort"); } catch (_) {}
+    await loadConfig();
+    if (gStatusState === "loaded") await refreshStatus();
+    setMsgKey("plugins.msgInstallOk", null, "ok");
+  } catch (e) {
+    try { await runPabld("stage-b64 --target plugin --abort"); } catch (_) {}
+    appendPluginInstallLog(t("log.error", { error: e.message }));
+    setMsgKey("plugins.msgInstallFailed", { error: e.message }, "err");
+  } finally {
+    setPluginInstallBusy(false);
+  }
+}
+
+function decodeBase64Utf8(b64) {
+  var bin = atob(String(b64 || "").replace(/\s+/g, ""));
+  var bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (typeof TextDecoder !== "undefined") {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+  return decodeURIComponent(escape(bin));
+}
+
+function findPluginById(id) {
+  var list = (gConfig && Array.isArray(gConfig.plugins)) ? gConfig.plugins : [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === id) return list[i];
+  }
+  return null;
+}
+
+function makePluginBridgeShim(nonce) {
+  return "<script>(function(){" +
+    "var N=" + JSON.stringify(nonce) + ",seq=0,pend={};" +
+    "window.addEventListener('message',function(e){" +
+      "var d=e.data;if(!d||d.__pabl!==N||!d.replyId)return;" +
+      "var h=pend[d.replyId];if(!h)return;delete pend[d.replyId];" +
+      "if(d.ok)h.res(d.data);else h.rej(new Error(d.error||'bridge error'));" +
+    "});" +
+    "function call(op,payload){return new Promise(function(res,rej){" +
+      "var id='r'+(++seq);pend[id]={res:res,rej:rej};" +
+      "window.parent.postMessage({__pabl:N,id:id,op:op,payload:payload||null},'*');" +
+    "});}" +
+    "window.PablPluginBridge={" +
+      "getInfo:function(){return call('getInfo');}," +
+      "getConfig:function(){return call('getConfig');}," +
+      "setConfig:function(kv){return call('setConfig',{values:kv});}," +
+      "trigger:function(ev){return call('trigger',{event:ev});}," +
+      "notify:function(title,body){return call('notify',{title:title,body:body});}," +
+      "pickFile:function(showAll){return call('pickFile',{showAll:!!showAll});}," +
+      "close:function(){return call('close');}" +
+    "};" +
+  "})();<\/script>";
+}
+
+function injectPluginBridgeIntoHtml(rawHtml, nonce) {
+  var shim = makePluginBridgeShim(nonce);
+  if (/<head[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<head[^>]*>/i, function(m) { return m + shim; });
+  }
+  return shim + rawHtml;
+}
+
+function renderPluginSchemaFields() {
+  var wrap = document.getElementById("plugin_modal_fields");
+  var descEl = document.getElementById("plugin_modal_desc");
+  var sc = gPluginModal.schema;
+  var vals = gPluginModal.values || {};
+  if (descEl) {
+    var d = (sc && sc.description) ? String(sc.description) : "";
+    descEl.textContent = d;
+    descEl.style.display = d ? "block" : "none";
+  }
+  if (!wrap) return;
+  var fields = (sc && Array.isArray(sc.fields)) ? sc.fields : [];
+  if (!fields.length) {
+    wrap.innerHTML = '<div class="modal-empty">' + escapeHtml(t("plugins.noFields")) + "</div>";
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < fields.length; i++) {
+    var f = fields[i];
+    if (!f || !f.key) continue;
+    var k = String(f.key);
+    var curVal = (typeof vals[k] !== "undefined") ? String(vals[k]) : (typeof f.default !== "undefined" ? String(f.default) : "");
+    var ftype = String(f.type || "text");
+    var fid = "pf_" + i;
+    html += '<div class="plugin-field" data-pkey="' + escapeAttr(k) + '" data-ptype="' + escapeAttr(ftype) + '">';
+    if (ftype === "bool") {
+      var chk = (curVal === "1" || curVal === "true") ? " checked" : "";
+      html += '<label style="font-weight:normal;"><input id="' + fid + '" type="checkbox"' + chk + "> <b>" + escapeHtml(f.label || k) + "</b></label>";
+      if (f.description) html += '<div class="plugin-field-desc">' + escapeHtml(f.description) + "</div>";
+    } else {
+      html += '<label for="' + fid + '">' + escapeHtml(f.label || k) + "</label>";
+      if (f.description) html += '<div class="plugin-field-desc">' + escapeHtml(f.description) + "</div>";
+      if (ftype === "select" && Array.isArray(f.options)) {
+        html += '<select id="' + fid + '">';
+        for (var j = 0; j < f.options.length; j++) {
+          var opt = f.options[j];
+          var ov = (typeof opt === "object" && opt !== null) ? String(opt.value) : String(opt);
+          var ol = (typeof opt === "object" && opt !== null) ? String(opt.label || opt.value) : String(opt);
+          html += '<option value="' + escapeAttr(ov) + '"' + (ov === curVal ? " selected" : "") + ">" + escapeHtml(ol) + "</option>";
+        }
+        html += "</select>";
+      } else if (ftype === "file_path") {
+        html += '<div class="file-picker-row">';
+        html += '<input id="' + fid + '" type="text" value="' + escapeAttr(curVal) + '">';
+        html += '<button type="button" onclick="pickPluginFieldFile(\'' + fid + '\')">' + escapeHtml(t("ui.browseDeviceBtn")) + "</button>";
+        html += "</div>";
+      } else {
+        var inpType = (ftype === "number") ? "number" : "text";
+        html += '<input id="' + fid + '" type="' + inpType + '" style="width:100%;" value="' + escapeAttr(curVal) + '">';
+      }
+    }
+    html += "</div>";
+  }
+  wrap.innerHTML = html;
+}
+
+function pickPluginFieldFile(inputId) {
+  var inp = document.getElementById(inputId);
+  var cur = inp ? inp.value.trim() : "";
+  openFileBrowserForCallback(cur, true, function(picked) {
+    if (inp && picked) inp.value = picked;
+  }, null);
+}
+
+function updatePluginModalChrome() {
+  var modal = document.getElementById("plugin_modal");
+  var titleEl = document.getElementById("plugin_modal_title");
+  var switchBtn = document.getElementById("btn_plugin_mode_switch");
+  var formWrap = document.getElementById("plugin_modal_form_wrap");
+  var webWrap = document.getElementById("plugin_modal_web_wrap");
+  var descEl = document.getElementById("plugin_modal_desc");
+  if (!modal) return;
+  modal.style.display = gPluginModal.open ? "flex" : "none";
+  if (!gPluginModal.open) return;
+
+  var p = gPluginModal.pluginObj;
+  var title = (gPluginModal.schema && gPluginModal.schema.title) ? gPluginModal.schema.title : ((p && p.name) || gPluginModal.pluginId);
+  if (titleEl) titleEl.textContent = title;
+  if (switchBtn) {
+    if (gPluginModal.hasSchema && gPluginModal.hasWebUi) {
+      switchBtn.style.display = "inline-block";
+      switchBtn.textContent = (gPluginModal.mode === "form") ? t("plugins.openWebUiBtn") : t("plugins.backToFormBtn");
+    } else {
+      switchBtn.style.display = "none";
+    }
+  }
+  if (formWrap) formWrap.style.display = (gPluginModal.mode === "form") ? "block" : "none";
+  if (webWrap) webWrap.style.display = (gPluginModal.mode === "web") ? "block" : "none";
+  if (descEl && gPluginModal.mode === "web") descEl.style.display = "none";
+}
+
+async function loadPluginCustomWebUi() {
+  var id = gPluginModal.pluginId;
+  try {
+    var b64 = await runPabld("plugins web-read " + shQuote(id));
+    var html = decodeBase64Utf8(b64);
+    var nonce = "pabl_" + Date.now() + "_" + Math.floor(Math.random() * 1e9);
+    gPluginModal.nonce = nonce;
+    gPluginModal.mode = "web";
+    updatePluginModalChrome();
+    var iframe = document.getElementById("plugin_modal_iframe");
+    if (iframe) iframe.srcdoc = injectPluginBridgeIntoHtml(html, nonce);
+  } catch (e) {
+    setMsgKey("plugins.webLoadFailed", { id: id, error: e.message }, "err");
+  }
+}
+
+async function openPluginConfigModal(id) {
+  var p = findPluginById(id);
+  gPluginModal.pluginId = id;
+  gPluginModal.pluginObj = p;
+  gPluginModal.hasSchema = !!(p && p.has_schema);
+  gPluginModal.hasWebUi = !!(p && p.has_web_ui);
+  gPluginModal.schema = null;
+  gPluginModal.values = {};
+  gPluginModal.nonce = "";
+  gPluginModal.open = true;
+
+  if (gPluginModal.hasSchema) {
+    try {
+      var raw = await runPabld("plugins config-get " + shQuote(id) + " --json");
+      var data = JSON.parse(raw);
+      gPluginModal.values = data.values || {};
+      gPluginModal.hasWebUi = !!data.has_web_ui;
+      if (data.has_schema && data.schema_b64) {
+        gPluginModal.schema = JSON.parse(decodeBase64Utf8(data.schema_b64));
+      }
+      gPluginModal.mode = "form";
+      updatePluginModalChrome();
+      renderPluginSchemaFields();
+      return;
+    } catch (e) {
+      gPluginModal.open = false;
+      updatePluginModalChrome();
+      setMsgKey("plugins.cfgLoadFailed", { id: id, error: e.message }, "err");
+      return;
+    }
+  }
+  if (gPluginModal.hasWebUi) {
+    await loadPluginCustomWebUi();
+  }
+}
+
+async function switchPluginModalMode() {
+  if (!gPluginModal.open) return;
+  if (gPluginModal.mode === "form" && gPluginModal.hasWebUi) {
+    await loadPluginCustomWebUi();
+  } else if (gPluginModal.mode === "web" && gPluginModal.hasSchema) {
+    var iframe = document.getElementById("plugin_modal_iframe");
+    if (iframe) iframe.srcdoc = "";
+    gPluginModal.nonce = "";
+    await openPluginConfigModal(gPluginModal.pluginId);
+  }
+}
+
+function closePluginModal() {
+  gPluginModal.open = false;
+  gPluginModal.nonce = "";
+  var iframe = document.getElementById("plugin_modal_iframe");
+  if (iframe) iframe.srcdoc = "";
+  updatePluginModalChrome();
+}
+
+function onPluginModalBackdropClick(ev) {
+  if (ev && ev.target && ev.target.id === "plugin_modal") {
+    closePluginModal();
+  }
+}
+
+async function savePluginSchemaForm() {
+  if (!gPluginModal.open || !gPluginModal.pluginId) return;
+  var id = gPluginModal.pluginId;
+  var nodes = document.querySelectorAll("#plugin_modal_fields .plugin-field");
+  var args = ["plugins", "config-set", shQuote(id)];
+  for (var i = 0; i < nodes.length; i++) {
+    var key = nodes[i].getAttribute("data-pkey");
+    var ftype = nodes[i].getAttribute("data-ptype");
+    var inp = nodes[i].querySelector("input,select");
+    if (!key || !inp) continue;
+    var val = (ftype === "bool") ? (inp.checked ? "1" : "0") : String(inp.value || "");
+    args.push("--set");
+    args.push(shQuote(key + "=" + val));
+  }
+  try {
+    await runPabld(args.join(" "));
+    await loadConfig();
+    setMsgKey("plugins.cfgSaved", { id: id }, "ok");
+    closePluginModal();
+  } catch (e) {
+    setMsgKey("plugins.cfgSaveFailed", { id: id, error: e.message }, "err");
+  }
+}
+
+window.addEventListener("message", async function(ev) {
+  var iframe = document.getElementById("plugin_modal_iframe");
+  if (!gPluginModal.open || gPluginModal.mode !== "web" || !iframe || ev.source !== iframe.contentWindow) return;
+  var d = ev.data;
+  if (!d || d.__pabl !== gPluginModal.nonce || !d.id || !d.op) return;
+  var id = gPluginModal.pluginId;
+  function reply(ok, data, errMsg) {
+    if (!gPluginModal.open || !iframe.contentWindow) return;
+    iframe.contentWindow.postMessage({ __pabl: gPluginModal.nonce, replyId: d.id, ok: ok, data: data, error: errMsg || "" }, "*");
+  }
+  try {
+    if (d.op === "close") {
+      closePluginModal();
+      return;
+    } else if (d.op === "getInfo") {
+      reply(true, {
+        plugin: findPluginById(id),
+        active_slot: gConfig ? gConfig.active_slot : "",
+        device: gState ? gState.effective_device : ""
+      });
+    } else if (d.op === "getConfig") {
+      var raw = await runPabld("plugins config-get " + shQuote(id) + " --json");
+      var parsed = JSON.parse(raw);
+      var sc = (parsed.has_schema && parsed.schema_b64) ? JSON.parse(decodeBase64Utf8(parsed.schema_b64)) : null;
+      reply(true, { plugin_id: parsed.plugin_id, name: parsed.name, schema: sc, values: parsed.values || {} });
+    } else if (d.op === "setConfig") {
+      var vals = (d.payload && d.payload.values && typeof d.payload.values === "object") ? d.payload.values : {};
+      var args = ["plugins", "config-set", shQuote(id)];
+      var keys = Object.keys(vals);
+      for (var i = 0; i < keys.length; i++) {
+        args.push("--set");
+        args.push(shQuote(keys[i] + "=" + String(vals[keys[i]])));
+      }
+      var out = await runPabld(args.join(" "));
+      await loadConfig();
+      reply(true, { output: out });
+    } else if (d.op === "trigger") {
+      var evName = (d.payload && d.payload.event) ? String(d.payload.event) : "";
+      var out2 = await runPabld("plugins trigger " + shQuote(evName) + " --plugin " + shQuote(id));
+      await loadConfig();
+      reply(true, { output: out2 });
+    } else if (d.op === "notify") {
+      var nt = (d.payload && d.payload.title) ? String(d.payload.title) : id;
+      var nb = (d.payload && d.payload.body) ? String(d.payload.body) : "";
+      var out3 = await runPabld("notify --title " + shQuote(nt) + " --tag " + shQuote("pabl_plugin_" + id) + " " + shQuote(nb));
+      reply(true, { output: out3 });
+    } else if (d.op === "pickFile") {
+      var showAll = !!(d.payload && d.payload.showAll);
+      openFileBrowserForCallback("", showAll, function(path) {
+        reply(true, path);
+      }, function() {
+        reply(true, null);
+      });
+    } else {
+      reply(false, null, "unsupported bridge op: " + d.op);
+    }
+  } catch (e) {
+    reply(false, null, e.message || String(e));
+  }
+});
 
 async function loadConfig() {
   try {
@@ -1964,7 +2635,11 @@ window.addEventListener("keydown", function(ev) {
       return;
     }
     if (gBrowser.open) {
-      closeFileBrowser();
+      closeFileBrowser(false);
+      return;
+    }
+    if (gPluginModal.open) {
+      closePluginModal();
     }
   }
 });
