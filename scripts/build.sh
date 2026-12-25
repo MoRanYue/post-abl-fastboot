@@ -294,7 +294,7 @@ python3 "${REPO_WIN}/scripts/gen_noavb_vbh_header.py" \
     --device "${DEVICE_SPEC}" --out "${VBH_HDR_TMP}"
 if [ ! -f "${VBH_HDR_DST}" ] || ! cmp -s "${VBH_HDR_TMP}" "${VBH_HDR_DST}"; then
     cp -f "${VBH_HDR_TMP}" "${VBH_HDR_DST}"
-    echo "      Updated NoAvbStockVbh.h ($(grep -E 'PABL_NO_AVB_STOCK_VBH_(ENABLED|SIZE)' "${VBH_HDR_TMP}" | tr '\n' ' '))."
+    echo "      Updated NoAvbStockVbh.h ($(grep -E 'PABL_NO_AVB_STOCK_VBH_(ENABLED|SIZE|OS_VERSION|SECURITY_PATCH)' "${VBH_HDR_TMP}" | tr '\n' ' '))."
 else
     echo "      NoAvbStockVbh.h unchanged."
 fi
