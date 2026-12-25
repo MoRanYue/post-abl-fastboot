@@ -46,6 +46,7 @@
 #include <Library/VerifiedBootMenu.h>
 #include <Library/LEOEMCertificate.h>
 #include "AvbPopulateBccParams.h"
+#include "NoAvbStockVbh.h"
 
 STATIC CONST CHAR8 *VerityMode = " androidboot.veritymode=";
 STATIC CONST CHAR8 *VerifiedState = " androidboot.verifiedbootstate=";
@@ -1568,6 +1569,7 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   BOOLEAN      HaveAvbFtr = FALSE;
   BOOLEAN      FromOemPartition = FALSE;
   BOOLEAN      BootPkMatchesOem = FALSE;
+  BOOLEAN      UseStockVbhBaseline = FALSE;
   BOOLEAN      UseRealOrange = IsNoAvbRealOrangeActive ();
   UINT8        *OemPkBuf = NULL;
   UINT8        *BootPkBuf = NULL;
@@ -1668,6 +1670,22 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
     HaveVbh = TRUE;
   }
 
+#if PABL_NO_AVB_STOCK_VBH_ENABLED
+  /*
+   * Standard AVB2 VerifiedBootHash is SHA-256 over every vbmeta blob in the
+   * verified chain, not a single trailing boot VBMeta. The root vbmeta_a is
+   * absent in NO_AVB and boot/recovery may be modified, so GREEN pseudo-lock
+   * publishes the stock baseline generated for this device build instead.
+   * Real ORANGE keeps the observed digest above and is intentionally untouched.
+   */
+  if (!UseRealOrange) {
+    CopyMem (VbhDigest, mNoAvbStockVbhDigest, AVB_SHA256_DIGEST_SIZE);
+    mNoAvbVbmetaSize = PABL_NO_AVB_STOCK_VBH_SIZE;
+    HaveVbh = TRUE;
+    UseStockVbhBaseline = TRUE;
+  }
+#endif
+
   if (HaveVbh) {
     CopyMem (mNoAvbVbhDigest, VbhDigest, AVB_SHA256_DIGEST_SIZE);
     mNoAvbVbhValid = TRUE;
@@ -1691,10 +1709,17 @@ ProvisionKeyMintForNoAvb (BootInfo *Info, VOID *OrigBootBuf, UINTN OrigBootSize)
   BytesToHexLower (RotSha256, sizeof (RotSha256), RotHex, sizeof (RotHex));
 
   DEBUG ((EFI_D_ERROR,
-          "NoAVB KeyMint: setting RoT/BootState/VBH (Color=%u Unlocked=%u PkLen=%u PkSrc=%a OsVer=0x%x SPL=0x%x HaveAvbFtr=%u BootPkMatch=%u)\n",
+          "NoAVB KeyMint: setting RoT/BootState/VBH (Color=%u Unlocked=%u PkLen=%u PkSrc=%a OsVer=0x%x SPL=0x%x HaveAvbFtr=%u BootPkMatch=%u StockVbh=%u)\n",
           Data.Color, Data.IsUnlocked, Data.PublicKeyLength, PkSource,
           Data.SystemVersion, Data.SystemSecurityLevel, HaveAvbFtr,
-          BootPkMatchesOem));
+          BootPkMatchesOem, UseStockVbhBaseline));
+#if PABL_NO_AVB_STOCK_VBH_ENABLED
+  if (UseStockVbhBaseline) {
+    DEBUG ((EFI_D_ERROR,
+            "NoAVB KeyMint: VbhSource=stock-avb-chain (len=%u)\n",
+            mNoAvbVbmetaSize));
+  }
+#endif
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: PkSha256=%a\n", PkHex));
   DEBUG ((EFI_D_ERROR, "NoAVB KeyMint: RotSha256=%a\n", RotHex));
 
